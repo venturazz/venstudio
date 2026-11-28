@@ -49,7 +49,7 @@ and sends those stages to the Muse agent instead:
 2. The stage goes back to pending and looks at its job every 30 s. A finished job resumes the run at once. It holds no
    Hermes slot while it waits.
 3. On success the portal reads `agent-result.json` and checks it with the stage's own validator (`validateIdeas`,
-   `validateResearch`, `validateScript`, `validateStoryboard`, `validateSceneSpec`, `validateSkillBrief` with the run's own contract and skill, as for Hermes; the storyboard check includes the image backends Hermes reported, so an unknown provider is dropped with a note as for Hermes), then runs the same gate and shows the same review card as for Hermes.
+   `validateResearch`, `validateScript`, `validateStoryboard`, `validateSceneSpec`, `validateSkillBrief`, `validateHtmlDesign` with the run's own contract and skill, as for Hermes; the storyboard check includes the image backends Hermes reported, so an unknown provider is dropped with a note as for Hermes), then runs the same gate and shows the same review card as for Hermes.
 4. On failure the stage's error is the job's error, including the agent's own reason from `FAILED.json`. The owner
    can retry, revise or reject as usual. A task no worker takes within 90 min is cancelled and reported.
 
@@ -62,6 +62,22 @@ page says "Hermes is busy, so a Muse worker takes this step", and the stage outp
 no ready Muse worker nothing changes: the stage waits for Hermes as before. Once a task is queued the stage stays with
 Muse for that attempt, so the step is never asked twice. If that task fails, the stage errors like any other, and a
 retry starts again with Hermes. Set `MUSE_OVERFLOW=0` to always wait for Hermes. Voice, pictures and render do not overflow.
+
+### The page on Muse (worker 0.16.0)
+
+`html-design` is a thinking stage too. The agent gets the same design prompt Hermes gets, and answers with **the page
+itself**: `out/index.html` plus any `out/*.js`, `out/*.css`, `out/*.svg` it needs, and `out/result.json` carrying only
+the note and the scenes. The worker bundles the files as `agent-page.json` (`kind: venstudio-html-page`) and uploads it
+beside `result.json`; the portal folds the bundle into the answer and checks it with the same `validateHtmlDesign` a
+page written by Hermes gets, then renders it through the same preview and QC.
+
+The task text tells the agent how to work, because a page that was never looked at is a guess: write it, render one
+frame, look at that frame, fix what is wrong, render again — at least twice — and only then finish. The portal does not
+take that on trust: a page that draws nothing still stops the run at the still check (90% one colour), wherever it came
+from.
+
+A page task waits three times as long as a thinking step (`MUSE_PAGE_TIMEOUT_SEC`), because rendering and revising
+take longer than writing JSON. Research-only rules do not change: a page run is still a trial.
 
 ## Render on Muse (worker 0.16.0, skills 0.17.0)
 

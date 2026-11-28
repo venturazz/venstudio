@@ -134,6 +134,19 @@ export interface MuseResultCheck {
  * validateScript, validateSceneSpec, validateSkillBrief or validateHtmlDesign. For html-design the page files the
  * agent left in out/ (a page bundle) take the place of Hermes's html and files. Pure.
  */
+/**
+ * The answer of a page task with the files it left in out/: result.json carries the note and the scenes, the page
+ * itself travels beside it. index.html is the page, every other file its companion. Pure.
+ */
+export function mergePageFiles(value: unknown, page?: ReadonlyArray<{ path: string; text: string }> | null): unknown {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
+  if (!page || page.length === 0) return value;
+  const v = { ...(value as Record<string, unknown>) };
+  v.html = page.find((f) => f.path === "index.html")?.text ?? "";
+  v.files = page.filter((f) => f.path !== "index.html").map((f) => ({ path: f.path, text: f.text }));
+  return v;
+}
+
 export function validateMuseResult(stage: MuseResultStage, text: string, check: MuseResultCheck = {}, page?: ReadonlyArray<{ path: string; text: string }> | null): Validated<unknown> {
   if (bytes(text) > MUSE_RESULT_MAX_BYTES) return { ok: false, issues: [`result.json is larger than ${MUSE_RESULT_MAX_BYTES} bytes`] };
   let value: unknown;
@@ -158,15 +171,8 @@ export function validateMuseResult(stage: MuseResultStage, text: string, check: 
       return validateSceneSpec(value, check.sceneSpec);
     case "skill-brief":
       return validateSkillBrief(value, check.skill ?? null);
-    case "html-design": {
-      if (typeof value !== "object" || value === null || Array.isArray(value)) return validateHtmlDesign(value, check.page ?? { vendored: [] });
-      const v = { ...(value as Record<string, unknown>) };
-      if (page && page.length > 0) {
-        v.html = page.find((f) => f.path === "index.html")?.text ?? "";
-        v.files = page.filter((f) => f.path !== "index.html").map((f) => ({ path: f.path, text: f.text }));
-      }
-      return validateHtmlDesign(v, check.page ?? { vendored: [] });
-    }
+    case "html-design":
+      return validateHtmlDesign(mergePageFiles(value, page), check.page ?? { vendored: [] });
   }
 }
 

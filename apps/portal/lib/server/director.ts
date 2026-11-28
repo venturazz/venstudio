@@ -60,6 +60,7 @@ import { knownMaterials } from "./voxel-known.ts";
 import { revisionPrompt, sceneSpecGate, sceneSpecPrompt, scriptNumberIssues, sketchSheet, validateSceneSpec } from "../studio/scene-spec.ts";
 import { skillBriefGate, skillBriefPrompt, validateSkillBrief, type BriefSkill } from "../studio/skill-brief.ts";
 import { htmlDesignGate, htmlDesignPrompt, validateHtmlDesign, type DesignBrief } from "../studio/html-design.ts";
+import { mergePageFiles } from "../studio/muse-task.ts";
 import { packVendoredFiles } from "./style-packs.ts";
 import { VIDEO_FORMATS } from "../studio/catalog.ts";
 import { decisionRefusal, parseQcFacts, stageLabel, tightenLabel, videoRevisionMessage, type QcFacts, type ReviewDecision, type ReviewKind, type ReviewMedia, type ReviewPayload } from "../studio/review.ts";
@@ -387,7 +388,7 @@ async function think<T>(
   st: StageRow,
   stage: MuseThinkStage,
   prompt: ChatMessage[],
-  validate: (v: unknown) => Validated<T>,
+  validate: (v: unknown, page?: ReadonlyArray<{ path: string; text: string }> | null) => Validated<T>,
   opts: { fresh?: boolean } = {},
 ): Promise<{ ok: true; value: T } | StageFailure> {
   // A second ask in the same stage (the revision pass) must not resume the first answer: `fresh` starts a new task.
@@ -399,7 +400,7 @@ async function think<T>(
     if (state.kind === "wait") return waitFor(existing, state.text, state.pollSec);
     if (state.kind === "error") return { ok: false, error: state.error };
     // The same check the Hermes answer gets, now on the parsed result (the stage validator already ran on the text).
-    const checked = validate(state.value);
+    const checked = validate(state.value, state.page);
     return checked.ok ? { ok: true, value: checked.value } : { ok: false, error: `The Muse agent's ${stage} answer was not usable: ${checked.issues.slice(0, 5).join("; ")}` };
   }
   if (runsOnMuse(run.config.executors, stage)) {
@@ -544,7 +545,7 @@ async function runModel(run: RunInfo, st: StageRow, template: Template, feedback
     return { ok: true, result: spec, gate: sceneSpecGate(template, spec, notes, narrationSec) };
   }
   if (st.stage === "html-design") {
-    // Research only (owner decision): Hermes writes the page, checked here before anything runs (html-design.ts).
+    // Research only (owner decision): a page is written for a trial, checked here before anything runs (html-design.ts).
     const pack = (await registryEntry(template.styleId).catch(() => undefined))?.pack;
     if (!pack || !pack.design || pack.engine !== "html-capture") return { ok: false, error: "This run's style pack has no design brief for an html-capture page, so Hermes cannot design the page" };
     if (!run.config.stylePack?.trial) return { ok: false, error: "A page Hermes writes is research only, so it runs only as a trial. This run is not a trial; nothing was asked." };
@@ -564,7 +565,15 @@ async function runModel(run: RunInfo, st: StageRow, template: Template, feedback
       safeAreaPct: template.captions.safeAreaPct,
       drawsCaptions: pack.drawsCaptions === true,
     };
-    const r = fromHermes(await hermesJson(htmlDesignPrompt(ctx, checkedScript.value.script, brief, hint), (v) => validateHtmlDesign(v, { vendored: brief.vendored }), stageAsk("html-design", st)));
+    // The page may be written here or by the Muse agent: same prompt, same validator, and a page that came back as
+    // files is folded into the answer before it is checked. Whichever machine writes it, the page is checked.
+    const r = await think(
+      run,
+      st,
+      "html-design",
+      htmlDesignPrompt(ctx, checkedScript.value.script, brief, hint),
+      (v, page) => validateHtmlDesign(mergePageFiles(v, page), { vendored: brief.vendored }),
+    );
     if (!r.ok) return r;
     return { ok: true, result: r.value, gate: htmlDesignGate(template, r.value, narrationSec) };
   }

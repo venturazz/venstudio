@@ -9,9 +9,14 @@
 import { MUSE_RESULT_SCHEMA, MUSE_TIMEOUT_SEC, clipText, contextIssues, validateMuseResult, type ContextFile, type MuseWorkerFacts } from "./muse-task.ts";
 import { versionBefore } from "./muse-task.ts";
 import type { ChatMessage } from "./director.ts";
+import { PAGE_BUNDLE_KIND } from "./page-bundle.ts";
 
-/** The stages that may run on Muse. html-design (it writes page files) and the production stages stay with Hermes. */
-export const MUSE_THINK_STAGES = ["idea", "research", "script", "storyboard", "scene-spec", "skill-brief"] as const;
+/**
+ * The stages that may run on Muse, including html-design: the agent writes the page as index.html beside its
+ * result.json, so a look that needs a page of its own is not Hermes-only. The production stages (preview, voice,
+ * render, qc) still run where they always did.
+ */
+export const MUSE_THINK_STAGES = ["idea", "research", "script", "storyboard", "scene-spec", "skill-brief", "html-design"] as const;
 export type MuseThinkStage = (typeof MUSE_THINK_STAGES)[number];
 
 export function isMuseThinkStage(v: unknown): v is MuseThinkStage {
@@ -111,15 +116,29 @@ const SHORT_PROMPT =
   "If you cannot do it, write out/FAILED.json with the reason.";
 
 /**
+ * A page task: the same Hermes prompt, but the page is written into out/ as files and the JSON only carries the note
+ * and the scenes. This is the work Hermes does when it writes a page by hand — write it, render one frame, look at it,
+ * fix what is wrong — and the agent is told to do that instead of answering in one pass.
+ */
+const SHORT_PAGE_PROMPT =
+  "Do the task written in PROMPT.md. Do not answer in chat. Write the page itself into out/: out/index.html and, if the page needs them, " +
+  "out/*.js, out/*.css, out/*.svg. Save out/result.json with only the note and the scenes, in the schema of SPEC.json. " +
+  "Work the way a person would: after the page exists, render one frame of it, look at that frame, fix what is wrong, and render again — " +
+  "at least twice — before you call it finished. Keep out/PROGRESS.json up to date while you work. When the page draws, create out/DONE. " +
+  "If you cannot do it, write out/FAILED.json with the reason.";
+
+/**
  * The agent-task payload for one thinking stage: the Hermes prompt as PROMPT.md, the schema as SPEC.json, result.json
  * as the one output, and the run and stage so the portal finds the answer again. Pure.
  */
 export function museStagePayload(o: { stage: MuseThinkStage; prompt: string; runId: string; project: string }): Record<string, unknown> {
+  const page = o.stage === "html-design";
+  const files = page ? [{ name: "result.json", format: "json" }, { name: "index.html", format: "html" }] : [{ name: "result.json", format: "json" }];
   const context: ContextFile[] = [
     { name: "PROMPT.md", text: clipText(o.prompt, PROMPT_MAX_BYTES) },
     {
       name: "SPEC.json",
-      text: JSON.stringify({ kind: "result", files: [{ name: "result.json", format: "json" }], stage: o.stage, schema: MUSE_RESULT_SCHEMA[o.stage] }, null, 2) + "\n",
+      text: JSON.stringify({ kind: "result", files, stage: o.stage, schema: MUSE_RESULT_SCHEMA[o.stage] }, null, 2) + "\n",
     },
   ];
   return {
@@ -129,11 +148,11 @@ export function museStagePayload(o: { stage: MuseThinkStage; prompt: string; run
     stage: o.stage,
     museStage: o.stage,
     project: o.project.slice(0, 120),
-    prompt: SHORT_PROMPT,
-    deliverable: `result.json for the ${o.stage} step`,
-    outputs: ["result.json"],
+    prompt: page ? SHORT_PAGE_PROMPT : SHORT_PROMPT,
+    deliverable: page ? "the page as out/index.html, and result.json with its note and scenes" : `result.json for the ${o.stage} step`,
+    outputs: page ? ["result.json", "index.html"] : ["result.json"],
     context,
-    timeoutSec: MUSE_TIMEOUT_SEC,
+    timeoutSec: page ? MUSE_PAGE_TIMEOUT_SEC : MUSE_TIMEOUT_SEC,
   };
 }
 
@@ -171,15 +190,40 @@ export function museStageJson(text: string | null): { ok: true; value: unknown }
   }
 }
 
+/**
+ * The page files the agent left in out/, from the bundle the worker uploads (agent-page.json): index.html first, then
+ * the rest by path. Null when the text is not a page bundle. Pure.
+ */
+export function parsePageBundle(text: string | null): { path: string; text: string }[] | null {
+  if (text === null) return null;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  if (r.kind !== PAGE_BUNDLE_KIND || typeof r.files !== "object" || r.files === null || Array.isArray(r.files)) return null;
+  const files = Object.entries(r.files as Record<string, unknown>)
+    .filter((e): e is [string, string] => typeof e[1] === "string")
+    .map(([path, body]) => ({ path, text: body }));
+  if (files.length === 0) return null;
+  return files.sort((a, b) => (a.path === "index.html" ? -1 : b.path === "index.html" ? 1 : a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}
+
 export type MuseStageAnswer = { ok: true; value: unknown } | { ok: false; error: string };
 
 /** Reads result.json for a stage with the stage's own validator. Pure. */
-export function museStageAnswer(stage: MuseThinkStage, text: string | null): MuseStageAnswer {
+export function museStageAnswer(stage: MuseThinkStage, text: string | null, page?: ReadonlyArray<{ path: string; text: string }> | null): MuseStageAnswer {
   if (text === null) return { ok: false, error: "The Muse agent finished but no result.json came back" };
-  const checked = validateMuseResult(stage, text);
+  const checked = validateMuseResult(stage, text, {}, page ?? null);
   if (checked.ok) return { ok: true, value: checked.value };
   return { ok: false, error: `The Muse agent's ${stage} answer was not usable: ${checked.issues.slice(0, 5).join("; ")}` };
 }
+
+/** A page is written, rendered and revised on the worker: three times the wait of a thinking step. */
+export const MUSE_PAGE_TIMEOUT_SEC = 3 * MUSE_TIMEOUT_SEC;
 
 /** How long a Muse stage waits for a worker to take its task before it is reported. */
 export const MUSE_QUEUE_GIVE_UP_MIN = 90;
