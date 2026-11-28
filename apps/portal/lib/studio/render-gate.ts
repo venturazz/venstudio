@@ -75,14 +75,28 @@ export function withFadeFallback<T extends { ok: boolean }>(transitionSec: numbe
  * install a new pack version with their next signed update (minutes), and the Jobs page says why it waits. An engine
  * no worker can run at all is still refused at planning, by the engine gate.
  */
-export function packWaitNote(pack: { id: string; version: string } | null, gate: readonly string[] | undefined): string | null {
+export function packWaitNote(
+  pack: { id: string; version: string } | null,
+  gate: readonly string[] | undefined,
+  /** What the enrolled workers actually report right now, so the note can say which version they are stuck on. */
+  reported?: readonly string[],
+): string | null {
   if (!pack || !gate) return null;
   const cap = packCapability(pack.id, pack.version);
   if (gate.includes(cap)) return null;
+  // The gap between the run and the workers, named: a worker holding voxel-build 0.5.3 while the run needs 0.5.4 is a
+  // pack update that has not been installed yet, not a missing worker.
+  const held = (reported ?? []).filter((c) => c.startsWith(`pack:${pack.id}@`));
+  const which =
+    reported === undefined
+      ? ""
+      : held.length > 0
+        ? ` Right now the workers report ${held.join(", ")} — the pack updated and they have not installed it yet.`
+        : ` No enrolled worker reports any ${pack.id} pack at all, so this is a worker install, not an update.`;
   return (
     `Waiting for a worker with the style pack ${pack.id} ${pack.version} ("${cap}"). Workers 0.9.0 and later install style ` +
-    `packs with their signed updates and report a pack once its renderer probe passes; the render starts then. If it ` +
-    `keeps waiting, check the Workers page (update mode, last update result) or run install.sh again.`
+    `packs with their signed updates and report a pack once its renderer probe passes; the render starts then.${which} ` +
+    `If it keeps waiting, check the Workers page (update mode, last update result) or run install.sh again.`
   );
 }
 

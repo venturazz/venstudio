@@ -1215,7 +1215,8 @@ async function runRenderStage(run: RunInfo, st: StageRow, template: Template): P
       return;
     }
   }
-  const packNote = packWaitNote(stylePack, gate);
+  // Who is holding which pack version, so "waiting for a worker" says whether the worker is missing or just behind.
+  const packNote = packWaitNote(stylePack, gate, workerCapabilities ?? undefined);
   // Phase 4 has no animatic, so the draft stage is recorded as skipped once.
   await sql`
     INSERT INTO pipeline_stages (run_id, stage, state, attempt, output, finished_at)
