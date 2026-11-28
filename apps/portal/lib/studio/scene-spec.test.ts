@@ -393,3 +393,40 @@ test("the shipped pack carries its note to the prompt, loaded from the pack file
   assert.match(asked, /Before you answer/);
   assert.ok(asked.length > 4000, "the whole note is sent, not a summary of it");
 });
+
+test("a composing look is asked for a story, not for a diagram", () => {
+  const prompt = sceneSpecPrompt(
+    {} as never,
+    "A lighthouse keeper's lamp dies at dusk; he climbs to relight it before the boats return.",
+    [],
+    STORY,
+  )
+    .map((m) => m.content)
+    .join("\n");
+  // The explainer grammar is gone: this page draws a world, and two lists it never reads only pull the writer back to
+  // "make a picture".
+  assert.ok(/send "elements": \[\] and "tokens": \[\]/.test(prompt), prompt.slice(0, 600));
+  assert.ok(!/On-screen elements this style allows/.test(prompt));
+  assert.ok(!/Each scene names 1 to/.test(prompt));
+  // The spine, the change between scenes, and the promise the last scene has to keep.
+  assert.ok(/who wants something, what stands in the way, the moment it turns/.test(prompt));
+  assert.ok(/never in the same state/.test(prompt));
+  assert.ok(/The last scene shows the change the story promised/.test(prompt));
+  // And what the page can actually put in the frame: the villager is drawn, so a story about a person can show one.
+  assert.ok(/1\.95 blocks tall/.test(prompt));
+  assert.ok(/"focus":"villager" turns the camera/.test(prompt));
+});
+
+test("empty elements and tokens are right for a composing look and still wrong for a diagram look", () => {
+  const bare = {
+    scenes: [
+      { seconds: 4, beat: "hook", elements: [], tokens: [], caption: "The lamp went out at dusk.", intent: { parts: GATE, action: "build", focus: "villager" } },
+    ],
+  };
+  const composed = validateSceneSpec(bare, { contract: STORY, noteCount: NOTES.length });
+  assert.ok(composed.ok, composed.ok ? "" : composed.issues.join("; "));
+  const diagram: SpecContract = { ...STORY, world: undefined };
+  const refused = validateSceneSpec(bare, { contract: diagram, noteCount: NOTES.length });
+  assert.equal(refused.ok, false);
+  assert.ok(!refused.ok && refused.issues.some((i) => /elements must hold 1 to/.test(i)), refused.ok ? "" : refused.issues.join("; "));
+});

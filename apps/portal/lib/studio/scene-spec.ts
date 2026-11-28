@@ -109,6 +109,10 @@ export function sceneSpecPrompt(ctx: DirectorContext, script: string, notes: rea
   const minScenes = Math.ceil((narrationSec * 1.15) / maxShot);
   const list = notes.map((n, i) => `${i + 1}. ${n.claim} (${n.sourced && n.sourceUrl ? `source: ${n.sourceUrl}` : "no source"}): ${n.summary}`).join("\n");
   const tokens = contract.motionTokens.length > 0 ? contract.motionTokens.join(", ") : "none";
+  // A look that composes draws a world from the story. The explainer grammar (diagrams, headings, motion tokens) belongs
+  // to looks that stack text on a plate; asking this one for it spends the writer's attention on two lists the page never
+  // reads, and — worse — frames the job as "make a picture" when the job is "show this moment".
+  const composed = Boolean(contract.world);
   // A pack with a story vocabulary is a look that draws a script's own world: the scene must say which words it uses.
   const storyLines = storyPrompt(contract.story, contract.world, contract.library ? Object.keys(contract.library) : undefined);
   return [
@@ -117,16 +121,28 @@ export function sceneSpecPrompt(ctx: DirectorContext, script: string, notes: rea
       role: "user",
       content: [
         "VENSTUDIO_STAGE: scene-spec",
-        `Write the scene spec the ${contract.name} page draws: per scene how long it runs, which beat it is, what is on screen and how it moves. The page draws exactly this. No picture is made for any scene.`,
+        composed
+          ? `Write the scene spec the ${contract.name} page builds: per scene how long it runs, which beat it is, what the shot shows and what changes in it. The page builds exactly this. No picture is made for any scene.`
+          : `Write the scene spec the ${contract.name} page draws: per scene how long it runs, which beat it is, what is on screen and how it moves. The page draws exactly this. No picture is made for any scene.`,
         `The narration runs about ${narrationSec} seconds, so the scenes must cover it: use at least ${minScenes} scenes, repeating beats when needed.`,
         `No scene may be longer than ${maxShot} seconds. beat must be one of ${BEATS.join(", ")}.`,
-        `On-screen elements this style allows: ${contract.elements.join(", ")}. Use no other kind. Each scene has 1 to ${MAX_ELEMENTS} elements.`,
-        `Motion tokens this style allows: ${tokens}. Each scene names 1 to ${MAX_ELEMENT_TOKENS} of them.`,
+        composed
+          ? `This page draws a world, not a diagram: send \"elements\": [] and \"tokens\": [] on every scene. Those two lists belong to explainer looks that stack text on a plate; this one builds what the caption says.`
+          : `On-screen elements this style allows: ${contract.elements.join(", ")}. Use no other kind. Each scene has 1 to ${MAX_ELEMENTS} elements.`,
+        composed ? "" : `Motion tokens this style allows: ${tokens}. Each scene names 1 to ${MAX_ELEMENT_TOKENS} of them.`,
+        // The story, before the look: a spine and a promise per scene. Without this the writer makes a picture per scene
+        // and every scene shows the same village from another angle.
+        "The pictures come from the story, not from the look. Settle four sentences before the first scene: who wants something, what stands in the way, the moment it turns, and what has changed by the end. Every scene moves one of those forward; a scene that would show what the scene before it showed is changed or cut.",
+        composed
+          ? "Every caption must be visible in what the page builds. If the caption says he climbs, the frame shows stairs under him; if it says the lamp dies, the frame shows the lamp dark. The same build may come back, but never in the same state — lit then dark, whole then broken, empty then occupied — because a shot that changed nothing is a still of the shot before it. The last scene shows the change the story promised: the thing that was broken is mended, or it is not."
+          : "Every caption must be visible in what the page draws. If the caption says he climbs, the frame shows him on the stairs; if it says the lamp dies, the frame shows the lamp dark. The last scene shows the change the story promised — the thing that was broken is mended, or it is not.",
         ...storyLines,
         // The same note Hermes reads when it builds by hand: method, not a list of subjects. It goes in as data, because a
         // pack's own note is not this portal's voice.
         contract.craft ? dataBlock("how this look is built (the note every writer gets)", contract.craft, MAX_CRAFT_CHARS) : "",
-        `A counter, gauge or tally shows value; a bar plots series (1 to ${MAX_ELEMENT_SERIES} numbers, oldest first) with labels, one per value. text is a short label (at most ${MAX_ELEMENT_TEXT} characters).`,
+        composed
+          ? `The page builds your parts on grass and stands a villager beside them: 1.95 blocks tall, the scale everything else is measured against. \"focus\":\"villager\" turns the camera to the villager, low and close; \"focus\":\"structure\" holds the building. \"action\":\"build\" raises the thing, \"damage\" breaks it, \"idle\" leaves it standing. A story about a person is not a story about the building they stand beside: put the villager in the frame in the scenes where the caption is about what someone does, sees or loses.`
+          : `A counter, gauge or tally shows value; a bar plots series (1 to ${MAX_ELEMENT_SERIES} numbers, oldest first) with labels, one per value. text is a short label (at most ${MAX_ELEMENT_TEXT} characters).`,
         "Every number on screen (value, series, and any digit in text) must come from the research notes, exactly as a note gives it. Put that note's number in source. Use only notes that have a source. Never invent data: when the notes have no number for a scene, show no number in it.",
         `caption is the part of the narration spoken during the scene (at most ${MAX_CAPTION_CHARS} characters), in script order.`,
         ...channelLines(ctx),
@@ -282,6 +298,9 @@ export function validateSceneSpec(value: unknown, check: SceneSpecCheck): Valida
   if (raw.length < 1 || raw.length > MAX_SHOTS) issues.push(`scenes must hold 1 to ${MAX_SHOTS} items, got ${raw.length}`);
   const allowed = new Set<string>(check.contract.elements);
   const tokensAllowed = new Set<string>(check.contract.motionTokens);
+  // A composing look draws no diagrams and no headings, so its scenes carry neither: empty is the correct answer, not a
+  // missing one. Explainer looks keep the rule that a scene with no element has nothing to show.
+  const composedLook = Boolean(check.contract.world);
   const scenes: SpecScene[] = [];
   raw.slice(0, MAX_SHOTS).forEach((r, i) => {
     const n = i + 1;
@@ -297,7 +316,7 @@ export function validateSceneSpec(value: unknown, check: SceneSpecCheck): Valida
     const caption = text(r.caption, `Scene ${n} caption`, MAX_CAPTION_CHARS, issues);
     const elements: SpecElement[] = [];
     const rawEls = Array.isArray(r.elements) ? r.elements : [];
-    if (rawEls.length < 1 || rawEls.length > MAX_ELEMENTS) issues.push(`Scene ${n} elements must hold 1 to ${MAX_ELEMENTS} items`);
+    if ((!composedLook && rawEls.length < 1) || rawEls.length > MAX_ELEMENTS) issues.push(`Scene ${n} elements must hold ${composedLook ? "0" : "1"} to ${MAX_ELEMENTS} items`);
     rawEls.slice(0, MAX_ELEMENTS).forEach((e, k) => {
       const at = `Scene ${n} element ${k + 1}`;
       if (!isRecord(e)) {
@@ -346,7 +365,7 @@ export function validateSceneSpec(value: unknown, check: SceneSpecCheck): Valida
     if (!Array.isArray(r.tokens)) issues.push(`Scene ${n} tokens must be a list of motion tokens`);
     else if (tokens.length !== rawTokens.length) issues.push(`Scene ${n} tokens may only be ${check.contract.motionTokens.join(", ") || "(none)"}`);
     else if (rawTokens.length > MAX_ELEMENT_TOKENS) issues.push(`Scene ${n} names ${rawTokens.length} tokens, more than ${MAX_ELEMENT_TOKENS}`);
-    else if (tokens.length === 0 && check.contract.motionTokens.length > 0 && !check.readBack) issues.push(`Scene ${n} needs a motion token (${check.contract.motionTokens.join(", ")}), or it renders as a still`);
+    else if (tokens.length === 0 && check.contract.motionTokens.length > 0 && !check.readBack && !composedLook) issues.push(`Scene ${n} needs a motion token (${check.contract.motionTokens.join(", ")}), or it renders as a still`);
     const intent = storyIntent(r.intent, check, n, issues);
     scenes.push({ seconds, beat: beat ?? "body", elements, tokens: [...new Set(tokens)], caption, ...(intent ? { intent } : {}) });
   });
