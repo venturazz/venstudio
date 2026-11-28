@@ -24,9 +24,9 @@ const has = (issues: string[], re: RegExp) => issues.some((i) => re.test(i));
 test("the vendored packs are valid", () => {
   const { packs, issues } = V.validateRepo(STYLES);
   assert.deepEqual(issues, []);
-  // 26 packs: the worker looks, the four retired skill-driven variants (the old hermes-* ids, kept so history
-  // resolves) and the Hermes research packs that still name a claude-animation-skills skill.
-  assert.equal(packs.length, 26);
+  // 27 packs: the worker looks, the four retired skill-driven variants (the old hermes-* ids, kept so history
+  // resolves), the Hermes research packs that still name a claude-animation-skills skill, and the voxel story pack.
+  assert.equal(packs.length, 27);
   const reported = packs as Array<{ id: string; engine: string; status: string }>;
   const hermes = reported.filter((p) => p.engine === "hermes");
   assert.equal(hermes.length, 11);

@@ -56,6 +56,7 @@ test("every pack in this repo is valid", () => {
     "travel-documentary",
     "voxel-build",
     "voxel-build-skill",
+    "voxel-story",
     "what-if-3d",
   ]);
 });
@@ -352,8 +353,8 @@ test("workflow: every pack names its recipe; stills and the explainer are image-
   const { packs } = V.validateRepo(ROOT);
   for (const { id } of packs) {
     const s = load(id);
-    if (id === "designed-explainer") {
-      // html-design is never inferred: a pack runs Hermes-written pages only when it says so.
+    if (id === "designed-explainer" || id === "voxel-story") {
+      // html-design is never inferred: a pack runs written pages only when it says so.
       assert.equal(s.workflow?.recipe, "html-design", id);
       assert.equal(V.recipeOf({ ...clone(s), workflow: undefined }), "scene-spec", `${id} without workflow would be a plain scene-spec page`);
       continue;

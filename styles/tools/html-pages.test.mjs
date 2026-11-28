@@ -92,6 +92,73 @@ class FakeNode {
   }
 }
 
+/**
+ * Enough of a canvas for a page that draws with the 2D context: it records the fills and the colours instead of pixels,
+ * so a canvas page can be checked for the same things as an SVG one — no throw, no NaN, the frame number alone decides
+ * what is drawn. WebGL is still refused: a page that needs it must say so (see the test below).
+ */
+class Fake2D {
+  constructor() {
+    this.fillStyle = "";
+    this.strokeStyle = "";
+    this.lineWidth = 1;
+    this.globalAlpha = 1;
+    this.ops = [];
+  }
+  save() {}
+  restore() {}
+  beginPath() {
+    this.ops.push(["beginPath"]);
+  }
+  moveTo(x, y) {
+    this.ops.push(["moveTo", x, y]);
+  }
+  lineTo(x, y) {
+    this.ops.push(["lineTo", x, y]);
+  }
+  closePath() {}
+  fill() {
+    this.ops.push(["fill", this.fillStyle]);
+  }
+  stroke() {
+    this.ops.push(["stroke", this.strokeStyle]);
+  }
+  fillRect(x, y, w, h) {
+    this.ops.push(["fillRect", x, y, w, h, this.fillStyle]);
+  }
+  clearRect() {}
+  arc(x, y, r) {
+    this.ops.push(["arc", x, y, r]);
+  }
+  setTransform() {}
+  translate() {}
+  scale() {}
+  createLinearGradient() {
+    return { addColorStop() {} };
+  }
+  createRadialGradient() {
+    return { addColorStop() {} };
+  }
+  measureText(t) {
+    return { width: String(t).length * 10 };
+  }
+  fillText(t, x, y) {
+    this.ops.push(["fillText", String(t), x, y, this.fillStyle]);
+  }
+}
+
+class FakeCanvas extends FakeNode {
+  constructor() {
+    super("canvas");
+    this.width = 0;
+    this.height = 0;
+    this.ctx2d = new Fake2D();
+  }
+  getContext(kind) {
+    return kind === "2d" ? this.ctx2d : null;
+  }
+}
+
 function loadPage(packDir) {
   const render = path.join(packDir, "render");
   const html = readFileSync(path.join(render, "index.html"), "utf8");
@@ -101,7 +168,7 @@ function loadPage(packDir) {
   nodes.stage.appendChild(nodes.root);
   const document = {
     getElementById: (id) => nodes[id] ?? null,
-    createElement: (t) => new FakeNode(t),
+    createElement: (t) => (t === "canvas" ? new FakeCanvas() : new FakeNode(t)),
     createElementNS: (_ns, t) => new FakeNode(t),
     fonts: { load: async () => [], add: () => {}, ready: Promise.resolve() },
   };

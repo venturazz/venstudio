@@ -2,7 +2,7 @@
   "format": 1,
   "source": {
     "repo": "venturazz/venstudio-styles",
-    "commit": "dd79181fc74b85b8957128e6a14f96b85afe43b6"
+    "commit": "cdaa5f421db77743a391633cc6ae9aaad1d36aa6"
   },
   "files": {
     "FORMAT.md": "b576909a0cca2fc90b04eb5ff55ff86abad65afe243951dda9a98a0d04093a1a",
@@ -15,13 +15,13 @@
     "tools/embed-blocky-assets.mjs": "10d6ec8c9f7c0265be2340335a82ff3365091930274e19e31fb1b562946ff813",
     "tools/embed-voxel-assets.mjs": "237ac2d906741cf54841b8872c4dbaa86eacb8c4c06e832bf3ceb9ee6d7413f8",
     "tools/environment.test.mjs": "b9f6cb67efe64e60e5eeff2818efb9c875ccbcc99a22cf31ca2eed98d4655898",
-    "tools/html-pages.test.mjs": "81009033e3b05bf1dab37feacda697789a568501df89d347b6db956c6dc1e212",
+    "tools/html-pages.test.mjs": "03aa61c9f042ff0f0eeeb74ca9ab6c4e31adb5d2c0aef493cdf85e2c872cd14f",
     "tools/skills.mjs": "097308c5eec96443204eed619c9e541f1f9aff76b681fb84b5256d493e4dcbb2",
     "tools/skills.test.mjs": "5e43c8b8a9d85d091616652d54125c80c617436f12ae173088d7fa7fea9b83c3",
     "tools/style-check.mjs": "2322c7fabdce5dd5be0385ca650ad0ee31954f5f243fe232c511f17217aa6575",
     "tools/style-check.test.mjs": "0b1eb9bad22ab54361018910b3a47b784884b559b46b4ed137da0dd4636d4114",
     "tools/validate.mjs": "9bed639a69ca0d8171a631f2eefbc157d52c8a1de4bce6ff5e4c6578a071df4f",
-    "tools/validate.test.mjs": "8b06f271a4690a1d2cba65d99012f174410e6e00a1da7dd801a953396bb00796",
+    "tools/validate.test.mjs": "1f23aab964707c4d624c03c333a2753668b30c6a7f6814a6ea138e1f3c808104",
     "tools/world.test.mjs": "f912bb0305db41c62f027412c807a013146b610f2cc54f0fa9c91c5d3783b7aa"
   },
   "packs": [
@@ -457,6 +457,21 @@
         "fixtures/expect.json": "09e5b8a0ee1943a52616df3ce692a7ecef39dd4d3ae4d082fcfdb84e47ea4a82",
         "fixtures/payload.json": "6fe950c0992fdc64af7c9d4d1f954db19e91e9859032014844cea55636866896",
         "style.json": "997a0d179c945dacbd6931250e169976e0c01e24a2e517f7c511e9b94748d2eb"
+      }
+    },
+    {
+      "id": "voxel-story",
+      "version": "0.1.0",
+      "status": "trial",
+      "engine": "html-capture",
+      "composition": null,
+      "sha256": "844cc80b87889dfd8ab764b11cbdb06f61c32da05afead6627bf96fd8aff7283",
+      "files": {
+        "README.md": "49d1b65f860ca9f6cade2a7afed9a15bd1f72e6d41cde5d45b41c7d52da94fb8",
+        "fixtures/expect.json": "915b8cd37679855130026c12033841453d1ad2cf6985389f48b53fc2392465fc",
+        "fixtures/payload.json": "42b8ceed3150844787d53deb416fc12f6be8de8c662e22170422d4986aef768c",
+        "render/index.html": "a9863c808431c3b5998f26c755d136cbfa9db6d3011bcf9019f3d69fc7366b16",
+        "style.json": "5190c7235c247722fdd2426883f9a1fc378c13e39502e68048e9526b7376c1d9"
       }
     },
     {
