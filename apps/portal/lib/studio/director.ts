@@ -705,6 +705,15 @@ export function scriptPrompt(
         `The script should be about ${target} words (${wpm} words per minute for ${ctx.durationSec} seconds, plus or minus 15 percent).`,
         `The first sentence must be short enough to be spoken within the first ${firstWindow} seconds.`,
         "Write in your own words. Do not copy sentences from the research notes.",
+        // A scene-spec run ends in a page that builds the story's own world, so the script has to *be* a story before
+        // anything can build it. Without these lines the script is a summary, and the scene spec inherits a summary.
+        ...(ctx.recipe === "scene-spec"
+          ? [
+              "This is a story, not a summary. Settle four sentences before you write: who wants something, what stands in the way, the moment it turns, and what has changed by the last line.",
+              "Every sentence moves one of those forward. Something must be different at the end than at the start — mended or broken, lost or found — or there is no ending and the video has no reason to finish.",
+              "Show the moment, do not explain it afterwards: what is seen and heard, not what it meant.",
+            ]
+          : []),
         ...channelLines(ctx),
         ...templateLines(ctx),
         'Schema: {"hooks":[string],"chosenHook":number,"script":string}',

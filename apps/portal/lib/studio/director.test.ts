@@ -390,3 +390,13 @@ test("validateFittedScript wants plain text near the target word count", () => {
   bad(validateFittedScript({ script: "" }, 104), "script is empty");
   bad(validateFittedScript("nope", 104), "Expected an object with script");
 });
+
+test("a scene-spec script is asked to be a story, and an explainer script is not", () => {
+  const base: any = { plan: "Desa kecil diserang naga saat panen.", niche: "Cerita rakyat", pastTitles: [], durationSec: 45, format: "short", pace: 150, template: null, recipe: "scene-spec", themeId: "story", purposes: [], language: "id", subtitles: [] };
+  const idea = { title: "Naga di atas ladang", hook: "Pagi itu desa terbangun oleh sayap.", angle: "Satu malam bertahan" };
+  const story = scriptPrompt(base, idea, []).map((m: any) => m.content).join("\n");
+  assert.ok(/who wants something, what stands in the way, the moment it turns/.test(story), "the spine is asked for");
+  assert.ok(/Something must be different at the end than at the start/.test(story), "and the change");
+  const explainer = scriptPrompt({ ...base, recipe: "storyboard" }, idea, []).map((m: any) => m.content).join("\n");
+  assert.ok(!/who wants something, what stands in the way/.test(explainer), "an explainer keeps its own brief");
+});
