@@ -329,6 +329,14 @@ a recipe, the stage kinds in order, plus `review`, the stages where the owner al
   itself, and without the stages the pack's `workflow.skip` names) and the review points are stored in
   `pipeline_runs.config.workflow` (additive). A recipe that is not built refuses the start: "This style needs a workflow
   that isn't built yet: <name>".
+- **A still measures itself.** The worker samples the canvas it just drew (64×64, quantised) and reports, per still,
+  how much of the frame is the single most common colour and how many colours are in it. For a look that composes, a still
+  at ≥90% one colour is a shot that drew nothing, and the preview stage stops there — one frame per shot, before the voice
+  and the video. The number is not invented: the voxel page's own shots read 39–49% flat, the same page with the story
+  taken out of it reads 92–95%, and the colour count is the same in both cases (27–33), so flatness alone carries the
+  signal. A look that paints lines or plates is legitimately flat and is not judged this way; a page whose canvas reads
+  back transparent is a failure to look, not a picture of nothing, and sends no reading at all; and a worker that sends no
+  reading is not accused of anything, because silence is not a verdict.
 - `workflow.skip` drops a stage only where the recipe calls it optional: today `preview` in `scene-spec`. `blocky-story`
   drops it; `voxel-build` does not, because a composed scene has to be *seen* before the video exists — the still is the
   only place a shot with nothing to build can be caught for the price of one frame. The still list comes from the scene
