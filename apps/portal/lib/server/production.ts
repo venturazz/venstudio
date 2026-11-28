@@ -1463,7 +1463,7 @@ async function completePreview(jobId: string): Promise<boolean> {
     ...(stills.length === 0 ? ["The worker finished but sent no still frames back"] : []),
     ...blank.map(
       (e) =>
-        `Still ${e.index} of ${r.stills.length} (at ${e.atSec.toFixed(1)} s) is ${Math.round(e.flat)}% one colour in ${e.colours} colours, so that shot drew nothing.`,
+        `Still ${e.index} of ${r.stills.length} (at ${e.atSec.toFixed(1)} s) is ${Math.round(e.flat)}% one colour, so that shot drew nothing the story asked for.`,
     ),
     ...r.blocked.slice(0, 5).map((b) => `The page tried something the sandbox blocks: ${b}. The render would fail.`),
   ];

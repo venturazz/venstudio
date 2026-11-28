@@ -5422,23 +5422,35 @@ export interface HtmlCaptureOptions {
  * colour to 95% is not a drawing of anything — an empty field, a camera pointed at the sky, a subject outside the frame —
  * and it is worth catching at the price of one frame instead of a finished video. Nothing is inferred from the bytes.
  */
-const STILL_STATS_SOURCE = `(() => {
-  const c = document.querySelector("canvas");
-  if (!c || !c.width || !c.height) return null;
-  const w = 64, h = 64;
-  const t = document.createElement("canvas"); t.width = w; t.height = h;
-  const g = t.getContext("2d", { willReadFrequently: true });
-  if (!g) return null;
-  g.drawImage(c, 0, 0, w, h);
-  const d = g.getImageData(0, 0, w, h).data;
-  const seen = new Map();
-  for (let i = 0; i < d.length; i += 4) {
-    const key = ((d[i] >> 4) << 8) | ((d[i + 1] >> 4) << 4) | (d[i + 2] >> 4);
-    seen.set(key, (seen.get(key) || 0) + 1);
+const STILL_STATS_SOURCE = `(async () => {
+  // A canvas read in the same turn as its draw can come back cleared, so look again after the compositor has run: up to
+  // three looks, then silence. Silence is not a verdict.
+  const after = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await after();
+    const canvases = Array.from(document.querySelectorAll("canvas"));
+    if (canvases.length === 0) return null;
+    const c = canvases.sort((a, b) => b.width * b.height - a.width * a.height)[0];
+    if (!c || !c.width || !c.height) return null;
+    const w = 64, h = 64;
+    const t = document.createElement("canvas"); t.width = w; t.height = h;
+    const g = t.getContext("2d", { willReadFrequently: true });
+    if (!g) return null;
+    g.drawImage(c, 0, 0, w, h);
+    const d = g.getImageData(0, 0, w, h).data;
+    const seen = new Map();
+    let topCount = 0, topAlpha = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      const key = ((d[i] >> 4) << 16) | ((d[i + 1] >> 4) << 8) | (d[i + 2] >> 4);
+      const n = (seen.get(key) || 0) + 1;
+      seen.set(key, n);
+      if (n > topCount) { topCount = n; topAlpha = d[i + 3]; }
+    }
+    // Transparent black is a failure to look, not a picture of nothing.
+    if (topAlpha < 8) continue;
+    return { flat: Math.round((topCount / (w * h)) * 1000) / 10, colours: seen.size };
   }
-  let top = 0;
-  for (const v of seen.values()) if (v > top) top = v;
-  return { flat: Math.round((top / (w * h)) * 1000) / 10, colours: seen.size };
+  return null;
 })()`;
 
 /** What a capture saw besides its frames: blocked attempts, and the page's console errors (up to 20 of each). */

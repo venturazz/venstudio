@@ -143,10 +143,13 @@ export function previewNotes(r: Pick<PreviewResult, "consoleErrors" | "blocked">
   ];
 }
 
-/** A still that is one colour to this share is not a drawing of anything: an empty field, a camera on the sky, a subject out of frame. */
-export const EMPTY_STILL_FLAT_PCT = 95;
-/** ...and it says so with almost no colours. Both must hold: a monochrome look (ink on paper) is flat and is still a picture. */
-export const EMPTY_STILL_COLOURS = 4;
+/**
+ * Nine tenths of the frame in a single colour means the subject is not there: an empty field, a camera on the sky, a
+ * subject out of frame. Measured on the voxel look's own page — a shot built from `parts` reads 39–49% flat, the same
+ * page with the story stripped out reads 92–95% — so 90 sits between them with room on both sides. The colour count does
+ * not separate the two cases (27–33 either way) and is reported, never gated on.
+ */
+export const EMPTY_STILL_FLAT_PCT = 90;
 
 /**
  * The stills that show nothing, named by the shot they belong to.
@@ -155,10 +158,10 @@ export const EMPTY_STILL_COLOURS = 4;
  * a vision model's taste: a frame that is 95% one colour, in 4 colours or fewer, is empty. It is the cheap half of the
  * loop Hermes runs — render one frame, look at it — and it happens before the voice and the video are paid for.
  */
-export function emptyStills<T extends { name: string; atSec: number; flat?: number; colours?: number }>(stills: readonly T[]): Array<{ index: number; name: string; atSec: number; flat: number; colours: number }> {
+export function emptyStills<T extends { name: string; atSec: number; flat?: number; colours?: number }>(
+  stills: readonly T[],
+): Array<{ index: number; name: string; atSec: number; flat: number }> {
   return stills.flatMap((s, i) =>
-    s.flat !== undefined && s.colours !== undefined && s.flat >= EMPTY_STILL_FLAT_PCT && s.colours <= EMPTY_STILL_COLOURS
-      ? [{ index: i + 1, name: s.name, atSec: s.atSec, flat: s.flat, colours: s.colours }]
-      : [],
+    s.flat !== undefined && s.flat >= EMPTY_STILL_FLAT_PCT ? [{ index: i + 1, name: s.name, atSec: s.atSec, flat: s.flat }] : [],
   );
 }
