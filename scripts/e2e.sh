@@ -63,12 +63,13 @@ diff -r "$WORK/remotion-expected/html" "$WORK/remotion-unpacked/html" >/dev/null
 [ -f "$WORK/remotion-unpacked/html/probe-line-graph/index.html" ] || fail "the probe-line-graph page is not in the served bundle"
 HTML_LIST=$(cat "$WORK/remotion-unpacked/html/packs.json")
 grep -q '"id": "probe-line-graph"' <<<"$HTML_LIST" || fail "html/packs.json does not list probe-line-graph"
-# html-design (worker 0.11.0): the Hermes-designed pack travels with its reference page and vendored fonts, marked designed,
-# so a worker renders only a page uploaded with the job for it.
-node -e 'const l=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); const d=l.filter((p)=>p.designed===true).map((p)=>p.id).join(","); if(d!=="designed-explainer"){console.error("designed: "+d); process.exit(1)}' "$WORK/remotion-unpacked/html/packs.json" || fail "html/packs.json does not mark exactly designed-explainer as designed"
+# html-design (worker 0.11.0): a pack whose page is written per video travels with its reference page (and vendored fonts,
+# when it has them), marked designed, so a worker renders only a page uploaded with the job for it. Two packs now: the
+# designed explainer and the voxel story.
+node -e 'const l=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); const d=l.filter((p)=>p.designed===true).map((p)=>p.id).sort().join(","); if(d!=="designed-explainer,voxel-story"){console.error("designed: "+d); process.exit(1)}' "$WORK/remotion-unpacked/html/packs.json" || fail "html/packs.json does not mark exactly designed-explainer and voxel-story as designed"
 [ -f "$WORK/remotion-unpacked/html/designed-explainer/fonts/fonts.css" ] || fail "the html-design pack's vendored fonts are not in the served bundle"
 curl -fsS "$APP_URL/install/style-packs.json" -o "$WORK/style-packs.json" || fail "style-packs.json not served"
-for P in explainer-flat-vector documentary mystery-narration horror-narration ambient-loop travel-documentary story-read-aloud probe-line-graph research-render designed-explainer; do
+for P in explainer-flat-vector documentary mystery-narration horror-narration ambient-loop travel-documentary story-read-aloud probe-line-graph research-render designed-explainer voxel-story; do
   grep -q "\"id\": \"$P\"" "$WORK/style-packs.json" || fail "style-packs.json does not list $P"
 done
 grep -q "\"commit\": \"$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).source.commit)' "$ROOT/styles/lock.json")\"" "$WORK/style-packs.json" || fail "style-packs.json does not name the vendored styles commit"
@@ -127,6 +128,7 @@ if grep -qF "pack:explainer-flat-vector@" <<<"$CAPS"; then fail "a worker withou
 # preview-frames (0.11.0) needs html-capture's browser: a worker without the Remotion project never reports it, nor the html-design pack.
 if grep -qF "preview-frames" <<<"$CAPS"; then fail "a worker without html-capture reports preview-frames (capabilities: $CAPS)"; fi
 if grep -qF "pack:designed-explainer@" <<<"$CAPS"; then fail "a worker without html-capture reports the html-design pack"; fi
+if grep -qF "pack:voxel-story@" <<<"$CAPS"; then fail "a worker without html-capture reports the voxel story pack"; fi
 # ...and does not even name the preview-frames job type in its claims, so it never takes a preview queued under a pack.
 [ "$(q "SELECT 'preview-frames' = ANY(job_types) FROM workers WHERE id = '$WORKER'")" = "f" ] || fail "a worker without the still probe names the preview-frames job type in its claims"
 # hermes-mux (0.13.0) lays a run's narration on Hermes's picture: reported exactly where the audio-mix chain and tpad exist.

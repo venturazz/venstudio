@@ -1,0 +1,164 @@
+{
+  "format": 1,
+  "id": "voxel-story",
+  "name": "Voxel Story",
+  "description": "Research only: the page builds the story's own world in blocks — a village, a dragon, a figure with a sword — and the owner approves its still frames before anything renders. Trials only.",
+  "version": "0.1.0",
+  "status": "trial",
+  "family": "animation-2.5d",
+  "formats": {
+    "supported": [
+      "short"
+    ],
+    "naturalFrame": "portrait"
+  },
+  "renderer": {
+    "engine": "html-capture",
+    "minWorkerVersion": "0.11.0",
+    "composition": null,
+    "drawsCaptions": false
+  },
+  "contract": {
+    "pacing": {
+      "shotSeconds": [
+        2,
+        6
+      ],
+      "hookWithinMs": 2500,
+      "cutsPerMinute": [
+        10,
+        26
+      ],
+      "transitionSec": 0
+    },
+    "onScreen": {
+      "elements": [
+        "plate",
+        "heading",
+        "particles"
+      ],
+      "motionTokens": [
+        "push",
+        "drift",
+        "flicker",
+        "parallax",
+        "shake"
+      ],
+      "elementAnimation": true
+    },
+    "captions": {
+      "required": true,
+      "spec": "caption-spec-v1",
+      "safeAreaPct": 8
+    },
+    "audio": {
+      "narrated": true,
+      "targetLufs": -14,
+      "maxTruePeakDb": -1,
+      "musicPolicy": "self-or-licensed"
+    },
+    "assets": {
+      "model": "plates-and-diagrams",
+      "kinds": [
+        "font"
+      ],
+      "allowedSources": [
+        "generated",
+        "hermes"
+      ],
+      "forbidKinds": [
+        "reference-video",
+        "video"
+      ]
+    }
+  },
+  "portal": {
+    "beatShape": "ending-outro",
+    "qc": {
+      "minPresentationScore": 75,
+      "gates": [
+        "G-technical",
+        "G-presentation",
+        "G-compliance",
+        "G-claims"
+      ]
+    },
+    "themes": [
+      "story",
+      "myth",
+      "adventure"
+    ],
+    "keywords": [
+      "voxel",
+      "blocks",
+      "village",
+      "dragon",
+      "blocky story"
+    ],
+    "cautions": [
+      "Research only: a video from a page written for it is never published.",
+      "No brand, game title or company name on screen or in the narration; the world is blocks, not a game.",
+      "Tell your own story. Don't remake a cutscene, trailer or another channel's video in blocks."
+    ],
+    "sources": []
+  },
+  "fixture": {
+    "payload": "fixtures/payload.json",
+    "expect": "fixtures/expect.json"
+  },
+  "design": {
+    "brief": "This page builds a story, not a diagram: a world of blocks seen in isometric projection, and something that changes in it. Settle four sentences before you write a line of code: who wants something, what stands in the way, the moment it turns, and what is different at the end. Every scene shows one of those moments and moves the story — a scene that would show what the one before showed is cut or turned into a different moment. A world may come back, but never in the same state: whole then broken, lit then dark, empty then occupied. The last scene keeps the promise the story made: the thing that was broken is mended, or it plainly is not. Draw the moment rather than an explanation of it: the dragon over the roofs is a shot; a caption saying 'the dragon attacked' is not. The page draws with HTML, CSS, SVG or canvas 2D — no 3D library is vendored, so build cubes in an isometric projection: a top face, a lighter left face, a darker right face, sorted far to near. One world per page, at least 20 blocks wide, with a light for the scene (dusk, night, fire, dawn) that changes the palette, not just a tint. A person is a column of blocks about 1.95 blocks tall, and their height is what tells the owner how big everything else is: keep the tower under 10 blocks, a house under 6, and the dragon wide enough to cross the frame. Nothing is random: the same frame number must draw the same picture, so use frame-based motion, never Math.random.",
+    "palette": [
+      "#6f9c4b",
+      "#5a7f3c",
+      "#8b8f93",
+      "#6d7175",
+      "#8a6134",
+      "#a4483f",
+      "#ffcf6b",
+      "#2b2338",
+      "#b06bff",
+      "#e8925a",
+      "#f2c98a",
+      "#1a1f2e"
+    ],
+    "typography": "No font is vendored: use the run's font when props.font is set, loaded with new FontFace, and otherwise the system sans. Type is rare in this look — one short title, or nothing at all. When it is used, at least 6% of the short side, sentence case, at most 5 words. The story is told by the world, not by words on it.",
+    "layout": "1080x1920 portrait. The worker burns the captions at the bottom: keep the bottom 30% clear of anything that matters and 8% margins on the sides. The world fills the middle and upper band; the horizon sits around 55% of the height so the sky has room for the dragon and the ground has room for the village. A scene with a figure puts that figure within the middle third, never under the captions. Dark scenes keep their important shapes at least 25% lighter or darker than the sky behind them, so the still frames read at a glance."
+  },
+  "provenance": [
+    {
+      "type": "owner-note",
+      "ref": "The owner's 50-second dragon-and-village video, made by Hermes on 21 Nov 2026 (a village, a watchtower, a dragon, a sword handed over, dawn)",
+      "licence": "owner",
+      "notes": "What the brief asks a page to be able to do: five moments, one world that changes, a figure whose height fixes the scale. No frames or audio from that video are kept."
+    },
+    {
+      "type": "owner-note",
+      "ref": "venturazz/venstudio-styles packs/voxel-build (contract.world primitives, CRAFT.md, the still-frame measurements)",
+      "licence": "owner",
+      "notes": "The block palette, the 1.95-block figure and the light-per-scene rules follow the pack that already draws worlds from parts. This pack draws the same kind of world from a page instead, so nothing about the look is new; only who writes it."
+    },
+    {
+      "type": "owner-note",
+      "ref": "Owner decision, 28 Nov 2026: a story pack whose page is written per video, with a still-frame check before the full render",
+      "licence": "owner",
+      "notes": "Research only: the page is written by the agent for each run, checked on still frames by the owner, and never published."
+    }
+  ],
+  "curation": [
+    {
+      "date": "2026-11-28",
+      "kind": "research-source",
+      "ref": "Owner brief 'desa diserang naga': a dragon over a village at harvest, one night of holding on, a broken tower at dawn; and the owner's 50-second video of the same story made by hand",
+      "result": "pass",
+      "notes": "Evidence for trial: the story this pack exists for, and the hand-made video that shows the look is reachable. No page is written yet, so no CI render stands for a written page; CI renders the pack's own reference page as a check of its files."
+    }
+  ],
+  "workflow": {
+    "recipe": "html-design",
+    "review": [
+      "html-design",
+      "preview"
+    ]
+  }
+}

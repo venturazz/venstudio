@@ -1,0 +1,156 @@
+{
+  "format": "short",
+  "width": 1080,
+  "height": 1920,
+  "fps": 30,
+  "engine": "html-capture",
+  "transitionSec": 0,
+  "shots": [
+    {
+      "shotRef": "shot-01",
+      "assetId": "asset-shot-01",
+      "seconds": 3,
+      "motion": "pan-left"
+    },
+    {
+      "shotRef": "shot-02",
+      "assetId": "asset-shot-02",
+      "seconds": 3,
+      "motion": "push-in"
+    },
+    {
+      "shotRef": "shot-03",
+      "assetId": "asset-shot-03",
+      "seconds": 3,
+      "motion": "drift"
+    }
+  ],
+  "narrationAssetId": "asset-narration",
+  "narrationSec": 9,
+  "durationSec": 9,
+  "targetLufs": -14,
+  "fontAssetId": "asset-font",
+  "inputs": [
+    "asset-shot-01",
+    "asset-shot-02",
+    "asset-shot-03",
+    "asset-narration",
+    "asset-font"
+  ],
+  "captions": [
+    {
+      "start": 0,
+      "end": 3,
+      "text": "Pagi itu desa terbangun oleh sayap."
+    },
+    {
+      "start": 3,
+      "end": 6,
+      "text": "Naga turun di atas ladang dan menara patah."
+    },
+    {
+      "start": 6,
+      "end": 9,
+      "text": "Saat fajar, yang tersisa hanya asap."
+    }
+  ],
+  "captionStyle": {
+    "fontAssetId": "asset-font",
+    "fontSizePx": 78,
+    "minFontSizePx": 64,
+    "maxFontSizePx": 78,
+    "lineSpacingPx": 26,
+    "outlinePx": 7,
+    "shadowPx": 5,
+    "marginXPx": 51,
+    "marginBottomPx": 154,
+    "maxWidthPx": 978,
+    "narrowFace": false,
+    "safeAreaPct": 8
+  },
+  "scenePlan": {
+    "version": 1,
+    "engine": "html-capture",
+    "template": "voxel-story",
+    "family": "animation-2.5d",
+    "width": 1080,
+    "height": 1920,
+    "fps": 30,
+    "transitionSec": 0,
+    "scenes": [
+      {
+        "shotRef": "shot-01",
+        "seconds": 3,
+        "beatRole": "hook",
+        "elements": [
+          {
+            "kind": "plate"
+          },
+          {
+            "kind": "particles"
+          }
+        ],
+        "tokens": [
+          "push"
+        ],
+        "camera": true,
+        "layers": [
+          {
+            "id": "world",
+            "frames": 90,
+            "fps": 30
+          }
+        ]
+      },
+      {
+        "shotRef": "shot-02",
+        "seconds": 3,
+        "beatRole": "turn",
+        "elements": [
+          {
+            "kind": "plate"
+          },
+          {
+            "kind": "particles"
+          }
+        ],
+        "tokens": [
+          "push",
+          "flicker"
+        ],
+        "camera": true,
+        "layers": [
+          {
+            "id": "world",
+            "frames": 90,
+            "fps": 30
+          }
+        ]
+      },
+      {
+        "shotRef": "shot-03",
+        "seconds": 3,
+        "beatRole": "resolution",
+        "elements": [
+          {
+            "kind": "plate"
+          },
+          {
+            "kind": "particles"
+          }
+        ],
+        "tokens": [
+          "drift"
+        ],
+        "camera": true,
+        "layers": [
+          {
+            "id": "world",
+            "frames": 90,
+            "fps": 30
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -86,6 +86,8 @@ test("stage list per vendored pack: stills and the explainer image-sequence, dat
     "minimal-line-art": SCENE,
     "probe-line-graph": SCENE,
     "designed-explainer": HTML,
+    // The story look: the page is written for the video, so the same list as the designed explainer.
+    "voxel-story": HTML,
     "stick-figure": SKILL_VOICED,
     "what-if-3d": SKILL_VOICED,
   };
