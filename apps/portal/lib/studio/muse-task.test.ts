@@ -5,29 +5,7 @@ import assert from "node:assert/strict";
 import { validateIdeas, validateResearch, validateScript } from "./director.ts";
 import { validateHtmlDesign } from "./html-design.ts";
 import { validateSkillBrief } from "./skill-brief.ts";
-import {
-  MUSE_CONTEXT_LIMITS,
-  MUSE_HONEST_NOTE,
-  MUSE_REASON_FLAG_OFF,
-  MUSE_REASON_NO_WORKER,
-  MUSE_RESULT_SCHEMA,
-  MUSE_RESULT_STAGES,
-  MUSE_TEST_LABEL,
-  clipText,
-  contextIssues,
-  contractMarkdown,
-  durationText,
-  museTaskWorkers,
-  museTestDisabledReasons,
-  museTestPayload,
-  museTimeline,
-  museTimelineText,
-  pictureFallbackContext,
-  planMarkdown,
-  validateMuseResult,
-  validateMuseTestResult,
-  type MuseJobFacts,
-} from "./muse-task.ts";
+import { MUSE_CONTEXT_LIMITS, MUSE_HONEST_NOTE, MUSE_REASON_FLAG_OFF, MUSE_REASON_NO_WORKER, MUSE_RESULT_SCHEMA, MUSE_RESULT_STAGES, MUSE_TEST_LABEL, clipText, contextIssues, contractMarkdown, durationText, museTaskWorkers, museTestDisabledReasons, museTestPayload, museTimeline, museTimelineText, pictureFallbackContext, planMarkdown, validateMuseResult, validateMuseTestResult, type MuseJobFacts, mergePageFiles } from "./muse-task.ts";
 
 const MUSE = { id: "w1", name: "Nyx", status: "active", jobTypes: ["echo", "agent-task"] };
 const PLAIN = { id: "w2", name: "VPS", status: "active", jobTypes: ["echo", "render-video"] };
@@ -224,4 +202,17 @@ test("picture fallback context: PLAN.md with this shot marked, CONTRACT.md, SPEC
   assert.ok(new TextEncoder().encode(clipText("é".repeat(1000), 100)).length <= 100);
   assert.deepEqual(contextIssues([{ name: "TASK.md", text: "x" }]), ["TASK.md: not a plain .md, .json or .txt name"]);
   assert.equal(MUSE_CONTEXT_LIMITS.totalBytes, 200 * 1024);
+});
+
+test("a page answer and the files beside it become one design: index.html is the page, the rest its companions", () => {
+  const answer = { note: "a village at dusk", scenes: [{ beat: "dusk", seconds: 4, caption: "The village at dusk" }] };
+  const merged = mergePageFiles(answer, [
+    { path: "lib.js", text: "//js" },
+    { path: "index.html", text: "<html></html>" },
+  ]) as Record<string, unknown>;
+  assert.equal(merged.html, "<html></html>");
+  assert.deepEqual(merged.files, [{ path: "lib.js", text: "//js" }]);
+  assert.equal(merged.note, "a village at dusk");
+  // No page files: the answer is handed on untouched, so a JSON-only answer still fails or passes on its own merits.
+  assert.deepEqual(mergePageFiles(answer, null), answer);
 });

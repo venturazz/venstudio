@@ -14,6 +14,7 @@ import {
   messagesText,
   museStageJson,
   museStagePayload,
+  parsePageBundle,
   museStagePayloadIssues,
   museStagePoll,
   museRenderPayload,
@@ -44,7 +45,7 @@ export async function startMuseStage(o: { runId: string; channelId: string | nul
 
 export type MuseStageState =
   | { kind: "wait"; text: string; pollSec: number }
-  | { kind: "done"; value: unknown }
+  | { kind: "done"; value: unknown; page: { path: string; text: string }[] | null }
   | { kind: "error"; error: string };
 
 /** Where the task of a waiting stage stands: still going, its checked answer, or why it failed. */
@@ -60,9 +61,13 @@ export async function pollMuseStage(jobId: string, _stage: MuseThinkStage): Prom
   }
   const [a] = await sql`SELECT storage_path FROM artifacts WHERE job_id = ${jobId} AND name = 'agent-result.json' ORDER BY created_at DESC LIMIT 1`;
   const text = a ? await readArtifactText(String(a.storage_path), MUSE_RESULT_MAX_BYTES) : null;
+  // A page task also leaves the page itself beside result.json; the stage validator combines them.
+  const [p] = await sql`SELECT storage_path FROM artifacts WHERE job_id = ${jobId} AND name = 'agent-page.json' ORDER BY created_at DESC LIMIT 1`;
+  const bundle = p ? await readArtifactText(String(p.storage_path), MUSE_RESULT_MAX_BYTES) : null;
+  const page = parsePageBundle(bundle);
   // Parsed only: the caller checks it with the same validator (and the same run facts) as the Hermes ask for this stage.
   const answer = museStageJson(text);
-  return answer.ok ? { kind: "done", value: answer.value } : { kind: "error", error: answer.error };
+  return answer.ok ? { kind: "done", value: answer.value, page } : { kind: "error", error: answer.error };
 }
 
 /** Why Muse cannot render this pack's skill now, or []: the worker must have the exact skill version installed. */

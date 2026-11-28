@@ -28,6 +28,7 @@ import {
   type Shot,
   type Validated,
 } from "./director.ts";
+import { PAGE_BUNDLE_KIND } from "./page-bundle.ts";
 import { storyboardGate, type GateResult } from "./qc.ts";
 import type { BeatRole, Template } from "./templates.ts";
 
@@ -37,7 +38,7 @@ export const HTML_DESIGN_BADGE = "Hermes-designed page (research only)";
 /** The page's limits, the same as the worker's HTML_PAGE_LIMITS (a test checks). */
 export const PAGE_LIMITS = { totalBytes: 300 * 1024, files: 20, note: 600, caption: 200 } as const;
 /** The kind of the page bundle stored as the run's html-page asset (the worker reads the same, parsePageBundle). */
-export const PAGE_BUNDLE_KIND = "venstudio-html-page";
+export { PAGE_BUNDLE_KIND } from "./page-bundle.ts";
 export const PAGE_EXECUTOR = "hermes-html-design";
 export const PAGE_LICENCE =
   "Written by Hermes for this run from the pack's design brief (research only, never published). Fonts and libraries only from the pack's vendored files (their licences are in the pack) or the run's font.";

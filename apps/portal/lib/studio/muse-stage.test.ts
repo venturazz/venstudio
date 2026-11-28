@@ -9,6 +9,8 @@ import {
   museStageAnswer,
   museStagePayload,
   museStagePayloadIssues,
+  parsePageBundle,
+  MUSE_PAGE_TIMEOUT_SEC,
   museOverflowApplies,
   museRenderPayload,
   museRenderRefusals,
@@ -33,7 +35,7 @@ test("executors: only known thinking stages set to muse are kept; nothing stored
   assert.deepEqual(parseStageExecutors("muse"), {});
   assert.deepEqual(parseStageExecutors([]), {});
   assert.deepEqual(parseStageExecutors({ idea: "muse", script: "hermes", storyboard: "muse", voice: "muse", qc: "muse" }), { idea: "muse", storyboard: "muse" });
-  assert.deepEqual(parseStageExecutors(museThinkingExecutors()), { idea: "muse", research: "muse", script: "muse", storyboard: "muse", "scene-spec": "muse", "skill-brief": "muse", render: "muse" });
+  assert.deepEqual(parseStageExecutors(museThinkingExecutors()), { idea: "muse", research: "muse", script: "muse", storyboard: "muse", "scene-spec": "muse", "skill-brief": "muse", "html-design": "muse", render: "muse" });
   assert.equal(runsOnMuse({ idea: "muse" }, "idea"), true);
   assert.equal(runsOnMuse({ idea: "muse" }, "script"), false);
   assert.equal(runsOnMuse(undefined, "idea"), false);
@@ -45,7 +47,7 @@ test("executors: only known thinking stages set to muse are kept; nothing stored
   assert.equal(isMuseThinkStage("voice"), false);
   assert.equal(executorsText(undefined), null);
   assert.equal(executorsText({}), null);
-  assert.equal(executorsText(museThinkingExecutors()), "Muse does the idea, research, script, storyboard, scene-spec, skill-brief, render");
+  assert.equal(executorsText(museThinkingExecutors()), "Muse does the idea, research, script, storyboard, scene-spec, skill-brief, html-design, render");
 });
 
 test("run config: Muse thinking is stored on the run and read back; a run without it reads as before", () => {
@@ -55,7 +57,7 @@ test("run config: Muse thinking is stored on the run and read back; a run withou
   assert.equal(plain.config.executors, undefined);
   const muse = buildRunConfig({ ...req, thinkOnMuse: true }, { category: null }, { styleId: "s" });
   if (!muse.ok) throw new Error(muse.error);
-  assert.deepEqual(muse.config.executors, { idea: "muse", research: "muse", script: "muse", storyboard: "muse", "scene-spec": "muse", "skill-brief": "muse", render: "muse" });
+  assert.deepEqual(muse.config.executors, { idea: "muse", research: "muse", script: "muse", storyboard: "muse", "scene-spec": "muse", "skill-brief": "muse", "html-design": "muse", render: "muse" });
   const back = parseRunConfig(JSON.parse(JSON.stringify(muse.config)));
   assert.deepEqual(back.executors, muse.config.executors);
   assert.equal(parseRunConfig({}).executors, undefined);
@@ -142,8 +144,8 @@ test("a waiting stage: working, queued, finished, failed with the agent's reason
 
 test("overflow: only a thinking stage that Hermes holds, and only when switched on", () => {
   const on = { overflowOn: true, executors: undefined };
-  for (const stage of ["idea", "research", "script", "storyboard", "scene-spec", "skill-brief"]) assert.equal(museOverflowApplies({ ...on, stage }), true, stage);
-  for (const stage of ["html-design", "preview", "assets", "voice", "render", "qc"]) assert.equal(museOverflowApplies({ ...on, stage }), false, stage);
+  for (const stage of ["idea", "research", "script", "storyboard", "scene-spec", "skill-brief", "html-design"]) assert.equal(museOverflowApplies({ ...on, stage }), true, stage);
+  for (const stage of ["preview", "assets", "voice", "render", "qc"]) assert.equal(museOverflowApplies({ ...on, stage }), false, stage);
   assert.equal(museOverflowApplies({ stage: "idea", executors: undefined, overflowOn: false }), false);
   // A stage the run already gave to Muse is not "overflow".
   assert.equal(museOverflowApplies({ stage: "idea", executors: { idea: "muse" }, overflowOn: true }), false);
@@ -170,7 +172,8 @@ test("the parsed answer goes to the caller's own validator: a skill brief is not
   const p = museStagePayload({ stage: "skill-brief", prompt: "x", runId: "r", project: "p" });
   assert.equal((JSON.parse((p.context as Array<{ text: string }>)[1].text) as { stage: string }).stage, "skill-brief");
   assert.equal(isMuseThinkStage("skill-brief"), true);
-  assert.equal(isMuseThinkStage("html-design"), false);
+  // A page is a thinking stage now: the agent writes it into out/ as files, and the same validator checks it.
+  assert.equal(isMuseThinkStage("html-design"), true);
 });
 
 test("the render task: skill, brief, contract and spec as files, the narration as an input, video.mp4 as the one output", () => {
@@ -256,4 +259,29 @@ test("render route: no choice and a ready Muse worker renders on the worker, not
   const half = renderRoute(undefined, { skill: true, refusals: ["Update this worker to 0.16.0 or later"] });
   assert.equal(half.route, "portal");
   assert.match(half.note ?? "", /0\.16\.0/);
+});
+
+test("a page task asks for the page as files, and tells the agent to look before it answers", () => {
+  const payload = museStagePayload({ stage: "html-design", prompt: "## system\n\nwrite a page", runId: "run-1", project: "Naga" });
+  assert.deepEqual(payload.outputs, ["result.json", "index.html"]);
+  assert.equal(payload.timeoutSec, MUSE_PAGE_TIMEOUT_SEC);
+  const spec = JSON.parse((payload.context as { name: string; text: string }[]).find((c) => c.name === "SPEC.json")!.text);
+  assert.deepEqual(spec.files.map((f: { name: string }) => f.name), ["result.json", "index.html"]);
+  assert.match(String(payload.prompt), /render one frame of it, look at that frame, fix what is wrong/);
+  // A thinking step keeps the one-file ask.
+  const think = museStagePayload({ stage: "script", prompt: "## system\n\nx", runId: "run-1", project: "Naga" });
+  assert.deepEqual(think.outputs, ["result.json"]);
+  assert.ok(!/render one frame/.test(String(think.prompt)));
+});
+
+test("a page that came back as files is read with index.html first", () => {
+  const bundle = JSON.stringify({ format: 1, kind: "venstudio-html-page", files: { "lib.js": "1", "index.html": "<html>", "a.css": "x" } });
+  assert.deepEqual(parsePageBundle(bundle)?.map((f) => f.path), ["index.html", "a.css", "lib.js"]);
+  assert.equal(parsePageBundle(null), null);
+  assert.equal(parsePageBundle("not json"), null);
+  assert.equal(parsePageBundle(JSON.stringify({ kind: "other", files: {} })), null);
+});
+
+test("a run may hand the page to Muse", () => {
+  assert.deepEqual(parseStageExecutors({ "html-design": "muse" }), { "html-design": "muse" });
 });
