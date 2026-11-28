@@ -92,7 +92,7 @@ export function previewPayload(render: RenderPayload, times: readonly number[], 
 }
 
 export interface PreviewResult {
-  stills: Array<{ name: string; atSec: number }>;
+  stills: Array<{ name: string; atSec: number; flat?: number; colours?: number }>;
   consoleErrors: string[];
   blocked: string[];
   page: "uploaded" | "pack";
@@ -110,7 +110,11 @@ export function parsePreviewResult(raw: unknown): PreviewResult {
   const stills = Array.isArray(r.stills)
     ? r.stills.flatMap((s) => {
         const o = typeof s === "object" && s !== null ? (s as Record<string, unknown>) : {};
-        return typeof o.name === "string" && /^still-\d{2}\.jpg$/.test(o.name) && typeof o.atSec === "number" && Number.isFinite(o.atSec) ? [{ name: o.name, atSec: o.atSec }] : [];
+        if (!(typeof o.name === "string" && /^still-\d{2}\.jpg$/.test(o.name) && typeof o.atSec === "number" && Number.isFinite(o.atSec))) return [];
+        // The worker's own reading of the frame (0.19.3): how much of it is one colour, and how many colours are in it.
+        const flat = typeof o.flat === "number" && Number.isFinite(o.flat) ? Math.min(100, Math.max(0, o.flat)) : undefined;
+        const colours = typeof o.colours === "number" && Number.isFinite(o.colours) ? Math.min(4096, Math.max(0, Math.round(o.colours))) : undefined;
+        return [{ name: o.name, atSec: o.atSec, ...(flat !== undefined ? { flat } : {}), ...(colours !== undefined ? { colours } : {}) }];
       })
     : [];
   return {
@@ -137,4 +141,24 @@ export function previewNotes(r: Pick<PreviewResult, "consoleErrors" | "blocked">
     ...r.consoleErrors.slice(0, 5).map((e) => `The page logged an error: ${e}`),
     ...r.blocked.slice(0, 5).map((b) => `The page tried something the sandbox blocks: ${b}`),
   ];
+}
+
+/** A still that is one colour to this share is not a drawing of anything: an empty field, a camera on the sky, a subject out of frame. */
+export const EMPTY_STILL_FLAT_PCT = 95;
+/** ...and it says so with almost no colours. Both must hold: a monochrome look (ink on paper) is flat and is still a picture. */
+export const EMPTY_STILL_COLOURS = 4;
+
+/**
+ * The stills that show nothing, named by the shot they belong to.
+ *
+ * Measured by the worker from the canvas it just drew, so this asks nothing of the portal's image pipeline and nothing of
+ * a vision model's taste: a frame that is 95% one colour, in 4 colours or fewer, is empty. It is the cheap half of the
+ * loop Hermes runs — render one frame, look at it — and it happens before the voice and the video are paid for.
+ */
+export function emptyStills<T extends { name: string; atSec: number; flat?: number; colours?: number }>(stills: readonly T[]): Array<{ index: number; name: string; atSec: number; flat: number; colours: number }> {
+  return stills.flatMap((s, i) =>
+    s.flat !== undefined && s.colours !== undefined && s.flat >= EMPTY_STILL_FLAT_PCT && s.colours <= EMPTY_STILL_COLOURS
+      ? [{ index: i + 1, name: s.name, atSec: s.atSec, flat: s.flat, colours: s.colours }]
+      : [],
+  );
 }

@@ -48,7 +48,7 @@ import type {
 } from "../../packages/protocol/src/index.ts";
 import type { TemplateProps } from "../render-remotion/src/props.ts";
 
-export const VERSION = "0.19.2";
+export const VERSION = "0.19.3";
 
 // ---------------------------------------------------------------------------
 // Config
@@ -5408,8 +5408,38 @@ export interface HtmlCaptureOptions {
    * (so a page that keeps state renders exactly as in the video), and only the asked ones are captured, as JPEG, and
    * handed to onStill in order. No ffmpeg runs and `output` is not written.
    */
-  stills?: { frames: readonly number[]; onStill: (index: number, frame: number, jpeg: Buffer) => Promise<void> };
+  stills?: {
+    frames: readonly number[];
+    /** `stats` is the frame's own account of itself (STILL_STATS_SOURCE), null when the page has no canvas to read. */
+    onStill: (index: number, frame: number, jpeg: Buffer, stats?: { flat: number; colours: number } | null) => Promise<void>;
+  };
 }
+
+/**
+ * How much of a still is a picture, measured where the picture is.
+ *
+ * The canvas is sampled to 64x64 and reduced to the most common colour and how many colours appear. A frame that is one
+ * colour to 95% is not a drawing of anything — an empty field, a camera pointed at the sky, a subject outside the frame —
+ * and it is worth catching at the price of one frame instead of a finished video. Nothing is inferred from the bytes.
+ */
+const STILL_STATS_SOURCE = `(() => {
+  const c = document.querySelector("canvas");
+  if (!c || !c.width || !c.height) return null;
+  const w = 64, h = 64;
+  const t = document.createElement("canvas"); t.width = w; t.height = h;
+  const g = t.getContext("2d", { willReadFrequently: true });
+  if (!g) return null;
+  g.drawImage(c, 0, 0, w, h);
+  const d = g.getImageData(0, 0, w, h).data;
+  const seen = new Map();
+  for (let i = 0; i < d.length; i += 4) {
+    const key = ((d[i] >> 4) << 8) | ((d[i + 1] >> 4) << 4) | (d[i + 2] >> 4);
+    seen.set(key, (seen.get(key) || 0) + 1);
+  }
+  let top = 0;
+  for (const v of seen.values()) if (v > top) top = v;
+  return { flat: Math.round((top / (w * h)) * 1000) / 10, colours: seen.size };
+})()`;
 
 /** What a capture saw besides its frames: blocked attempts, and the page's console errors (up to 20 of each). */
 export interface HtmlCaptureResult {
@@ -5675,7 +5705,14 @@ export async function captureHtml(o: HtmlCaptureOptions): Promise<HtmlCaptureRes
         )) as { data?: string };
         checkViolations();
         if (typeof shot.data !== "string" || shot.data.length === 0 || shot.data.length > (HTML_CAPTURE_LIMITS.frameBytes * 4) / 3) throw new Error(`still ${f} came back empty or too large`);
-        await o.stills.onStill(k, f, Buffer.from(shot.data, "base64"));
+        const stats = (await evaluate(STILL_STATS_SOURCE, 5_000, "a reading of the still").catch(() => null)) as
+          | { flat?: unknown; colours?: unknown }
+          | null;
+        const measured =
+          stats && typeof stats.flat === "number" && Number.isFinite(stats.flat) && typeof stats.colours === "number" && Number.isFinite(stats.colours)
+            ? { flat: Math.min(100, Math.max(0, stats.flat)), colours: Math.min(4096, Math.max(0, Math.round(stats.colours))) }
+            : null;
+        await o.stills.onStill(k, f, Buffer.from(shot.data, "base64"), measured);
         k++;
         o.onProgress?.(k / stillFrames.length);
       }
@@ -6471,7 +6508,7 @@ async function previewFramesHandler(ctx: JobContext): Promise<Record<string, unk
     font: spec.fontAssetId ? `../in/${path.basename(named.get(spec.fontAssetId) as string)}` : null,
     drawsCaptions: pack.drawsCaptions,
   });
-  const stills: Array<{ name: string; atSec: number; frame: number; bytes: number }> = [];
+  const stills: Array<{ name: string; atSec: number; frame: number; bytes: number; flat?: number; colours?: number }> = [];
   ctx.progress(0.2, `Taking ${plan.stills.length} still frames of ${pageRoot ? "the page Hermes designed" : pack.id}`);
   const got = await captureHtml({
     chrome,
@@ -6493,12 +6530,18 @@ async function previewFramesHandler(ctx: JobContext): Promise<Record<string, unk
     onProgress: (f) => ctx.progress(0.2 + f * 0.75, `Still ${Math.round(f * plan.stills.length)} of ${plan.stills.length}`),
     stills: {
       frames: plan.stills.map((x) => x.frame),
-      onStill: async (k, frame, jpeg) => {
+      onStill: async (k, frame, jpeg, stats) => {
         const name = stillFile(k);
         const file = path.join(ctx.workDir, name);
         await writeFile(file, jpeg);
         await ctx.upload(name, file, "image/jpeg");
-        stills.push({ name, atSec: plan.stills.find((x) => x.frame === frame)?.atSec ?? round2(frame / spec.fps), frame, bytes: jpeg.length });
+        stills.push({
+          name,
+          atSec: plan.stills.find((x) => x.frame === frame)?.atSec ?? round2(frame / spec.fps),
+          frame,
+          bytes: jpeg.length,
+          ...(stats ? { flat: stats.flat, colours: stats.colours } : {}),
+        });
       },
     },
   });

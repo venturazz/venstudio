@@ -119,6 +119,7 @@ import {
   NO_PREVIEW_CONTINUE,
   NO_PREVIEW_WORKER,
   PREVIEW_NARRATION_PLACEHOLDER,
+  emptyStills,
   parsePreviewResult,
   previewNote,
   previewNotes,
@@ -1452,8 +1453,18 @@ async function completePreview(jobId: string): Promise<boolean> {
     const at = r.stills.find((x) => x.name === String(a.name));
     return at ? [{ artifactId: String(a.id), atSec: at.atSec }] : [];
   });
+  // A still the worker measured as one flat colour is a shot that drew nothing: the page said it built something, the
+  // frame says otherwise. Caught here, at one frame a shot, instead of after the voice and the render.
+  // Only for a look that composes: it draws what the story asks, and an all-one-colour frame means it drew nothing. A look
+  // that paints lines or plates is legitimately flat, and its own checks stay what they were.
+  const blankPack = run.config.stylePack ? (await registryEntry(run.config.stylePack.id).catch(() => undefined))?.pack ?? null : null;
+  const blank = blankPack?.plan?.world ? emptyStills(r.stills) : [];
   const issues = [
     ...(stills.length === 0 ? ["The worker finished but sent no still frames back"] : []),
+    ...blank.map(
+      (e) =>
+        `Still ${e.index} of ${r.stills.length} (at ${e.atSec.toFixed(1)} s) is ${Math.round(e.flat)}% one colour in ${e.colours} colours, so that shot drew nothing.`,
+    ),
     ...r.blocked.slice(0, 5).map((b) => `The page tried something the sandbox blocks: ${b}. The render would fail.`),
   ];
   // No still, or a page that tried what the sandbox blocks: the render would fail, so the run stops here.

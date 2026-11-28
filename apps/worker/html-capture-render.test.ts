@@ -285,7 +285,7 @@ for (const id of ["probe-line-graph", "designed-explainer"]) {
     await mkdir(work, { recursive: true });
     const result = await handlers["preview-frames"](ctxFor(work, home, "preview-frames", previewOf(raw, times, page), files, kept, `pack:${id}@${lockPack.version}`));
     console.log(`preview-frames of ${id}: ${JSON.stringify(result)}`);
-    const stills = result.stills as Array<{ name: string; atSec: number; frame: number }>;
+    const stills = result.stills as Array<{ name: string; atSec: number; frame: number; flat?: number; colours?: number }>;
     assert.equal(stills.length, 6);
     assert.deepEqual(stills.map((x) => x.name), ["still-01.jpg", "still-02.jpg", "still-03.jpg", "still-04.jpg", "still-05.jpg", "still-06.jpg"]);
     assert.equal(result.page, page ? "uploaded" : "pack");
@@ -296,6 +296,14 @@ for (const id of ["probe-line-graph", "designed-explainer"]) {
       assert.equal(bytes[0], 0xff, `${x.name} is a JPEG`);
       const probe = JSON.parse(execFileSync("ffprobe", ["-v", "error", "-show_entries", "stream=width,height", "-of", "json", file], { encoding: "utf8" })) as { streams: Array<{ width: number; height: number }> };
       assert.deepEqual([probe.streams[0].width, probe.streams[0].height], [1080, 1920], x.name);
+    }
+    // Each still carries its own reading: how much of it is one colour, and how many colours are in it. Without this the
+    // portal can only trust the page's word that it drew something.
+    for (const x of stills) {
+      assert.equal(typeof x.flat, "number", `${x.name} measured its flatness`);
+      assert.equal(typeof x.colours, "number", `${x.name} counted its colours`);
+      assert.ok((x.flat as number) < 95, `${x.name} is a picture, not one colour: ${x.flat}%`);
+      assert.ok((x.colours as number) > 4, `${x.name} has colours: ${x.colours}`);
     }
     // Different scenes look different: the first and the last still are not the same picture.
     assert.notEqual(readFileSync(kept.get("still-01.jpg") as string).toString("base64"), readFileSync(kept.get("still-06.jpg") as string).toString("base64"));
