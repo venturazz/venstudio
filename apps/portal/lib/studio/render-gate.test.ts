@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { gateCapabilities, renderJobCapability, renderRoute, renderStageError, withFadeFallback } from "./render-gate.ts";
+import { gateCapabilities, packWaitNote, renderJobCapability, renderRoute, renderStageError, withFadeFallback } from "./render-gate.ts";
 import { buildRenderPayload } from "./render.ts";
 import { engineIssues } from "./render-engine.ts";
 
@@ -107,4 +107,26 @@ test("withFadeFallback renders with hard cuts when only the fade does not fit th
   const blocked = withFadeFallback(0.5, (t) => buildRenderPayload({ ...base, engine: "remotion-2d", workerCapabilities: ["ffmpeg"], transitionSec: t }));
   assert.equal(blocked.result.ok, false);
   assert.equal(blocked.transitionSec, 0.5);
+});
+
+test("the wait note names the version the workers are actually holding", () => {
+  const pack = { id: "voxel-build", version: "0.5.4" };
+  const note = packWaitNote(pack, ["command", "ffmpeg", "pack:voxel-build@0.5.3"], [
+    "command",
+    "ffmpeg",
+    "pack:voxel-build@0.5.3",
+    "pack:blocky-story@0.2.0",
+  ]);
+  assert.ok(note && /pack:voxel-build@0\.5\.4/.test(note), "the missing capability is named");
+  assert.ok(note && /report pack:voxel-build@0\.5\.3/.test(note), "and the version they hold");
+  assert.ok(note && /they have not installed it yet/.test(note), "which is an update, not a missing worker");
+});
+
+test("a worker that has no such pack at all is a different problem, and says so", () => {
+  const note = packWaitNote({ id: "voxel-build", version: "0.5.4" }, ["command", "ffmpeg"], ["command", "ffmpeg"]);
+  assert.ok(note && /No enrolled worker reports any voxel-build pack at all/.test(note), String(note));
+});
+
+test("a worker that has the pack gets no note at all", () => {
+  assert.equal(packWaitNote({ id: "voxel-build", version: "0.5.4" }, ["pack:voxel-build@0.5.4"], ["pack:voxel-build@0.5.4"]), null);
 });
