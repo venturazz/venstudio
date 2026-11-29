@@ -22,6 +22,7 @@ import {
   museStageRefusals,
   type MuseRenderInput,
   type MuseThinkStage,
+  type PageMeasure,
 } from "../studio/muse-stage.ts";
 
 /**
@@ -36,8 +37,8 @@ export async function museStageReadiness(): Promise<string[]> {
 }
 
 /** Queues the task for a stage: the Hermes prompt as PROMPT.md, result.json as the deliverable. Returns the job id. */
-export async function startMuseStage(o: { runId: string; channelId: string | null; project: string; stage: MuseThinkStage; prompt: ChatMessage[] }): Promise<string> {
-  const payload = museStagePayload({ stage: o.stage, prompt: messagesText(o.prompt), runId: o.runId, project: o.project });
+export async function startMuseStage(o: { runId: string; channelId: string | null; project: string; stage: MuseThinkStage; prompt: ChatMessage[]; measure?: PageMeasure | null }): Promise<string> {
+  const payload = museStagePayload({ stage: o.stage, prompt: messagesText(o.prompt), runId: o.runId, project: o.project, measure: o.measure });
   const issues = museStagePayloadIssues(payload);
   if (issues.length > 0) throw new Error(`The Muse task is not usable: ${issues.join("; ")}`);
   return createJob({ type: "agent-task", channelId: o.channelId, createdBy: null, payload });

@@ -7,7 +7,8 @@ import { saveQcReport } from "./qc.ts";
 import { ensureSeedTemplates, getTemplate } from "./templates.ts";
 import { hermesJson } from "./hermes-json.ts";
 import { museRenderReadiness, museStageReadiness, pollMuseStage, startMuseStage } from "./muse-stages.ts";
-import { MUSE_POLL_SEC, museOverflowApplies, runsOnMuse, type MuseThinkStage } from "../studio/muse-stage.ts";
+import { MUSE_POLL_SEC, museOverflowApplies, runsOnMuse, type MuseThinkStage, type PageMeasure } from "../studio/muse-stage.ts";
+import { renderParamsForStyle } from "../studio/scene-plan.ts";
 import { hermesBusyNow, hermesGateFull } from "./hermes-gate.ts";
 import { isPortalEngine } from "../studio/render-engine.ts";
 import { getCapabilities } from "./capabilities.ts";
@@ -389,7 +390,7 @@ async function think<T>(
   stage: MuseThinkStage,
   prompt: ChatMessage[],
   validate: (v: unknown, page?: ReadonlyArray<{ path: string; text: string }> | null) => Validated<T>,
-  opts: { fresh?: boolean } = {},
+  opts: { fresh?: boolean; measure?: PageMeasure | null } = {},
 ): Promise<{ ok: true; value: T } | StageFailure> {
   // A second ask in the same stage (the revision pass) must not resume the first answer: `fresh` starts a new task.
   const existing = !opts.fresh && typeof st.output.museJobId === "string" ? st.output.museJobId : "";
@@ -406,7 +407,7 @@ async function think<T>(
   if (runsOnMuse(run.config.executors, stage)) {
     const refusals = await museStageReadiness();
     if (refusals.length > 0) return { ok: false, error: `Muse cannot take this step: ${refusals.join(". ")}` };
-    const jobId = await startMuseStage({ runId: run.id, channelId: run.channelId, project: run.topic || "VenStudio video", stage, prompt });
+    const jobId = await startMuseStage({ runId: run.id, channelId: run.channelId, project: run.topic || "VenStudio video", stage, prompt, measure: opts.measure });
     return waitFor(jobId, "Waiting for a Muse worker to take this step", MUSE_POLL_SEC);
   }
   // Overflow: Hermes answers one ask at a time. When it is busy, rate limited, slow or its gate is full, a ready Muse
@@ -415,7 +416,7 @@ async function think<T>(
   const takeOver = async (why: string): Promise<StageFailure | null> => {
     if (!overflowOn || (await museStageReadiness()).length > 0) return null;
     try {
-      const jobId = await startMuseStage({ runId: run.id, channelId: run.channelId, project: run.topic || "VenStudio video", stage, prompt });
+      const jobId = await startMuseStage({ runId: run.id, channelId: run.channelId, project: run.topic || "VenStudio video", stage, prompt, measure: opts.measure });
       return waitFor(jobId, `${why}, so a Muse worker takes this step`, MUSE_POLL_SEC, true);
     } catch (err) {
       console.error("muse overflow failed", run.id, stage, err);
@@ -546,7 +547,8 @@ async function runModel(run: RunInfo, st: StageRow, template: Template, feedback
   }
   if (st.stage === "html-design") {
     // Research only (owner decision): a page is written for a trial, checked here before anything runs (html-design.ts).
-    const pack = (await registryEntry(template.styleId).catch(() => undefined))?.pack;
+    const entry = await registryEntry(template.styleId).catch(() => undefined);
+    const pack = entry?.pack;
     if (!pack || !pack.design || pack.engine !== "html-capture") return { ok: false, error: "This run's style pack has no design brief for an html-capture page, so Hermes cannot design the page" };
     if (!run.config.stylePack?.trial) return { ok: false, error: "A page Hermes writes is research only, so it runs only as a trial. This run is not a trial; nothing was asked." };
     const f = VIDEO_FORMATS[run.config.format];
@@ -573,6 +575,8 @@ async function runModel(run: RunInfo, st: StageRow, template: Template, feedback
       "html-design",
       htmlDesignPrompt(ctx, checkedScript.value.script, brief, hint),
       (v, page) => validateHtmlDesign(mergePageFiles(v, page), { vendored: brief.vendored }),
+      // On Muse the worker measures the page as the render will draw it: the same pack, frame and cross-fade.
+      { measure: { pack: { id: pack.id, version: pack.version }, width: f.width, height: f.height, fps: f.fps, transitionSec: renderParamsForStyle(template.styleId, entry?.style ?? undefined)?.transitionSec ?? 0 } },
     );
     if (!r.ok) return r;
     return { ok: true, result: r.value, gate: htmlDesignGate(template, r.value, narrationSec) };

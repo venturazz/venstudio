@@ -79,6 +79,48 @@ from.
 A page task waits three times as long as a thinking step (`MUSE_PAGE_TIMEOUT_SEC`), because rendering and revising
 take longer than writing JSON. Research-only rules do not change: a page run is still a trial.
 
+### Measuring a page (worker 0.20.0)
+
+"Render a frame and look" was an instruction with no tool behind it, and the Safety section told the agent not to run
+commands. What made Hermes's own pages hold up (docs/how-hermes-works.md in venstudio-styles) was a loop that measures:
+freeze a frame, read numbers back from it, change one thing, compare. The worker now hands the agent that loop.
+
+The portal adds `measure: { pack: {id, version}, width, height, fps, transitionSec }` to an html-design payload. A
+worker 0.20.0+ that can draw pages here (html-capture and preview-frames probes passed, the pack installed and designed)
+writes `MEASURE.json` and three commands into the task folder before `TASK.md`:
+
+| command | what it answers |
+|---|---|
+| `tools/stills <s>...` | a JPEG of each moment in `measure/stills/`, with the frame's `flat` and `colours` readings |
+| `tools/probe <s> '<js>'...` | draws up to that moment, then evaluates each expression in the live page and prints its JSON value |
+| `tools/compare <a.jpg> <b.jpg>` | SSIM of two stills |
+
+They run `venstudio-worker.ts measure-page`, which opens `out/` with the same `captureHtml` a render uses (this
+machine's Chromium, the virtual clock, the network block, the page CSP and guard), on a timeline built from the scenes
+in `out/result.json` the way the render builds it. Pictures and the font are absent (an html-design render has only a
+plain plate). A blocked request is reported, not fatal, so the agent learns what the render would refuse while it can
+still change it. TASK.md's Safety section names these three commands as the one exception.
+
+Hard limits, not advice (`MEASURE_LIMITS`): 40 stills and 60 probe expressions per task, 8 moments and 4 expressions per
+call. Every call is appended to `measure/MEASUREMENTS.jsonl` with a hash of the exact page it measured.
+
+After `DONE`, before anything is uploaded, the worker checks the log against the page in `out/` (`checkMeasurements`):
+
+1. at least one still or probe must be of exactly those files, or the page is refused ("never measured");
+2. the log is a file the agent can write, so a "still" line is not believed on its own: the last still of that page must
+   be on disk under `measure/` with the logged sha256, and it is taken again and compared (SSIM at least 0.99);
+3. up to 3 of the last distinct probes of that page are run again with the payload's own `measure` (not the file in the
+   folder); a value that differs beyond rounding noise refuses the page and quotes both numbers.
+
+All of it runs in one capture, after `DONE`. The tools carry the worker's `VENSTUDIO_REMOTION_DIR`,
+`VENSTUDIO_CHROMIUM_PATH` and `FFMPEG_PATH` (the agent's shell does not have the worker's environment), so the agent
+measures with the browser and project the worker checks with. A browser that dies mid-capture is reported as such, with
+its last output, rather than as a bare `write EPIPE`.
+
+The job result carries `measure: { page, stills, probes, comparisons, pageVersions, ofFinalPage, verified }`, or
+`{ unavailable: reason }` when this machine has no tools. A worker older than 0.20.0 ignores the block; the task text
+then falls back to "render a frame, look, fix, at least twice".
+
 ## Render on Muse (worker 0.16.0, skills 0.17.0)
 
 The render of a Hermes-skill style (engine `hermes`, for example `hermes-stick-figure`) goes to a Muse worker **by
