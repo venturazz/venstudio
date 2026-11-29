@@ -22,7 +22,7 @@
 
 import { spawn, spawnSync } from "node:child_process";
 import { createReadStream, createWriteStream, existsSync } from "node:fs";
-import { chmod, copyFile, cp, lstat, mkdir, mkdtemp, open, readdir, readFile, readlink, realpath, rename, rm, stat, statfs, symlink, writeFile } from "node:fs/promises";
+import { appendFile, chmod, copyFile, cp, lstat, mkdir, mkdtemp, open, readdir, readFile, readlink, realpath, rename, rm, stat, statfs, symlink, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
@@ -48,7 +48,7 @@ import type {
 } from "../../packages/protocol/src/index.ts";
 import type { TemplateProps } from "../render-remotion/src/props.ts";
 
-export const VERSION = "0.19.3";
+export const VERSION = "0.20.0";
 
 // ---------------------------------------------------------------------------
 // Config
@@ -5410,9 +5410,21 @@ export interface HtmlCaptureOptions {
    */
   stills?: {
     frames: readonly number[];
+    /**
+     * measure-page (0.20.0): expressions evaluated in the live page at a still's frame, after its screenshot, so a
+     * probe that repaints (a silhouette pass) never changes the still. Keyed by frame; each frame must also be in `frames`.
+     */
+    probes?: ReadonlyMap<number, readonly string[]>;
     /** `stats` is the frame's own account of itself (STILL_STATS_SOURCE), null when the page has no canvas to read. */
-    onStill: (index: number, frame: number, jpeg: Buffer, stats?: { flat: number; colours: number } | null) => Promise<void>;
+    onStill: (index: number, frame: number, jpeg: Buffer, stats?: { flat: number; colours: number } | null, probes?: PageProbeResult[]) => Promise<void>;
   };
+}
+
+/** One probe expression's answer: its JSON value, or why there is none. */
+export interface PageProbeResult {
+  expr: string;
+  value?: unknown;
+  error?: string;
 }
 
 /**
@@ -5503,6 +5515,30 @@ export function chromiumSandboxWorks(chrome: string): Promise<boolean> {
     sandboxProbes.set(chrome, p);
   }
   return p;
+}
+
+/** Largest JSON answer a probe may give (measure-page). */
+export const PROBE_VALUE_MAX_BYTES = 16 * 1024;
+
+/**
+ * Evaluates one probe expression in the live page (awaited, returned by value). Never throws for the page's sake: an
+ * exception, a timeout, a value that is not JSON or is too large is the probe's `error`.
+ */
+async function probePage(page: (method: string, params?: Record<string, unknown>, timeoutMs?: number) => Promise<unknown>, expr: string, timeoutMs: number): Promise<PageProbeResult> {
+  try {
+    const r = (await page("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true }, timeoutMs)) as {
+      result?: { value?: unknown; type?: string };
+      exceptionDetails?: { text?: string; exception?: { description?: string } };
+    };
+    if (r.exceptionDetails) return { expr, error: `threw: ${String(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text ?? "an exception").slice(0, 400)}` };
+    const value = r.result?.type === "undefined" ? null : (r.result?.value ?? null);
+    const text = JSON.stringify(value);
+    if (text === undefined) return { expr, error: "the value is not JSON" };
+    if (Buffer.byteLength(text, "utf8") > PROBE_VALUE_MAX_BYTES) return { expr, error: `the value is larger than ${PROBE_VALUE_MAX_BYTES} bytes as JSON; return only the numbers you need` };
+    return { expr, value: JSON.parse(text) as unknown };
+  } catch (err) {
+    return { expr, error: `did not answer within ${Math.round(timeoutMs / 1000)} s (${err instanceof Error ? err.message.slice(0, 200) : String(err)})` };
+  }
 }
 
 /** Runs one capture: server, browser, page, frames into ffmpeg (or stills). Cleans everything up whatever happens. */
@@ -5724,7 +5760,10 @@ export async function captureHtml(o: HtmlCaptureOptions): Promise<HtmlCaptureRes
           stats && typeof stats.flat === "number" && Number.isFinite(stats.flat) && typeof stats.colours === "number" && Number.isFinite(stats.colours)
             ? { flat: Math.min(100, Math.max(0, stats.flat)), colours: Math.min(4096, Math.max(0, Math.round(stats.colours))) }
             : null;
-        await o.stills.onStill(k, f, Buffer.from(shot.data, "base64"), measured);
+        const probed: PageProbeResult[] = [];
+        for (const expr of o.stills.probes?.get(f) ?? []) probed.push(await probePage(page, expr, limits.frameTimeoutMs));
+        if (probed.length > 0) checkViolations();
+        await o.stills.onStill(k, f, Buffer.from(shot.data, "base64"), measured, probed.length > 0 ? probed : undefined);
         k++;
         o.onProgress?.(k / stillFrames.length);
       }
@@ -6574,6 +6613,438 @@ async function previewFramesHandler(ctx: JobContext): Promise<Record<string, unk
 }
 
 // ---------------------------------------------------------------------------
+// measure-page (0.20.0): measuring tools for a page the Muse agent writes (docs/muse-agent-tasks.md, "Measuring a
+// page"). An html-design task that carries `measure` gets tools/stills, tools/probe and tools/compare in its inbox
+// folder. They open out/ exactly as a render would (this machine's Chromium, the virtual clock, the network block, the
+// CSP and page guard) and answer with numbers. Every call is logged with a hash of the page it measured, the log is
+// capped, and before the page is uploaded the worker checks the log against it: the page handed in must have been
+// looked at, and the probes cited for it must come out the same when the worker runs them again.
+
+export const MEASURE_FILE = "MEASURE.json";
+export const MEASURE_DIR = "measure";
+export const MEASURE_LOG = "MEASUREMENTS.jsonl";
+export const MEASURE_TOOLS = ["stills", "probe", "compare"] as const;
+/** Hard limits per task. They are what forces a decision; the log is read back to enforce them. */
+export const MEASURE_LIMITS = { stills: 40, probes: 60, timesPerCall: 8, exprsPerCall: 4, exprChars: 2000, verify: 3 } as const;
+
+export interface PageMeasure {
+  /** The html-design pack whose vendored files the page loads as ../pack/. */
+  pack: { id: string; version: string };
+  width: number;
+  height: number;
+  fps: number;
+  transitionSec: number;
+}
+
+/** payload.measure of an html-design task, checked. Throws NonRetryableError by name. Pure. */
+export function parsePageMeasure(raw: unknown): PageMeasure {
+  const bad = (m: string): never => {
+    throw new NonRetryableError(`The measure block of this agent task is not usable: ${m}. Nothing was written.`);
+  };
+  if (!isRecord(raw)) return bad("it must be an object");
+  const pack = isRecord(raw.pack) ? raw.pack : bad("pack must be {id, version}");
+  if (typeof pack.id !== "string" || !/^[a-z0-9][a-z0-9-]{1,62}$/.test(pack.id)) bad("pack.id is not a pack id");
+  if (typeof pack.version !== "string" || !/^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(pack.version)) bad("pack.version is not a version");
+  const int = (v: unknown, name: string, max: number) => (Number.isInteger(v) && (v as number) > 0 && (v as number) <= max ? (v as number) : bad(`${name} must be a whole number from 1 to ${max}`));
+  const transitionSec = Number(raw.transitionSec ?? 0);
+  if (!Number.isFinite(transitionSec) || transitionSec < 0 || transitionSec > 5) bad("transitionSec must be from 0 to 5");
+  return {
+    pack: { id: pack.id as string, version: pack.version as string },
+    width: int(raw.width, "width", 4096),
+    height: int(raw.height, "height", 4096),
+    fps: int(raw.fps, "fps", 120),
+    transitionSec,
+  };
+}
+
+/** The scenes of out/result.json ({scenes: [{beat, seconds}]}), the timeline a measurement runs on. Pure. */
+export function measureScenes(resultText: string | null): Array<{ beat: string; seconds: number }> {
+  if (resultText === null) throw new NonRetryableError("out/result.json is missing: write its scenes first, the measurement runs on their timeline");
+  let v: unknown;
+  try {
+    v = JSON.parse(resultText);
+  } catch {
+    throw new NonRetryableError("out/result.json is not valid JSON yet: the measurement runs on its scenes");
+  }
+  const scenes = isRecord(v) && Array.isArray(v.scenes) ? v.scenes : [];
+  if (scenes.length === 0 || scenes.length > 200) throw new NonRetryableError("out/result.json needs 1 to 200 scenes ({beat, seconds}) before the page can be measured");
+  return scenes.map((s, i) => {
+    const seconds = isRecord(s) ? Number(s.seconds) : NaN;
+    if (!(seconds > 0) || seconds > RENDER_LIMITS.maxSeconds) throw new NonRetryableError(`scene ${i + 1} in out/result.json has no usable seconds`);
+    return { beat: isRecord(s) && typeof s.beat === "string" ? s.beat.slice(0, 40) : "", seconds };
+  });
+}
+
+/**
+ * The props a measured page gets: the render's timeline, built from the scenes the same way (planCrossFades, then
+ * whole frames), the pack's caption rule, and no pictures or font (an html-design render has only a plain plate). Pure.
+ */
+export function measureProps(m: PageMeasure, scenes: ReadonlyArray<{ beat: string; seconds: number }>, drawsCaptions: boolean): HtmlCaptureProps {
+  const plan = planCrossFades(scenes.map((s) => s.seconds), m.transitionSec);
+  if (!plan.ok) throw new NonRetryableError(`The scenes in out/result.json do not make a timeline: ${plan.issues.join("; ")}`);
+  const timeline = xfadeTimeline(plan.starts, plan.totalSec, plan.transitionSec, m.fps);
+  return {
+    venstudio: 1,
+    template: m.pack.id,
+    width: m.width,
+    height: m.height,
+    fps: m.fps,
+    durationSec: plan.totalSec,
+    totalFrames: timeline.totalFrames,
+    transitionSec: plan.transitionSec,
+    shots: scenes.map((s, i) => ({ shotRef: `shot-${i + 1}`, seconds: s.seconds, image: null })),
+    timeline,
+    scenes: scenes.map((s, i) => ({ shotRef: `shot-${i + 1}`, seconds: s.seconds, beatRole: s.beat, elements: [], tokens: [], camera: false, layers: [] })),
+    captions: [],
+    drawsCaptions,
+    font: null,
+  };
+}
+
+/** A short, stable hash of a page: the same files give the same hash, whatever order they were written in. Pure. */
+export function pageHash(files: ReadonlyArray<{ path: string; text: string }>): string {
+  const sorted = [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  return createHash("sha256").update(JSON.stringify(sorted.map((f) => [f.path, f.text]))).digest("hex").slice(0, 16);
+}
+
+/** The page files in out/ as a checked page bundle (the same checks the upload gets). */
+async function readOutPage(outDir: string): Promise<Array<{ path: string; text: string }>> {
+  const files: Array<{ path: string; text: string }> = [];
+  for (const name of await listAgentOutputs(outDir)) {
+    if (!AGENT_PAGE_EXT_RE.test(name)) continue;
+    let text: string;
+    try {
+      text = new TextDecoder("utf-8", { fatal: true }).decode(await readFile(path.join(outDir, name)));
+    } catch {
+      throw new NonRetryableError(`out/${name} is not UTF-8 text`);
+    }
+    files.push({ path: name, text });
+  }
+  if (files.length === 0) throw new NonRetryableError("out/ has no page yet: write out/index.html first");
+  return parsePageBundle({ format: 1, kind: PAGE_BUNDLE_KIND, files: Object.fromEntries(files.map((f) => [f.path, f.text])) });
+}
+
+/** One line of measure/MEASUREMENTS.jsonl. */
+export interface MeasureEntry {
+  n: number;
+  at: string;
+  kind: "still" | "probe" | "compare";
+  page?: string;
+  t?: number;
+  frame?: number;
+  file?: string;
+  sha256?: string;
+  flat?: number;
+  colours?: number;
+  expr?: string;
+  value?: unknown;
+  error?: string;
+  a?: string;
+  b?: string;
+  ssim?: number;
+}
+
+/** The log's entries, skipping lines that are not entries. Pure. */
+export function parseMeasureLog(text: string): MeasureEntry[] {
+  const out: MeasureEntry[] = [];
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      const v = JSON.parse(line) as unknown;
+      if (isRecord(v) && (v.kind === "still" || v.kind === "probe" || v.kind === "compare")) out.push(v as unknown as MeasureEntry);
+    } catch {
+      // A torn line is not an entry.
+    }
+  }
+  return out;
+}
+
+/** What is left of the task's limits after these entries. Pure. */
+export function measureLeft(entries: readonly MeasureEntry[]): { stills: number; probes: number } {
+  return {
+    stills: Math.max(0, MEASURE_LIMITS.stills - entries.filter((e) => e.kind === "still").length),
+    probes: Math.max(0, MEASURE_LIMITS.probes - entries.filter((e) => e.kind === "probe").length),
+  };
+}
+
+/** Whether a probe gave the same answer twice. Numbers may differ by rounding noise; everything else must be equal. Pure. */
+export function sameMeasurement(a: unknown, b: unknown): boolean {
+  if (typeof a === "number" && typeof b === "number") return a === b || Math.abs(a - b) <= 1e-6 + 1e-4 * Math.max(Math.abs(a), Math.abs(b));
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => sameMeasurement(x, b[i]));
+  if (isRecord(a) && isRecord(b)) {
+    const ka = Object.keys(a).sort();
+    const kb = Object.keys(b).sort();
+    return ka.length === kb.length && ka.every((k, i) => k === kb[i] && sameMeasurement(a[k], b[k]));
+  }
+  return a === b;
+}
+
+/** <home>/inbox/<jobId> for a task folder, or why it is not one. The tools trust nothing in the folder but the page. */
+function measureTaskHome(taskDir: string): string {
+  const dir = path.resolve(taskDir);
+  if (path.basename(path.dirname(dir)) !== "inbox" || !UUID_RE.test(path.basename(dir))) throw new NonRetryableError(`${dir} is not an agent task folder (<home>/inbox/<jobId>)`);
+  return path.dirname(path.dirname(dir));
+}
+
+/** Why this machine cannot measure a page for this pack, or null. */
+export async function pageMeasureUnavailableReason(home: string, m: PageMeasure): Promise<string | null> {
+  const dir = remotionDir(home);
+  const capture = (await htmlCaptureUnavailableReason(dir)) ?? (await previewFramesUnavailableReason(dir));
+  if (capture) return capture;
+  const pack = (await installedHtmlPacks(dir)).packs.find((p) => p.id === m.pack.id);
+  if (!pack) return `the pack ${m.pack.id} is not installed here`;
+  if (!pack.designed) return `${m.pack.id} is not an html-design pack`;
+  return null;
+}
+
+interface MeasureRun {
+  page: string;
+  stills: Array<{ frame: number; jpeg: Buffer; flat?: number; colours?: number; probes: PageProbeResult[] }>;
+  blocked: string[];
+  consoleErrors: string[];
+  stopped?: string;
+  pack: string;
+}
+
+/** Opens out/ as the render would and draws up to the last asked frame, taking stills and running probes on the way. */
+async function measureOnce(taskDir: string, m: PageMeasure, frames: readonly number[], probes: ReadonlyMap<number, readonly string[]>, signal: AbortSignal): Promise<MeasureRun> {
+  const home = measureTaskHome(taskDir);
+  const dir = remotionDir(home);
+  const pack = (await installedHtmlPacks(dir)).packs.find((p) => p.id === m.pack.id);
+  if (!pack) throw new NonRetryableError(`the pack ${m.pack.id} is not installed on this machine`);
+  const chrome = await findChromium(dir);
+  if (!chrome) throw new NonRetryableError(`no headless Chromium under ${dir}`);
+  const outDir = path.join(taskDir, "out");
+  const files = await readOutPage(outDir);
+  const result = await readFile(path.join(outDir, AGENT_RESULT_FILE), "utf8").catch(() => null);
+  const props = measureProps(m, measureScenes(result), pack.drawsCaptions);
+  const asked = [...new Set([...frames, ...probes.keys()])].filter((f) => f >= 0 && f < props.totalFrames).sort((a, b) => a - b);
+  if (asked.length === 0) throw new NonRetryableError(`every asked moment is outside the video (0 to ${round2(props.totalFrames / m.fps)} s)`);
+  const work = await mkdtemp(path.join(os.tmpdir(), "vs-measure-"));
+  try {
+    const pageRoot = path.join(work, "page");
+    await writePageBundle(files, pageRoot);
+    await mkdir(path.join(work, "in"));
+    const stills: MeasureRun["stills"] = [];
+    const got = await captureHtml({
+      chrome,
+      root: pack.dir,
+      pageRoot,
+      inDir: path.join(work, "in"),
+      props,
+      width: m.width,
+      height: m.height,
+      fps: m.fps,
+      totalFrames: props.totalFrames,
+      output: path.join(work, "unused.mp4"),
+      cwd: work,
+      burn: null,
+      timeoutMs: STILL_DRAW_BUDGET_MS + 2 * 60_000,
+      signal,
+      // Reported, not fatal: the agent is told what the render would refuse, while it can still change it.
+      onViolation: "record",
+      stills: {
+        frames: asked,
+        probes,
+        onStill: async (_k, frame, jpeg, stats, probed) => {
+          stills.push({ frame, jpeg, ...(stats ? { flat: stats.flat, colours: stats.colours } : {}), probes: probed ?? [] });
+        },
+      },
+    });
+    return { page: pageHash(files), stills, blocked: got.violations, consoleErrors: got.consoleErrors, ...(got.stopped ? { stopped: got.stopped } : {}), pack: `${pack.id}@${pack.version}` };
+  } finally {
+    await rm(work, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+/** SSIM of two stills (1 = the same picture), with ffmpeg. */
+async function stillSsim(a: string, b: string, signal: AbortSignal): Promise<number> {
+  const r = await runCapture(ffmpegPath(), ["-hide_banner", "-nostats", "-i", a, "-i", b, "-lavfi", "[0:v][1:v]scale2ref[x][y];[x][y]ssim", "-f", "null", "-"], signal).catch((err: Error) => ({ stdout: "", stderr: err.message }));
+  const m = /All:([0-9.]+)/.exec(r.stderr);
+  if (!m) throw new NonRetryableError(`ffmpeg could not compare the two stills: ${r.stderr.trim().slice(-300)}`);
+  return Number(m[1]);
+}
+
+async function readMeasureLog(taskDir: string): Promise<MeasureEntry[]> {
+  return parseMeasureLog(await readFile(path.join(taskDir, MEASURE_DIR, MEASURE_LOG), "utf8").catch(() => ""));
+}
+
+async function logMeasure(taskDir: string, entries: Array<Omit<MeasureEntry, "n" | "at">>): Promise<MeasureEntry[]> {
+  const before = await readMeasureLog(taskDir);
+  const at = new Date().toISOString();
+  const lines = entries.map((e, i) => ({ n: before.length + i + 1, at, ...e }) as MeasureEntry);
+  await mkdir(path.join(taskDir, MEASURE_DIR), { recursive: true });
+  await appendFile(path.join(taskDir, MEASURE_DIR, MEASURE_LOG), lines.map((l) => JSON.stringify(l)).join("\n") + "\n", "utf8");
+  return lines;
+}
+
+const secondsArg = (s: string, fps: number): { t: number; frame: number } => {
+  const t = Number(s);
+  if (!Number.isFinite(t) || t < 0) throw new NonRetryableError(`${JSON.stringify(s.slice(0, 40))} is not a moment in seconds`);
+  return { t: round2(t), frame: Math.round(t * fps) };
+};
+
+/**
+ * `measure-page --task <dir> stills|probe|compare ...`: what the tools in a task folder run. Prints one JSON object;
+ * exit 0 on an answer, 1 on a failure, 3 when this task's limit for the tool is spent.
+ */
+export async function measurePageCli(argv: string[]): Promise<number> {
+  const i = argv.indexOf("--task");
+  const taskDir = i >= 0 && argv[i + 1] ? path.resolve(argv[i + 1]) : "";
+  const rest = i >= 0 ? [...argv.slice(0, i), ...argv.slice(i + 2)] : argv;
+  const [tool, ...args] = rest;
+  const print = (v: unknown) => console.log(JSON.stringify(v, null, 1));
+  const fail = (message: string, code = 1) => {
+    print({ ok: false, error: message });
+    return code;
+  };
+  try {
+    if (!taskDir) return fail("measure-page needs --task <inbox folder>");
+    measureTaskHome(taskDir);
+    const signal = AbortSignal.timeout(STILL_DRAW_BUDGET_MS + 4 * 60_000);
+    const m = parsePageMeasure(JSON.parse(await readFile(path.join(taskDir, MEASURE_FILE), "utf8")));
+    const left = measureLeft(await readMeasureLog(taskDir));
+    if (tool === "stills") {
+      const times = args.map((a) => secondsArg(a, m.fps));
+      if (times.length === 0 || times.length > MEASURE_LIMITS.timesPerCall) return fail(`give 1 to ${MEASURE_LIMITS.timesPerCall} moments in seconds, e.g. tools/stills 1.5 4 9`);
+      if (times.length > left.stills) return fail(`this task has ${left.stills} of ${MEASURE_LIMITS.stills} stills left. Decide with what you have.`, 3);
+      const run = await measureOnce(taskDir, m, times.map((x) => x.frame), new Map(), signal);
+      const stillDir = path.join(taskDir, MEASURE_DIR, "stills");
+      await mkdir(stillDir, { recursive: true });
+      const entries: Array<Omit<MeasureEntry, "n" | "at">> = [];
+      for (const x of times) {
+        const s = run.stills.find((y) => y.frame === x.frame);
+        if (!s) continue;
+        const name = `${run.page}-f${String(x.frame).padStart(5, "0")}.jpg`;
+        await writeFile(path.join(stillDir, name), s.jpeg);
+        entries.push({ kind: "still", page: run.page, t: x.t, frame: x.frame, file: `${MEASURE_DIR}/stills/${name}`, sha256: createHash("sha256").update(s.jpeg).digest("hex"), flat: s.flat, colours: s.colours });
+      }
+      const logged = await logMeasure(taskDir, entries);
+      print({ ok: true, page: run.page, pack: run.pack, stills: logged, blocked: run.blocked, consoleErrors: run.consoleErrors, ...(run.stopped ? { stopped: run.stopped } : {}), left: measureLeft(await readMeasureLog(taskDir)) });
+      return 0;
+    }
+    if (tool === "probe") {
+      const [at, ...exprs] = args;
+      if (at === undefined || exprs.length === 0 || exprs.length > MEASURE_LIMITS.exprsPerCall) return fail(`usage: tools/probe <seconds> '<js expression>' (1 to ${MEASURE_LIMITS.exprsPerCall} expressions)`);
+      if (exprs.some((e) => e.length > MEASURE_LIMITS.exprChars)) return fail(`an expression is longer than ${MEASURE_LIMITS.exprChars} characters: put the measuring code in the page and call it`);
+      if (exprs.length > left.probes) return fail(`this task has ${left.probes} of ${MEASURE_LIMITS.probes} probes left. Decide with what you have.`, 3);
+      const x = secondsArg(at, m.fps);
+      const run = await measureOnce(taskDir, m, [x.frame], new Map([[x.frame, exprs]]), signal);
+      const s = run.stills.find((y) => y.frame === x.frame);
+      if (!s) return fail(run.stopped ? `the page was not drawn up to ${x.t} s: ${run.stopped}` : `${x.t} s is outside the video`);
+      const logged = await logMeasure(
+        taskDir,
+        s.probes.map((p) => ({ kind: "probe", page: run.page, t: x.t, frame: x.frame, expr: p.expr, ...(p.error !== undefined ? { error: p.error } : { value: p.value }), sha256: createHash("sha256").update(s.jpeg).digest("hex") })),
+      );
+      print({ ok: true, page: run.page, pack: run.pack, probes: logged, blocked: run.blocked, consoleErrors: run.consoleErrors, left: measureLeft(await readMeasureLog(taskDir)) });
+      return 0;
+    }
+    if (tool === "compare") {
+      const [a, b] = args;
+      if (!a || !b || args.length !== 2) return fail("usage: tools/compare <still a.jpg> <still b.jpg>");
+      const inTask = (p: string) => {
+        const f = path.resolve(taskDir, p);
+        if (!f.startsWith(taskDir + path.sep)) throw new NonRetryableError(`${p} is outside this task's folder`);
+        if (!existsSync(f)) throw new NonRetryableError(`${p} does not exist`);
+        return f;
+      };
+      const ssim = await stillSsim(inTask(a), inTask(b), signal);
+      const [logged] = await logMeasure(taskDir, [{ kind: "compare", a, b, ssim }]);
+      print({ ok: true, ...logged, reading: ssim >= 0.999 ? "the same picture" : ssim >= 0.95 ? "small changes" : "clearly different" });
+      return 0;
+    }
+    return fail(`unknown tool ${JSON.stringify(String(tool ?? "").slice(0, 20))}: use stills, probe or compare`);
+  } catch (err) {
+    return fail(err instanceof Error ? err.message : String(err));
+  }
+}
+
+/** A shell-quoted word. */
+const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+
+/** Writes MEASURE.json and tools/<tool> (sh wrappers around this worker's measure-page) into a task folder. */
+export async function writeMeasureTools(taskDir: string, m: PageMeasure, worker: { node: string; execArgv: readonly string[]; file: string }): Promise<void> {
+  await writeFile(path.join(taskDir, MEASURE_FILE), JSON.stringify({ format: 1, ...m, limits: MEASURE_LIMITS }, null, 2) + "\n", "utf8");
+  const tools = path.join(taskDir, "tools");
+  await mkdir(tools, { recursive: true });
+  for (const t of MEASURE_TOOLS) {
+    const cmd = [worker.node, ...worker.execArgv, worker.file, "measure-page", "--task", taskDir, t].map(shq).join(" ");
+    await writeFile(path.join(tools, t), `#!/bin/sh\n# VenStudio worker ${VERSION}: measures the page in out/ as the render draws it. See TASK.md, "Measuring tools".\nexec ${cmd} "$@"\n`, "utf8");
+    await chmod(path.join(tools, t), 0o755);
+  }
+}
+
+/** What the worker found when it checked the measurement log against the page handed in. */
+export interface MeasureCheck {
+  page: string;
+  stills: number;
+  probes: number;
+  comparisons: number;
+  /** Distinct pages measured: how many versions of the page were looked at. */
+  pageVersions: number;
+  /** Stills and probes of the page handed in. */
+  ofFinalPage: number;
+  /** Probes of the page handed in that the worker ran again and got the same answer from. */
+  verified: Array<{ t: number; expr: string }>;
+}
+
+/** The probes to run again: the last few distinct (frame, expression) pairs of the final page that gave a value. Pure. */
+export function probesToVerify(entries: readonly MeasureEntry[], page: string): MeasureEntry[] {
+  const seen = new Set<string>();
+  const out: MeasureEntry[] = [];
+  for (const e of [...entries].reverse()) {
+    if (e.kind !== "probe" || e.page !== page || e.error !== undefined || typeof e.frame !== "number" || typeof e.expr !== "string") continue;
+    const key = `${e.frame}\u0000${e.expr}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(e);
+    if (out.length >= MEASURE_LIMITS.verify) break;
+  }
+  return out.reverse();
+}
+
+/**
+ * The gate before upload: the page in out/ must have been looked at (a still or a probe of exactly that page), and up
+ * to MEASURE_LIMITS.verify of its probes are run again here. A number that comes out different refuses the page.
+ */
+async function checkMeasurements(taskDir: string, m: PageMeasure, files: ReadonlyArray<{ path: string; text: string }>, signal: AbortSignal): Promise<MeasureCheck> {
+  const entries = await readMeasureLog(taskDir);
+  const page = pageHash(files);
+  const ofFinal = entries.filter((e) => (e.kind === "still" || e.kind === "probe") && e.page === page);
+  if (ofFinal.length === 0) {
+    throw new NonRetryableError(
+      `The page in out/ (${page}) was never measured: no tools/stills or tools/probe ran on exactly these files${entries.length > 0 ? ` (the log has ${entries.length} entries, all of other versions)` : ""}. A page nobody looked at is not handed in.`,
+    );
+  }
+  const again = probesToVerify(entries, page);
+  const verified: MeasureCheck["verified"] = [];
+  if (again.length > 0) {
+    const map = new Map<number, string[]>();
+    for (const e of again) map.set(e.frame as number, [...(map.get(e.frame as number) ?? []), e.expr as string]);
+    const run = await measureOnce(taskDir, m, [...map.keys()], map, signal);
+    if (run.page !== page) throw new NonRetryableError("out/ changed while the worker was checking it");
+    for (const e of again) {
+      const got = run.stills.find((s) => s.frame === e.frame)?.probes.find((p) => p.expr === e.expr);
+      if (!got || got.error !== undefined || !sameMeasurement(e.value, got.value)) {
+        const said = JSON.stringify(e.value).slice(0, 160);
+        const now = got ? (got.error ?? JSON.stringify(got.value).slice(0, 160)) : "no answer";
+        throw new NonRetryableError(`A measurement did not hold: at ${e.t} s, ${String(e.expr).slice(0, 120)} was logged as ${said} and gives ${now} when the worker runs it again. The page was refused.`);
+      }
+      verified.push({ t: e.t ?? 0, expr: e.expr as string });
+    }
+  }
+  return {
+    page,
+    stills: entries.filter((e) => e.kind === "still").length,
+    probes: entries.filter((e) => e.kind === "probe").length,
+    comparisons: entries.filter((e) => e.kind === "compare").length,
+    pageVersions: new Set(entries.filter((e) => e.page).map((e) => e.page)).size,
+    ofFinalPage: ofFinal.length,
+    verified,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // fetch-asset
 
 /** Copy of CC0_HOSTS in apps/portal/lib/studio/asset-plan.ts. The worker checks it again, whatever the portal sent. */
@@ -6861,6 +7332,8 @@ export function agentTaskMarkdown(o: {
   inputs: ReadonlyArray<{ name: string; bytes?: number }>;
   /** A render task (0.17.0+): the installed skill it runs with. */
   skill?: { id: string; version: string; status: string; dir: string; kitDir: string | null } | null;
+  /** An html-design task (0.20.0+): the measuring tools in tools/, or why this machine has none. */
+  measure?: { tools: true } | { unavailable: string } | null;
 }): string {
   const p = o.payload;
   const outputs = agentExpectedOutputs(p);
@@ -6869,6 +7342,7 @@ export function agentTaskMarkdown(o: {
     "- TASK.md: this file",
     ...o.context.map((c) => `- ${c.name} (${kb(Buffer.byteLength(c.text, "utf8"))})`),
     ...o.inputs.map((i) => `- in/${i.name}${i.bytes !== undefined ? ` (${kb(i.bytes)})` : ""}`),
+    ...(o.measure && "tools" in o.measure ? [`- ${MEASURE_FILE} and tools/: the measuring tools (see below); measure/ is where they write`] : []),
     "- out/: empty. Put your files here.",
   ];
   const prompt = o.prompt.replace(AGENT_MARKER_RE, "").trim();
@@ -6899,6 +7373,31 @@ export function agentTaskMarkdown(o: {
           "",
         ]
       : []),
+    ...(o.measure && "tools" in o.measure
+      ? [
+          "## Measuring tools",
+          "",
+          "tools/ holds three commands. They open the page in out/ the way the render will (this machine's browser, the virtual",
+          "clock, the network block, the scenes of out/result.json as the timeline) and answer with numbers, as JSON.",
+          "",
+          `- tools/stills <seconds>...: a JPEG of each moment (up to ${MEASURE_LIMITS.timesPerCall} per call) in measure/stills/, with flat (% of the frame in one colour) and colours. Open the JPEG and look at it.`,
+          `- tools/probe <seconds> '<js expression>'...: draws the page up to that moment, then evaluates each expression (up to ${MEASURE_LIMITS.exprsPerCall}) in the live page and prints its JSON value. Put the measuring code in the page itself (for example window.VENSTUDIO.measure(frame) returning a subject's screen box, how much of the frame it covers, whether it is cut off, the mean brightness) and call it here.`,
+          "- tools/compare <a.jpg> <b.jpg>: SSIM of two stills, 1.0 when they are the same picture.",
+          "",
+          "Work in small steps: change one thing, take the one still or probe that shows it, keep the change or undo it.",
+          `This task has ${MEASURE_LIMITS.stills} stills and ${MEASURE_LIMITS.probes} probe expressions in total. When they run out, the tools refuse; decide with what you have.`,
+          `Every call is logged in measure/${MEASURE_LOG} with a hash of the page it measured.`,
+          "Pictures and the font are not loaded here (props.shots[].image and props.font are null); an html-design render has only a plain plate.",
+          "",
+          "Before anything is uploaded the worker checks that log against the page you hand in:",
+          "- at least one still or probe must be of exactly the files in out/, or the page is refused;",
+          `- up to ${MEASURE_LIMITS.verify} of your last probes of that page are run again; one that gives a different number refuses the page.`,
+          "So when your note claims something about the picture, make it a probe you ran, at a moment you name.",
+          "",
+        ]
+      : o.measure && "unavailable" in o.measure
+        ? ["## Measuring tools", "", `None on this machine: ${o.measure.unavailable}.`, ""]
+        : []),
     "## What to do",
     "",
     "1. Read the files above. Everything this video needs is in this folder; do not use files from earlier tasks or other folders.",
@@ -6922,6 +7421,9 @@ export function agentTaskMarkdown(o: {
           "The one exception is the skill named above: you may run its own tools and its kit's setup.sh from the skill and kit",
           "folders listed above, and work in a folder under this task's folder. Nothing else.",
         ]
+      : []),
+    ...(o.measure && "tools" in o.measure
+      ? ["The one exception is tools/stills, tools/probe and tools/compare in this folder: run them as often as their limits allow.", "They only read out/ and write measure/. Nothing else."]
       : []),
     "",
     "## Task",
@@ -7100,6 +7602,7 @@ async function agentTaskHandler(ctx: JobContext): Promise<Record<string, unknown
   const inputs = parseAgentInputs(p);
   const expected = agentExpectedOutputs(p);
   const page = p.stage === "html-design";
+  const measure = page && p.measure !== undefined && p.measure !== null ? parsePageMeasure(p.measure) : null;
   // A render task names the skill it runs with (0.17.0+): it must be installed here at exactly that version.
   let skill: { id: string; version: string; status: string; dir: string; kitDir: string | null } | null = null;
   if (p.stage === "render" && isRecord(p.skill)) {
@@ -7133,7 +7636,18 @@ async function agentTaskHandler(ctx: JobContext): Promise<Record<string, unknown
     }
   }
   for (const c of context) await writeFile(path.join(dir, c.name), c.text, "utf8");
-  await writeFile(path.join(dir, "TASK.md"), agentTaskMarkdown({ jobId: ctx.job.id, payload: p, prompt, context, inputs: written, skill }), "utf8");
+  // A page task with a measure block (0.20.0+) gets the measuring tools, where this machine can draw the page.
+  let measureInfo: { tools: true } | { unavailable: string } | null = null;
+  if (measure) {
+    const why = await pageMeasureUnavailableReason(home, measure);
+    if (why) measureInfo = { unavailable: why };
+    else {
+      await writeMeasureTools(dir, measure, { node: process.execPath, execArgv: process.execArgv, file: fileURLToPath(import.meta.url) });
+      measureInfo = { tools: true };
+    }
+    log(`agent-task ${ctx.job.id}: measuring tools ${"tools" in measureInfo ? "installed" : `not installed (${measureInfo.unavailable})`}`);
+  }
+  await writeFile(path.join(dir, "TASK.md"), agentTaskMarkdown({ jobId: ctx.job.id, payload: p, prompt, context, inputs: written, skill, measure: measureInfo }), "utf8");
   const taskWrittenAt = new Date();
   log(`agent-task ${ctx.job.id}: wrote ${path.join(dir, "TASK.md")}`);
   await report(0.05, `TASK.md written (${context.length} context file${context.length === 1 ? "" : "s"}, ${written.length} input${written.length === 1 ? "" : "s"}); waiting for the Muse agent to create out/DONE`);
@@ -7171,6 +7685,12 @@ async function agentTaskHandler(ctx: JobContext): Promise<Record<string, unknown
   const waitedSec = Math.round((doneAt.getTime() - taskWrittenAt.getTime()) / 100) / 10;
   await report(0.8, `DONE seen after ${waitedSec} s; checking and uploading out/`);
   const found = await collectAgentOutputs(outDir, { page, expected, video: p.stage === "render" });
+  // With the tools in place, the page goes up only after its measurements hold (checkMeasurements).
+  let measured: MeasureCheck | null = null;
+  if (measure && measureInfo && "tools" in measureInfo && found.page) {
+    await report(0.82, "Checking the agent's measurements against the page it handed in");
+    measured = await checkMeasurements(dir, measure, found.page, ctx.signal);
+  }
   const uploaded: Array<{ name: string; bytes: number; sha256: string; mime: string; width?: number; height?: number }> = [];
   for (const m of found.media) {
     const file = path.join(outDir, m.name);
@@ -7197,6 +7717,7 @@ async function agentTaskHandler(ctx: JobContext): Promise<Record<string, unknown
     files: uploaded,
     ...(resultFile ? { result: resultFile } : {}),
     ...(pageFile ? { page: pageFile } : {}),
+    ...(measureInfo ? { measure: measured ?? measureInfo } : {}),
     contextFiles: context.map((c) => c.name),
     inputFiles: written.map((w) => w.name),
     startedAt: startedAt.toISOString(),
@@ -8721,6 +9242,7 @@ Usage:
   node venstudio-worker.ts capture-html --pack <packs/<id>> --out <file.mp4> [--payload <json>] [--remotion <dir>] [--font <ttf>]   (CI, pack authors; an html-design pack's reference page renders as an uploaded page)
   node venstudio-worker.ts env-install --pack <packs/<id>> [--envs <dir>] [--cache <dir>]   (CI, pack authors: install a pack's environment from its recipe and run its probe; never as root)
   node venstudio-worker.ts render-command --pack <packs/<id>> --out <file.mp4> [--envs <dir>] [--payload <json>] [--font <ttf>]   (CI, pack authors: render an engine command fixture, muted)
+  node venstudio-worker.ts measure-page --task <home>/inbox/<jobId> stills <s>... | probe <s> '<js>'... | compare <a.jpg> <b.jpg>   (run by tools/ in an html-design task: measure the page in out/)
 Env: VENSTUDIO_HOME, VENSTUDIO_CHROMIUM_PATH (html-capture; default: the Remotion project's Chrome Headless Shell), VENSTUDIO_AUTO_UPDATE=0 (no self-update), VENSTUDIO_UPDATE_CHECK_SECONDS, VENSTUDIO_REMOTION_DIR, VENSTUDIO_REMOTION_CONCURRENCY, FFMPEG_PATH, KOKORO_URL, VENSTUDIO_KOKORO_URL (enables tts), VENSTUDIO_AGENT_TASKS=1 (hold mode only; Muse agent inbox, docs/muse-agent-tasks.md), VENSTUDIO_EXTRA_CAPS, HTTPS_PROXY`;
 
 /**
@@ -8789,6 +9311,11 @@ export async function main(argv: string[]) {
       if (!flags.pack || !flags.out) throw new Error("capture-html needs --pack <packs/<id> dir> --out <file.mp4> [--payload <json>] [--remotion <dir>] [--font <ttf>]");
       const r = await captureHtmlFixture({ pack: flags.pack, out: flags.out, payload: flags.payload, remotion: flags.remotion ?? remotionDir(home), font: flags.font });
       console.log(JSON.stringify(r));
+      return;
+    }
+    case "measure-page": {
+      // Run by tools/stills, tools/probe and tools/compare in an html-design task folder (0.20.0): the Muse agent's measuring tools.
+      process.exitCode = await measurePageCli(argv.slice(1));
       return;
     }
     case "env-install": {

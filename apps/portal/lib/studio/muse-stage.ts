@@ -128,11 +128,36 @@ const SHORT_PAGE_PROMPT =
   "If you cannot do it, write out/FAILED.json with the reason.";
 
 /**
+ * The page task when the worker installs its measuring tools (worker 0.20.0, "Measuring a page" in
+ * docs/muse-agent-tasks.md): look and measure with tools/ instead of guessing, one change at a time. The worker checks
+ * the measurement log against the page before it uploads anything, so the claims in the note are numbers it can re-run.
+ */
+const MEASURED_PAGE_PROMPT =
+  "Do the task written in PROMPT.md. Do not answer in chat. Write the page itself into out/: out/index.html and, if the page needs them, " +
+  "out/*.js, out/*.css, out/*.svg. Save out/result.json with only the note and the scenes, in the schema of SPEC.json; write the scenes early, " +
+  "the measuring tools draw the page on their timeline. If TASK.md lists measuring tools (tools/stills, tools/probe, tools/compare), measure, do not guess: " +
+  "take stills and look at them, give the page a measure function and probe the numbers that decide whether a shot works, change one thing, " +
+  "measure again. The tools are limited, so spend them on the moments that matter, and make every claim in your note about the picture a probe " +
+  "you ran. If TASK.md lists none, render a frame, look at it, fix what is wrong and render again, at least twice. Keep out/PROGRESS.json up to date. " +
+  "When the page you measured last is the one in out/, create out/DONE. If you cannot do it, write out/FAILED.json with the reason.";
+
+/** What the worker needs to measure a page: the pack it loads as ../pack/, and the render's frame and timeline. */
+export interface PageMeasure {
+  pack: { id: string; version: string };
+  width: number;
+  height: number;
+  fps: number;
+  transitionSec: number;
+}
+
+/**
  * The agent-task payload for one thinking stage: the Hermes prompt as PROMPT.md, the schema as SPEC.json, result.json
  * as the one output, and the run and stage so the portal finds the answer again. Pure.
  */
-export function museStagePayload(o: { stage: MuseThinkStage; prompt: string; runId: string; project: string }): Record<string, unknown> {
+export function museStagePayload(o: { stage: MuseThinkStage; prompt: string; runId: string; project: string; measure?: PageMeasure | null }): Record<string, unknown> {
   const page = o.stage === "html-design";
+  // Only a page is measured; a worker older than 0.20.0 ignores the block and the task reads as before.
+  const measure = page && o.measure ? o.measure : null;
   const files = page ? [{ name: "result.json", format: "json" }, { name: "index.html", format: "html" }] : [{ name: "result.json", format: "json" }];
   const context: ContextFile[] = [
     { name: "PROMPT.md", text: clipText(o.prompt, PROMPT_MAX_BYTES) },
@@ -148,7 +173,8 @@ export function museStagePayload(o: { stage: MuseThinkStage; prompt: string; run
     stage: o.stage,
     museStage: o.stage,
     project: o.project.slice(0, 120),
-    prompt: page ? SHORT_PAGE_PROMPT : SHORT_PROMPT,
+    prompt: measure ? MEASURED_PAGE_PROMPT : page ? SHORT_PAGE_PROMPT : SHORT_PROMPT,
+    ...(measure ? { measure } : {}),
     deliverable: page ? "the page as out/index.html, and result.json with its note and scenes" : `result.json for the ${o.stage} step`,
     outputs: page ? ["result.json", "index.html"] : ["result.json"],
     context,
