@@ -181,7 +181,11 @@ function loadPage(packDir) {
   ctx.window = ctx;
   vm.createContext(ctx);
   for (const s of scripts) {
-    if (s.file) vm.runInContext(readFileSync(path.join(render, s.file), "utf8"), ctx, { filename: s.file });
+    if (s.file) {
+      // A page loads the pack's files as ../pack/<path>, which is where the worker serves them beside page/.
+      const target = s.file.startsWith("../pack/") ? path.join(render, s.file.slice("../pack/".length)) : path.join(render, s.file);
+      vm.runInContext(readFileSync(target, "utf8"), ctx, { filename: s.file });
+    }
     else if (s.inline.trim()) vm.runInContext(s.inline, ctx, { filename: "index.html (inline)" });
   }
   // Pages draw into #stage (or into #root inside it); walk the whole stage.

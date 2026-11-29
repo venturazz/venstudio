@@ -2,7 +2,7 @@
   "format": 1,
   "source": {
     "repo": "venturazz/venstudio-styles",
-    "commit": "f8da5f39033e00d86e4211441fa7c5b9c4c5161a"
+    "commit": "8e6bf4383a96ca7eb814f358476a33f74c371b04"
   },
   "files": {
     "FORMAT.md": "b576909a0cca2fc90b04eb5ff55ff86abad65afe243951dda9a98a0d04093a1a",
@@ -15,7 +15,7 @@
     "tools/embed-blocky-assets.mjs": "10d6ec8c9f7c0265be2340335a82ff3365091930274e19e31fb1b562946ff813",
     "tools/embed-voxel-assets.mjs": "237ac2d906741cf54841b8872c4dbaa86eacb8c4c06e832bf3ceb9ee6d7413f8",
     "tools/environment.test.mjs": "b9f6cb67efe64e60e5eeff2818efb9c875ccbcc99a22cf31ca2eed98d4655898",
-    "tools/html-pages.test.mjs": "633a21ce241b91de4a6cea9039eec0ed784061f8c8372061e4d856794a767731",
+    "tools/html-pages.test.mjs": "cb8dfd7087e171c97ba29b3fe6b0cd71e7b59d838acec2410934b5172a1590d8",
     "tools/skills.mjs": "097308c5eec96443204eed619c9e541f1f9aff76b681fb84b5256d493e4dcbb2",
     "tools/skills.test.mjs": "5e43c8b8a9d85d091616652d54125c80c617436f12ae173088d7fa7fea9b83c3",
     "tools/style-check.mjs": "2322c7fabdce5dd5be0385ca650ad0ee31954f5f243fe232c511f17217aa6575",
@@ -465,12 +465,12 @@
       "status": "trial",
       "engine": "html-capture",
       "composition": null,
-      "sha256": "3673a5f072f8b8a6636870f249c8c6ca4a252c1fc9b66870b14caea9efb07974",
+      "sha256": "59e053fbf647b00cec658079dbabcc7401e50831181994808c5b16291ed118cd",
       "files": {
         "README.md": "49d1b65f860ca9f6cade2a7afed9a15bd1f72e6d41cde5d45b41c7d52da94fb8",
         "fixtures/expect.json": "915b8cd37679855130026c12033841453d1ad2cf6985389f48b53fc2392465fc",
         "fixtures/payload.json": "42b8ceed3150844787d53deb416fc12f6be8de8c662e22170422d4986aef768c",
-        "render/index.html": "5204f874e344b161636c70c8db86ea598b2f3cc8edfc0449840d7b8c3d1ab34c",
+        "render/index.html": "f86a5f7f5b9d88e0288d49e5f52707242fc150871a74872344814815cc17d5f1",
         "render/voxel-kit.js": "c2f4a582d9d5bdc344fd3f1be57e46da78c9548bdf83a99a8bfa5d420ac00735",
         "style.json": "583fcbc77aaa19c898765cf7d644f5dada23a6055564d5b68e349b33e02ff78b"
       }
