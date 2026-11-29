@@ -170,7 +170,9 @@ const SKILL_RE = /^\/[a-z0-9][a-z0-9-]{0,62}$/;
 const TOP_KEYS = ["format", "id", "name", "description", "version", "status", "family", "formats", "renderer", "contract", "portal", "fixture", "provenance", "curation", "hermes", "workflow", "design", "environment", "formerly", "upgradedTo"];
 /** Top-level fields a pack may leave out. */
 export const OPTIONAL_TOP_KEYS = ["hermes", "workflow", "design", "environment", "formerly", "upgradedTo"];
-const DESIGN_KEYS = ["brief", "palette", "typography", "layout"];
+// `kit` is optional: the file (inside render/) that draws the look, when the pack ships one. A page for that pack
+// places content and calls the kit, instead of drawing the look itself.
+const DESIGN_KEYS = ["brief", "palette", "typography", "layout", "kit"];
 const HERMES_KEYS = ["skill", "aliases", "mode", "voice", "input", "output", "variantOf"];
 const WORKFLOW_KEYS = ["recipe", "review", "skip"];
 
@@ -663,6 +665,9 @@ export function validateDesignBlock(d) {
   }
   if (!isText(d.typography, 600)) issues.push("design.typography must name the type to use (the pack's vendored fonts or the run's font) in up to 600 characters");
   if (!isText(d.layout, 1000)) issues.push("design.layout must give the safe areas and layout rules in up to 1000 characters");
+  if (d.kit !== undefined && !(typeof d.kit === "string" && /^[\w.-]+\.js$/.test(d.kit))) {
+    issues.push('design.kit must name a .js file in the pack\'s render/ directory');
+  }
   return issues;
 }
 

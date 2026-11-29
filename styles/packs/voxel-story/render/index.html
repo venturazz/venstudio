@@ -2,280 +2,131 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Voxel Story — reference page</title>
     <style>
-      html, body { margin: 0; padding: 0; background: #0d1018; overflow: hidden; }
+      html, body { margin: 0; padding: 0; background: #10131b; overflow: hidden; }
       canvas { display: block; }
     </style>
   </head>
   <body>
     <div id="stage"></div>
+    <script src="voxel-kit.js"></script>
     <script>
       /*
-       * The reference page of the voxel-story pack (research only): a diorama of blocks drawn with canvas 2D in an
-       * isometric projection. It is the look the pack asks a page to be built from — cubes, one light per scene, a
-       * figure standing 1.95 blocks tall — not a library a written page has to call.
+       * The reference page of the voxel-story pack, and the arrangement a written page copies:
        *
-       * Everything is a pure function of the frame number: no Date, no timers, no requestAnimationFrame.
+       *   the LOOK is the kit   — cubes, one light, the palette, the depth sort, the sky
+       *   the STORY is here     — where the blocks are, where the camera looks, what a scene changes
+       *
+       * The place is built once, in init(). Scenes never rebuild it: they show a tag, hide a tag, or paint one. The
+       * tower keeps its roof until the third moment and then loses it for good; the near house's roof turns to char in
+       * the second and stays charred; the dragon is in the world from the start and is shown in one moment only.
+       *
+       * Everything is a function of the frame number: no Date, no timers, no Math.random.
        */
       (() => {
-        const TILE = 1;               // one block, in world units
-        // The pack's own material language: flat colour and one light. No texture atlas, no grass block, no planks,
-        // no game items — a cube is a colour, and that is the whole vocabulary.
-        const PALETTE = {
-          mossTop: "#7a8a5e", mossSide: "#5f6d4a",
-          clay: "#b07a52", slate: "#7d8794", slateDark: "#5f6874",
-          timber: "#8a6b4a", timberDark: "#6b5136",
-          rust: "#a4523f", rustDark: "#7d3b2c",
-          amber: "#ffc46b",
-          skin: "#c9a07a", cloak: "#4a6b73", trouser: "#3c4350", bone: "#d9d3c4", boneDark: "#a9a396",
-          ink: "#2a2436", belly: "#443a5c", emberEye: "#a86bff",
-          skyDuskTop: "#2b3350", skyDuskBottom: "#e08a5c",
-          skyDawnTop: "#3c4a63", skyDawnBottom: "#f0c48a",
-          night: "#171c2a",
-        };
-
-        // The page makes its own canvas and puts it in #stage, so it needs nothing from the page around it.
+        const KIT = window.VOXEL_KIT;
         const canvas = document.createElement("canvas");
         const stage = document.getElementById("stage");
         if (stage && stage.appendChild) stage.appendChild(canvas);
         const ctx = canvas.getContext("2d", { alpha: false });
+
         let props = null;
-        let world = [];      // built once in init(), never rebuilt
-        let blocks = [];     // the world plus the actors of this scene
-        let figures = [];
+        let world = null;
 
-        // ---- the world: a village of blocks with a tower, drawn from data, never from a picture -------------
-        const block = (x, y, z, color, opts = {}) => ({ x, y, z, color, ...opts });
+        // ---- the place, built once ---------------------------------------------------------------------------
+        function build() {
+          const w = KIT.world();
 
-        // One place, built once. The tower's roof and the rubble it becomes are both here from the start; the scene
-        // list hides one and shows the other. Nothing is rebuilt between scenes, because a story is the same place,
-        // later.
-        function village() {
-          const out = [];
-          // ground: a slab of grass, 26 x 26, with a path of dirt through it
-          for (let x = -13; x <= 12; x++) {
-            for (let z = -13; z <= 12; z++) {
-              const path = Math.abs(z) <= 0 ? true : false;
-              out.push(block(x, 0, z, path ? PALETTE.clay : PALETTE.mossTop, { top: path ? PALETTE.clay : PALETTE.mossTop, side: PALETTE.mossSide }));
-            }
-          }
-          // two houses, walls of stone and wood, a gable roof, one lit window each
-          const house = (hx, hz, w, d, h, lit) => {
-            for (let x = 0; x < w; x++) for (let z = 0; z < d; z++) {
-              out.push(block(hx + x, 1, hz + z, PALETTE.slate, { top: PALETTE.slateDark, side: PALETTE.slate }));
-            }
-            for (let y = 1; y < h; y++) {
-              for (let x = 0; x < w; x++) {
-                out.push(block(hx + x, y + 1, hz, PALETTE.timber, { top: PALETTE.timberDark, side: PALETTE.timberDark, lit: lit && y === 2 && x === 1 }));
-                out.push(block(hx + x, y + 1, hz + d - 1, PALETTE.timber, { top: PALETTE.timberDark, side: PALETTE.timberDark }));
-              }
-              for (let z = 1; z < d - 1; z++) {
-                out.push(block(hx, y + 1, hz + z, PALETTE.timber, { top: PALETTE.timberDark, side: PALETTE.timberDark }));
-                out.push(block(hx + w - 1, y + 1, hz + z, PALETTE.timber, { top: PALETTE.timberDark, side: PALETTE.timberDark, lit: lit && y === 2 && z === 1 }));
-              }
-            }
-            // a gable roof, one block over each wall
-            for (let y = 0; y < Math.ceil(w / 2); y++) {
-              const span = w - y * 2;
-              if (span <= 0) break;
-              for (let x = 0; x < span; x++) for (let z = -1; z < d + 1; z++) {
-                out.push(block(hx + y + x, h + y + 1, hz + z, y % 2 === 0 ? PALETTE.rust : PALETTE.rustDark, { top: PALETTE.rust, side: PALETTE.rustDark, roofHouse: hx }));
-              }
-            }
-          };
-          house(-11, -6, 6, 5, 3, true);
-          house(3, -7, 5, 4, 3, false);
+          // ground: moss, with one road of clay running east to west
+          w.box(-13, 0, -13, { sx: 26, sy: 1, sz: 26, colour: "moss", top: "moss", side: "mossDark" });
+          w.box(-13, 0, 0, { sx: 26, sy: 1, sz: 1, colour: "clay", top: "clay", side: "clayDark" });
 
-          // the watchtower: a column of stone, a lit window near the top, and a roof the last scene takes away
-          const tx = -2, tz = 4, th = 8;
-          for (let y = 1; y <= th; y++) for (let x = 0; x < 2; x++) for (let z = 0; z < 2; z++) {
-            out.push(block(tx + x, y, tz + z, PALETTE.slate, { top: PALETTE.slateDark, side: PALETTE.slate, lit: y === th - 1 }));
-          }
-          for (let x = -1; x < 3; x++) for (let z = -1; z < 3; z++) {
-            out.push(block(tx + x, th + 1, tz + z, PALETTE.rust, { top: PALETTE.rust, side: PALETTE.rustDark, roofTower: true }));
-          }
+          // two houses: the near one burns, the far one never does
+          w.box(-11, 1, -6, { sx: 6, sy: 3, sz: 5, colour: "slate", top: "slateDark", side: "slate" });
+          w.roof(-11, 4, -6, { sx: 6, sz: 5, rise: 3, colour: "rust", side: "rustDark", tag: "nearRoof" });
+          w.cube(-10, 3, -6, { colour: "timber", lit: true });
+          w.box(3, 1, -7, { sx: 5, sy: 3, sz: 4, colour: "slate", top: "slateDark", side: "slate" });
+          w.roof(3, 4, -7, { sx: 5, sz: 4, rise: 3, colour: "rust", side: "rustDark" });
+
+          // the watchtower, a window lit near the top, and a roof that comes down in the last moment
+          w.box(-2, 1, 4, { sx: 2, sy: 8, sz: 2, colour: "slate", top: "slateDark", side: "slate" });
+          w.cube(-2, 7, 4, { colour: "slate", top: "slateDark", side: "slate", lit: true });
+          w.roof(-3, 9, 3, { sx: 4, sz: 2, rise: 1, colour: "rust", side: "rustDark", tag: "towerRoof" });
           // the same roof, on the ground, out of sight until it falls
-          out.push(block(tx - 1, 1, tz - 1, PALETTE.slateDark, { top: PALETTE.slate, side: PALETTE.slateDark, rubble: true, hidden: true }));
-          out.push(block(tx + 2, 1, tz + 1, PALETTE.rustDark, { top: PALETTE.rust, side: PALETTE.rustDark, rubble: true, hidden: true }));
-          out.push(block(tx + 1, 2, tz - 1, PALETTE.slateDark, { top: PALETTE.slate, side: PALETTE.slateDark, rubble: true, hidden: true }));
-          return out;
+          w.cube(-3, 1, 3, { colour: "slateDark", tag: "rubble", hidden: true });
+          w.cube(1, 1, 5, { colour: "rustDark", tag: "rubble", hidden: true });
+
+          // the person stands in every moment; the blade is low at dusk, high at night
+          w.person(-1, 7, { blade: true, facing: 1, tag: "person" });
+
+          // the dragon is in the world the whole time and is shown in one moment only
+          w.dragon(4, 9, -2, { wingsUp: true, tag: "dragon" });
+          w.showTag("dragon", false);
+          return w;
         }
 
-        // A figure of blocks, 1.95 blocks tall like a villager, with a sword arm that can be raised.
-        function villager(x, z, facing, opts = {}) {
-          const parts = [];
-          parts.push(block(x, 1, z, PALETTE.trouser, { top: PALETTE.trouser, side: PALETTE.trouser }));
-          parts.push(block(x, 2, z, PALETTE.cloak, { top: PALETTE.cloak, side: PALETTE.cloak }));
-          parts.push(block(x, 3, z, PALETTE.skin, { top: PALETTE.skin, side: PALETTE.skin }));
-          if (opts.sword) {
-            parts.push(block(x + facing * 1, 3, z, PALETTE.timberDark, { top: PALETTE.timberDark, side: PALETTE.timberDark }));
-            if (opts.raised) parts.push(block(x + facing * 1, 4, z, PALETTE.bone, { top: PALETTE.boneDark, side: PALETTE.bone }));
-            else parts.push(block(x + facing * 1, 2, z, PALETTE.bone, { top: PALETTE.boneDark, side: PALETTE.bone }));
-          }
-          return parts;
+        // ---- the moment: a few flags that change the world, never rebuild it ---------------------------------
+        function applyScene(scene) {
+          world.showTag("towerRoof", scene < 3);
+          world.showTag("rubble", scene >= 3);
+          world.showTag("person-low", scene !== 2);
+          world.showTag("person-high", scene === 2);
+          world.showTag("dragon", scene === 2);
+          // the near roof burns from the second moment: the same cubes, painted
+          if (scene >= 2) world.paintTag("nearRoof", { colour: "char", top: "char", side: "char" });
         }
 
-        // The dragon: body, neck, head, wings, tail. Blocks only, so it belongs to the same world.
-        function dragon(cx, cy, cz, wingUp) {
-          const out = [];
-          const body = [
-            [0, 0, 0], [1, 0, 0], [2, 0, 0], [0, 0, 1], [1, 0, 1], [2, 0, 1],
-            [-1, 0, 0], [-1, 0, 1], [3, 0, 0], [3, 0, 1],
-          ];
-          for (const [dx, dy, dz] of body) out.push(block(cx + dx, cy + dy, cz + dz, PALETTE.ink, { top: PALETTE.belly, side: PALETTE.ink }));
-          // neck rising, head with two eyes
-          out.push(block(cx + 4, cy + 1, cz, PALETTE.ink, { top: PALETTE.belly, side: PALETTE.ink }));
-          out.push(block(cx + 5, cy + 2, cz, PALETTE.ink, { top: PALETTE.belly, side: PALETTE.ink }));
-          out.push(block(cx + 6, cy + 2, cz, PALETTE.ink, { top: PALETTE.belly, side: PALETTE.ink, eye: true }));
-          // wings, up or down, three blocks each side
-          for (const s of [-1, 1]) {
-            for (let i = 1; i <= 3; i++) {
-              const wy = wingUp ? cy + (i === 3 ? 2 : 1) : cy - (i === 3 ? 1 : 0);
-              out.push(block(cx + 1, wy, cz + s * i, PALETTE.ink, { top: PALETTE.ink, side: PALETTE.ink }));
-            }
-            out.push(block(cx + 1, wingUp ? cy + 3 : cy - 1, cz + s * 3, PALETTE.ink, { top: PALETTE.belly, side: PALETTE.ink }));
-          }
-          // tail
-          for (let i = 1; i <= 3; i++) out.push(block(cx - 1 - i, cy - i + 1, cz, PALETTE.ink, { top: PALETTE.belly, side: PALETTE.ink }));
-          return out;
-        }
-
-        // ---- projection ---------------------------------------------------------------------------------
-        const camera = { x: 0, z: 0, zoom: 1, lift: 0 };
-
-        function project(x, y, z, w, h) {
-          const iso = Math.min(w, h) / 34;
-          const sx = ((x - camera.x) - (z - camera.z)) * iso * 0.866;
-          const sy = (((x - camera.x) + (z - camera.z)) * iso * 0.5 - y * iso) ;
-          return { sx: w / 2 + sx * camera.zoom, sy: h * 0.56 + (sy + camera.lift) * camera.zoom, iso };
-        }
-
-        function drawBlock(b, w, h) {
-          if (b.hidden) return;
-          if (b.charred) b = { ...b, top: PALETTE.ink, side: PALETTE.ink };
-          const { sx, sy, iso } = project(b.x, b.y, b.z, w, h);
-          const r = iso * camera.zoom;
-          const halfW = r * 0.866, halfH = r * 0.5;
-          // top
-          ctx.beginPath();
-          ctx.moveTo(sx, sy - r);
-          ctx.lineTo(sx + halfW, sy - r + halfH);
-          ctx.lineTo(sx, sy - r + r);
-          ctx.lineTo(sx - halfW, sy - r + halfH);
-          ctx.closePath();
-          ctx.fillStyle = shade(b.top || b.color, 1.18);
-          ctx.fill();
-          // left face
-          ctx.beginPath();
-          ctx.moveTo(sx - halfW, sy - r + halfH);
-          ctx.lineTo(sx, sy - r + r);
-          ctx.lineTo(sx, sy);
-          ctx.lineTo(sx - halfW, sy - r + halfH + r);
-          ctx.closePath();
-          ctx.fillStyle = shade(b.side || b.color, 0.78);
-          ctx.fill();
-          // right face
-          ctx.beginPath();
-          ctx.moveTo(sx + halfW, sy - r + halfH);
-          ctx.lineTo(sx, sy - r + r);
-          ctx.lineTo(sx, sy);
-          ctx.lineTo(sx + halfW, sy - r + halfH + r);
-          ctx.closePath();
-          ctx.fillStyle = shade(b.side || b.color, 0.62);
-          ctx.fill();
-          // a lit window, or the dragon's eye, glows in the scene's own light
-          if (b.lit || b.eye) {
-            ctx.fillStyle = b.eye ? PALETTE.emberEye : PALETTE.amber;
-            ctx.fillRect(sx - r * 0.22, sy - r * 0.75, r * 0.44, r * 0.3);
-          }
-        }
-
-        function shade(hex, k) {
-          const n = parseInt(hex.slice(1), 16);
-          const r = Math.min(255, Math.round(((n >> 16) & 255) * k));
-          const g = Math.min(255, Math.round(((n >> 8) & 255) * k));
-          const b = Math.min(255, Math.round((n & 255) * k));
-          return `rgb(${r},${g},${b})`;
-        }
-
-        function sky(w, h, phase) {
-          const g = ctx.createLinearGradient(0, 0, 0, h);
-          if (phase === "dusk") { g.addColorStop(0, PALETTE.skyDuskTop); g.addColorStop(1, PALETTE.skyDuskBottom); }
-          else if (phase === "dawn") { g.addColorStop(0, PALETTE.skyDawnTop); g.addColorStop(1, PALETTE.skyDawnBottom); }
-          else { g.addColorStop(0, PALETTE.night); g.addColorStop(1, "#2a3040"); }
-          ctx.fillStyle = g;
-          ctx.fillRect(0, 0, w, h);
-        }
-
-        // ---- the three moments the reference page shows ------------------------------------------------
-        // 1 dusk: the village whole, a villager with a sword at the tower.
-        // 2 night: the dragon above the roofs, fire on the left house.
-        // 3 dawn: the roof gone, rubble, the same villager standing in front of the broken tower.
-        function sceneFor(scene) {
-          // The same world, later: a roof that is gone, a roof that is burnt, rubble that has fallen. The flags are
-          // set from the scene, so no block is ever rebuilt.
-          for (const b of world) {
-            b.hidden = (b.rubble === true && scene < 3) || (b.roofTower === true && scene >= 3);
-            b.charred = b.roofHouse !== undefined && b.roofHouse === -11 && scene >= 2;
-          }
-          blocks = world;
-          figures = [];
-          if (scene === 1) figures = villager(-1, 7, 1, { sword: true });
-          if (scene === 2) {
-            figures = villager(-1, 7, 1, { sword: true, raised: true });
-            figures = figures.concat(dragon(4, 9, -2, true));
-          }
-          if (scene === 3) figures = villager(-1, 7, 1, { sword: true });
-        }
-
-        function drawScene(scene, local, w, h) {
-          const phase = scene === 1 ? "dusk" : scene === 2 ? "night" : "dawn";
-          sky(w, h, phase);
-          // the camera: a slow push in on the tower, and a small drift so the world is never still
-          camera.zoom = 0.92 + scene * 0.06 + local * (scene === 2 ? 0.10 : 0.05);
-          camera.x = scene === 2 ? 1.5 * local : 0.6 * local;
-          camera.z = scene === 2 ? -1.2 * local : -0.4 * local;
-          camera.lift = scene === 2 ? -18 * local : 0;
-
-          sceneFor(scene);
-          // depth order: farther first, higher last, so the near face covers the far one
-          const all = blocks.concat(figures);
-          all.sort((a, b) => (a.x + a.z - (b.x + b.z)) || (a.y - b.y));
-          for (const b of all) drawBlock(b, w, h);
-
-          // fire on the house in the night scene: embers rising, no randomness
-          if (scene === 2) {
-            for (let i = 0; i < 12; i++) {
-              const t = (local + i / 12) % 1;
-              const p = project(-9 + i * 0.12, 2 + t * 4, -4, w, h);
-              ctx.fillStyle = `rgba(226,112,58,${(1 - t) * 0.8})`;
-              ctx.beginPath();
-              ctx.arc(p.sx, p.sy, 3 + t * 3, 0, Math.PI * 2);
-              ctx.fill();
-            }
-          }
-        }
-
+        // ---- the frame ---------------------------------------------------------------------------------------
         window.VENSTUDIO = {
           async init(p) {
             props = p;
-            world = village();
             canvas.width = p.width;
             canvas.height = p.height;
-            return { totalFrames: p.totalFrames, fps: p.fps, width: p.width, height: p.height };
+            world = build();
+            return { totalFrames: p.totalFrames, fps: p.fps, width: p.width, height: p.height, cubes: world.count() };
           },
           renderFrame(frame) {
-            const w = props.width, h = props.height;
-            ctx.setTransform(1, 0, 0, 1, 0, 0);
-            const spans = props.timeline && props.timeline.startFrames ? props.timeline.startFrames : [0];
-            const length = props.timeline && props.timeline.frames ? props.timeline.frames : [props.totalFrames];
-            let scene = 1;
-            for (let i = 0; i < spans.length; i++) if (frame >= spans[i]) scene = i + 1;
+            const spans = (props.timeline && props.timeline.startFrames) || [0];
+            const length = (props.timeline && props.timeline.frames) || [props.totalFrames];
+            let n = 1;
+            for (let i = 0; i < spans.length; i += 1) if (frame >= spans[i]) n = i + 1;
+            const scene = Math.min(n, 3);
             const start = spans[Math.min(scene - 1, spans.length - 1)];
             const len = Math.max(1, length[Math.min(scene - 1, length.length - 1)]);
-            drawScene(Math.min(scene, 3), (frame - start) / len, w, h);
+            const local = (frame - start) / len;
+
+            applyScene(scene);
+            // the camera pushes in and drifts: the same place, seen closer as the story gets worse
+            const camera = {
+              zoom: 0.9 + scene * 0.05 + local * (scene === 2 ? 0.12 : 0.06),
+              x: scene === 2 ? 1.4 * local : 0.5 * local,
+              z: scene === 2 ? -1.1 * local : -0.3 * local,
+              lift: scene === 2 ? -14 * local : 0,
+            };
+            const drawn = KIT.draw(ctx, world, {
+              width: props.width,
+              height: props.height,
+              camera,
+              sky: scene === 1 ? "dusk" : scene === 2 ? "night" : "dawn",
+              horizon: 0.58,
+            });
+
+            // fire on the burnt roof: embers from the frame number
+            if (scene === 2) {
+              for (let i = 0; i < 14; i += 1) {
+                const t = (local + i / 14) % 1;
+                ctx.fillStyle = `rgba(226,112,58,${(1 - t) * 0.85})`;
+                ctx.beginPath();
+                ctx.arc(props.width / 2 - 96 + i * 7, 700 - t * 280, 4 + t * 4, 0, Math.PI * 2);
+                ctx.fill();
+              }
+            }
+            return drawn;
+          },
+          /** The worker reads this: how many cubes were actually drawn, not how many the page claims. */
+          stats() {
+            return { cubes: world ? world.count() : 0 };
           },
         };
       })();

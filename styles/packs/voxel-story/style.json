@@ -3,7 +3,7 @@
   "id": "voxel-story",
   "name": "Voxel Story",
   "description": "Research only: the page builds the story's own place in plain cubes — flat colour, one light, nothing borrowed from a game — and the owner approves its still frames before anything renders. Trials only.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "status": "trial",
   "family": "animation-2.5d",
   "formats": {
@@ -107,7 +107,7 @@
     "expect": "fixtures/expect.json"
   },
   "design": {
-    "brief": "This page builds a story in cubes. It is not a game and not a screenshot of one: no grass block, no planks, no pixel texture, no HUD, no item names, no title or character from any game, nothing that could be recognised as one. A cube is flat colour with one light on it — a top face, a lighter side, a darker side — and that is the whole vocabulary. Colour comes from this pack's palette, not from a resource pack.\nOne place, built once. init() builds the world; the scene list then changes it: a roof burns, a tower breaks, the sky turns from dusk to night to dawn, the camera moves. Never build a second world for a second scene, and never redraw the first one from scratch — a story is the same place, later. What changed in one scene is still changed in the next: the same tower that lost its roof in scene two is still open to the sky in scene five.\nSettle four sentences before you write a line of code: who wants something, what stands in the way, the moment it turns, and what is different at the end. Every scene shows one of those and moves it; a scene that would show what the one before showed is cut or turned into a different moment. A place may come back, never in the same state: whole then broken, lit then dark, empty then occupied. The last scene keeps the promise the story made — the thing that was broken is mended, or it plainly is not. Draw the moment, not an explanation of it.\nScale is what makes a world read: a person is two cubes tall, a house under six, a tower under ten, and the dragon wide enough to cross the frame. One light per scene changes the palette, not just a tint. Nothing is random: the same frame number must draw the same picture, so drive motion from the frame, never from Math.random.",
+    "brief": "A cube is flat colour with one light on it, and nothing else. This pack draws in cubes and does not draw them itself: load ../pack/voxel-kit.js, build a VOXEL_KIT.world(), place blocks, and call VOXEL_KIT.draw(ctx, world, { width, height, camera, sky }) once per frame. The kit owns the look - projection, the three faces, the palette, the depth sort, the sky. You own the story: which blocks exist, where the camera looks, what a scene changes. Colours are palette names (moss, clay, slate, timber, rust, amber, ink, bone, char), never a hex you invented. No SVG buildings, no CSS shapes, no texture, no HUD, no item names, no title or character from any game.\nOne place, built once. init() builds the world; a scene changes it with showTag (the roof that comes down, the rubble that was never gone, the dragon that exists in one moment), paintTag (a roof that burns) and the camera. Never build a second world for a second scene: a story is the same place, later, and what changed in one scene is still changed two scenes on.\nSettle four sentences first: who wants something, what stands in the way, the moment it turns, what is different at the end. Each scene moves one of them; a scene that would repeat the one before is cut. A place may come back, never in the same state. The last scene keeps the promise - mended, or plainly not. Draw the moment, not an explanation of it.\nThe kit's person is two cubes tall, so a house is under six, a tower under ten, and the dragon wide enough to cross the frame. One sky per scene changes the palette, not just a tint. Nothing is random: the frame number decides everything.",
     "palette": [
       "#7a8a5e",
       "#b07a52",
@@ -123,7 +123,8 @@
       "#d9d3c4"
     ],
     "typography": "No font is vendored: use the run's font when props.font is set, loaded with new FontFace, and otherwise the system sans. Type is rare here - one short title, or none. When used, at least 6% of the short side, sentence case, at most 5 words. Nothing that looks like game text: no health, no inventory, no item label.",
-    "layout": "1080x1920 portrait. The worker burns the captions at the bottom: keep the bottom 30% clear of anything that matters and 8% margins on the sides. The world fills the middle and upper band; the horizon sits around 55% of the height so the sky has room for the dragon and the ground has room for the village. A scene with a figure puts that figure within the middle third, never under the captions. Dark scenes keep their important shapes at least 25% lighter or darker than the sky behind them, so the still frames read at a glance."
+    "layout": "1080x1920 portrait. The worker burns the captions at the bottom: keep the bottom 30% clear of anything that matters and 8% margins on the sides. The world fills the middle and upper band; the horizon sits around 55% of the height so the sky has room for the dragon and the ground has room for the village. A scene with a figure puts that figure within the middle third, never under the captions. Dark scenes keep their important shapes at least 25% lighter or darker than the sky behind them, so the still frames read at a glance.",
+    "kit": "voxel-kit.js"
   },
   "provenance": [
     {
