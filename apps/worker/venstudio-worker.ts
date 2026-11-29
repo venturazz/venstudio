@@ -5829,6 +5829,14 @@ export async function captureHtml(o: HtmlCaptureOptions): Promise<HtmlCaptureRes
     ffmpeg?.kill("SIGKILL");
     if (o.signal.aborted) throw new Error("Aborted");
     if (timedOut) throw new Error(`html-capture did not finish within ${Math.round(o.timeoutMs / 60_000)} min`);
+    // A browser that died surfaces first as a broken pipe ("write EPIPE"), before its exit is seen: name it, with its
+    // own last words, instead of leaving a pipe error to be guessed at.
+    const message = err instanceof Error ? err.message : String(err);
+    if (!(err instanceof NonRetryableError) && (browser.exitCode !== null || browser.signalCode !== null || /EPIPE|ECONNRESET|DevTools pipe|browser exited/.test(message))) {
+      await new Promise((r) => setTimeout(r, 300));
+      const code = browser.exitCode ?? browser.signalCode ?? "still running";
+      throw new Error(`The browser stopped during the capture (exit ${String(code)}; ${message}). Its last output: ${browserTail.trim().slice(-800) || "nothing"}`);
+    }
     throw err;
   } finally {
     clearTimeout(overall);
@@ -6963,13 +6971,19 @@ export async function measurePageCli(argv: string[]): Promise<number> {
 const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
 /** Writes MEASURE.json and tools/<tool> (sh wrappers around this worker's measure-page) into a task folder. */
-export async function writeMeasureTools(taskDir: string, m: PageMeasure, worker: { node: string; execArgv: readonly string[]; file: string }): Promise<void> {
+/** The worker's variables a measuring tool must see as the worker does (which browser, project and ffmpeg). */
+export const MEASURE_ENV_VARS = ["VENSTUDIO_REMOTION_DIR", "VENSTUDIO_CHROMIUM_PATH", "FFMPEG_PATH"] as const;
+
+export async function writeMeasureTools(taskDir: string, m: PageMeasure, worker: { node: string; execArgv: readonly string[]; file: string; env?: NodeJS.ProcessEnv }): Promise<void> {
   await writeFile(path.join(taskDir, MEASURE_FILE), JSON.stringify({ format: 1, ...m, limits: MEASURE_LIMITS }, null, 2) + "\n", "utf8");
   const tools = path.join(taskDir, "tools");
   await mkdir(tools, { recursive: true });
+  // The agent's shell does not have the worker's environment: the paths that decide which browser, project and ffmpeg
+  // draw the page are fixed into the tool, so the agent measures with exactly what the worker checks with.
+  const env = MEASURE_ENV_VARS.flatMap((k) => (worker.env?.[k] ? [`${k}=${shq(worker.env[k] as string)}`] : []));
   for (const t of MEASURE_TOOLS) {
     const cmd = [worker.node, ...worker.execArgv, worker.file, "measure-page", "--task", taskDir, t].map(shq).join(" ");
-    await writeFile(path.join(tools, t), `#!/bin/sh\n# VenStudio worker ${VERSION}: measures the page in out/ as the render draws it. See TASK.md, "Measuring tools".\nexec ${cmd} "$@"\n`, "utf8");
+    await writeFile(path.join(tools, t), `#!/bin/sh\n# VenStudio worker ${VERSION}: measures the page in out/ as the render draws it. See TASK.md, "Measuring tools".\nexec ${env.length > 0 ? `env ${env.join(" ")} ` : ""}${cmd} "$@"\n`, "utf8");
     await chmod(path.join(tools, t), 0o755);
   }
 }
@@ -6986,6 +7000,19 @@ export interface MeasureCheck {
   ofFinalPage: number;
   /** Probes of the page handed in that the worker ran again and got the same answer from. */
   verified: Array<{ t: number; expr: string }>;
+  /** The last still of the page handed in, taken again here, and how close the two pictures are. */
+  still?: { t: number; ssim: number };
+}
+
+/** A logged still and a fresh one of the same page and frame: at least this close, or the log is not believed. */
+export const MEASURE_STILL_SSIM = 0.99;
+
+/** The still to take again: the last still of the final page that names a file under measure/ and a hash. Pure. */
+export function stillToVerify(entries: readonly MeasureEntry[], page: string): MeasureEntry | null {
+  for (const e of [...entries].reverse()) {
+    if (e.kind === "still" && e.page === page && typeof e.frame === "number" && typeof e.file === "string" && typeof e.sha256 === "string") return e;
+  }
+  return null;
 }
 
 /** The probes to run again: the last few distinct (frame, expression) pairs of the final page that gave a value. Pure. */
@@ -7011,18 +7038,47 @@ async function checkMeasurements(taskDir: string, m: PageMeasure, files: Readonl
   const entries = await readMeasureLog(taskDir);
   const page = pageHash(files);
   const ofFinal = entries.filter((e) => (e.kind === "still" || e.kind === "probe") && e.page === page);
-  if (ofFinal.length === 0) {
+  // The log is a file the agent can write, so a line saying "looked at" is not proof: the still it names must be on
+  // disk with the logged hash, and it is taken again below. A probe that gave a value is run again anyway.
+  const still = stillToVerify(entries, page);
+  const again = probesToVerify(entries, page);
+  if (!still && again.length === 0) {
     throw new NonRetryableError(
-      `The page in out/ (${page}) was never measured: no tools/stills or tools/probe ran on exactly these files${entries.length > 0 ? ` (the log has ${entries.length} entries, all of other versions)` : ""}. A page nobody looked at is not handed in.`,
+      `The page in out/ (${page}) was never measured: no tools/stills or tools/probe answer is logged for exactly these files${entries.length > 0 ? ` (the log has ${entries.length} entries, none of them a usable one of this version)` : ""}. A page nobody looked at is not handed in.`,
     );
   }
-  const again = probesToVerify(entries, page);
+  let stillFile: string | null = null;
+  if (still) {
+    stillFile = path.resolve(taskDir, String(still.file));
+    if (!stillFile.startsWith(path.join(taskDir, MEASURE_DIR) + path.sep)) throw new NonRetryableError(`The logged still ${String(still.file).slice(0, 80)} is outside measure/. The page was refused.`);
+    const onDisk = await readFile(stillFile).catch(() => null);
+    if (!onDisk || createHash("sha256").update(onDisk).digest("hex") !== still.sha256) {
+      throw new NonRetryableError(`The logged still ${String(still.file).slice(0, 80)} is missing or is not the picture the log names. The page was refused.`);
+    }
+  }
   const verified: MeasureCheck["verified"] = [];
-  if (again.length > 0) {
+  let stillSsimAgain: number | null = null;
+  {
     const map = new Map<number, string[]>();
     for (const e of again) map.set(e.frame as number, [...(map.get(e.frame as number) ?? []), e.expr as string]);
-    const run = await measureOnce(taskDir, m, [...map.keys()], map, signal);
+    const frames = [...new Set([...map.keys(), ...(still ? [still.frame as number] : [])])];
+    const run = await measureOnce(taskDir, m, frames, map, signal);
     if (run.page !== page) throw new NonRetryableError("out/ changed while the worker was checking it");
+    if (still && stillFile) {
+      const now = run.stills.find((s) => s.frame === still.frame);
+      if (!now) throw new NonRetryableError(`The worker could not draw the page up to ${still.t} s to check the logged still${run.stopped ? ` (${run.stopped})` : ""}. The page was refused.`);
+      const tmp = await mkdtemp(path.join(os.tmpdir(), "vs-measure-check-"));
+      try {
+        const retaken = path.join(tmp, "still.jpg");
+        await writeFile(retaken, now.jpeg);
+        stillSsimAgain = await stillSsim(stillFile, retaken, signal);
+      } finally {
+        await rm(tmp, { recursive: true, force: true }).catch(() => {});
+      }
+      if (stillSsimAgain < MEASURE_STILL_SSIM) {
+        throw new NonRetryableError(`The logged still at ${still.t} s does not match the page in out/ (SSIM ${stillSsimAgain.toFixed(4)} against a fresh still, at least ${MEASURE_STILL_SSIM} is needed). The page was refused.`);
+      }
+    }
     for (const e of again) {
       const got = run.stills.find((s) => s.frame === e.frame)?.probes.find((p) => p.expr === e.expr);
       if (!got || got.error !== undefined || !sameMeasurement(e.value, got.value)) {
@@ -7041,6 +7097,7 @@ async function checkMeasurements(taskDir: string, m: PageMeasure, files: Readonl
     pageVersions: new Set(entries.filter((e) => e.page).map((e) => e.page)).size,
     ofFinalPage: ofFinal.length,
     verified,
+    ...(still ? { still: { t: still.t ?? 0, ssim: stillSsimAgain ?? 0 } } : {}),
   };
 }
 
@@ -7384,6 +7441,8 @@ export function agentTaskMarkdown(o: {
           `- tools/probe <seconds> '<js expression>'...: draws the page up to that moment, then evaluates each expression (up to ${MEASURE_LIMITS.exprsPerCall}) in the live page and prints its JSON value. Put the measuring code in the page itself (for example window.VENSTUDIO.measure(frame) returning a subject's screen box, how much of the frame it covers, whether it is cut off, the mean brightness) and call it here.`,
           "- tools/compare <a.jpg> <b.jpg>: SSIM of two stills, 1.0 when they are the same picture.",
           "",
+          "The page must define window.VENSTUDIO = { async init(props), renderFrame(frame) }, and init must resolve to { totalFrames, fps, width, height } exactly as props gives them, or nothing is drawn.",
+          "Each call opens the browser once (several seconds), and drawing up to a late moment costs every frame before it (at most 3 minutes, then the tool says where it stopped). Ask for several moments in one call rather than one per call.",
           "Work in small steps: change one thing, take the one still or probe that shows it, keep the change or undo it.",
           `This task has ${MEASURE_LIMITS.stills} stills and ${MEASURE_LIMITS.probes} probe expressions in total. When they run out, the tools refuse; decide with what you have.`,
           `Every call is logged in measure/${MEASURE_LOG} with a hash of the page it measured.`,
@@ -7391,6 +7450,7 @@ export function agentTaskMarkdown(o: {
           "",
           "Before anything is uploaded the worker checks that log against the page you hand in:",
           "- at least one still or probe must be of exactly the files in out/, or the page is refused;",
+          "- the last still of that page is taken again and compared with the file in measure/stills/ (so leave measure/ as the tools wrote it);",
           `- up to ${MEASURE_LIMITS.verify} of your last probes of that page are run again; one that gives a different number refuses the page.`,
           "So when your note claims something about the picture, make it a probe you ran, at a moment you name.",
           "",
@@ -7642,7 +7702,7 @@ async function agentTaskHandler(ctx: JobContext): Promise<Record<string, unknown
     const why = await pageMeasureUnavailableReason(home, measure);
     if (why) measureInfo = { unavailable: why };
     else {
-      await writeMeasureTools(dir, measure, { node: process.execPath, execArgv: process.execArgv, file: fileURLToPath(import.meta.url) });
+      await writeMeasureTools(dir, measure, { node: process.execPath, execArgv: process.execArgv, file: fileURLToPath(import.meta.url), env: process.env });
       measureInfo = { tools: true };
     }
     log(`agent-task ${ctx.job.id}: measuring tools ${"tools" in measureInfo ? "installed" : `not installed (${measureInfo.unavailable})`}`);

@@ -107,8 +107,15 @@ call. Every call is appended to `measure/MEASUREMENTS.jsonl` with a hash of the 
 After `DONE`, before anything is uploaded, the worker checks the log against the page in `out/` (`checkMeasurements`):
 
 1. at least one still or probe must be of exactly those files, or the page is refused ("never measured");
-2. up to 3 of the last distinct probes of that page are run again with the payload's own `measure` (not the file in the
+2. the log is a file the agent can write, so a "still" line is not believed on its own: the last still of that page must
+   be on disk under `measure/` with the logged sha256, and it is taken again and compared (SSIM at least 0.99);
+3. up to 3 of the last distinct probes of that page are run again with the payload's own `measure` (not the file in the
    folder); a value that differs beyond rounding noise refuses the page and quotes both numbers.
+
+All of it runs in one capture, after `DONE`. The tools carry the worker's `VENSTUDIO_REMOTION_DIR`,
+`VENSTUDIO_CHROMIUM_PATH` and `FFMPEG_PATH` (the agent's shell does not have the worker's environment), so the agent
+measures with the browser and project the worker checks with. A browser that dies mid-capture is reported as such, with
+its last output, rather than as a bare `write EPIPE`.
 
 The job result carries `measure: { page, stills, probes, comparisons, pageVersions, ofFinalPage, verified }`, or
 `{ unavailable: reason }` when this machine has no tools. A worker older than 0.20.0 ignores the block; the task text
