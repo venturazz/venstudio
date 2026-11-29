@@ -2,7 +2,7 @@
   "format": 1,
   "source": {
     "repo": "venturazz/venstudio-styles",
-    "commit": "cdaa5f421db77743a391633cc6ae9aaad1d36aa6"
+    "commit": "b3693dfd1834b0bcb8a32c4da81dc765c560fbc4"
   },
   "files": {
     "FORMAT.md": "b576909a0cca2fc90b04eb5ff55ff86abad65afe243951dda9a98a0d04093a1a",
@@ -461,17 +461,17 @@
     },
     {
       "id": "voxel-story",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "status": "trial",
       "engine": "html-capture",
       "composition": null,
-      "sha256": "844cc80b87889dfd8ab764b11cbdb06f61c32da05afead6627bf96fd8aff7283",
+      "sha256": "729d74d9cdf399b7ada55da2def3cd7f63b82aba33034623d1010098bcf0c4fb",
       "files": {
         "README.md": "49d1b65f860ca9f6cade2a7afed9a15bd1f72e6d41cde5d45b41c7d52da94fb8",
         "fixtures/expect.json": "915b8cd37679855130026c12033841453d1ad2cf6985389f48b53fc2392465fc",
         "fixtures/payload.json": "42b8ceed3150844787d53deb416fc12f6be8de8c662e22170422d4986aef768c",
-        "render/index.html": "a9863c808431c3b5998f26c755d136cbfa9db6d3011bcf9019f3d69fc7366b16",
-        "style.json": "5190c7235c247722fdd2426883f9a1fc378c13e39502e68048e9526b7376c1d9"
+        "render/index.html": "55c8ee678e899aea03573d335ebbe6988522669d7e0491b7c7ac921c316eeeae",
+        "style.json": "1b74aca491cb77eda33ff8964f0fee866a995a61f2d1443eaa099d6703141981"
       }
     },
     {

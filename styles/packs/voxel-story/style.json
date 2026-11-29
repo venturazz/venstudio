@@ -2,8 +2,8 @@
   "format": 1,
   "id": "voxel-story",
   "name": "Voxel Story",
-  "description": "Research only: the page builds the story's own world in blocks — a village, a dragon, a figure with a sword — and the owner approves its still frames before anything renders. Trials only.",
-  "version": "0.1.0",
+  "description": "Research only: the page builds the story's own place in plain cubes — flat colour, one light, nothing borrowed from a game — and the owner approves its still frames before anything renders. Trials only.",
+  "version": "0.2.0",
   "status": "trial",
   "family": "animation-2.5d",
   "formats": {
@@ -107,22 +107,22 @@
     "expect": "fixtures/expect.json"
   },
   "design": {
-    "brief": "This page builds a story, not a diagram: a world of blocks seen in isometric projection, and something that changes in it. Settle four sentences before you write a line of code: who wants something, what stands in the way, the moment it turns, and what is different at the end. Every scene shows one of those moments and moves the story — a scene that would show what the one before showed is cut or turned into a different moment. A world may come back, but never in the same state: whole then broken, lit then dark, empty then occupied. The last scene keeps the promise the story made: the thing that was broken is mended, or it plainly is not. Draw the moment rather than an explanation of it: the dragon over the roofs is a shot; a caption saying 'the dragon attacked' is not. The page draws with HTML, CSS, SVG or canvas 2D — no 3D library is vendored, so build cubes in an isometric projection: a top face, a lighter left face, a darker right face, sorted far to near. One world per page, at least 20 blocks wide, with a light for the scene (dusk, night, fire, dawn) that changes the palette, not just a tint. A person is a column of blocks about 1.95 blocks tall, and their height is what tells the owner how big everything else is: keep the tower under 10 blocks, a house under 6, and the dragon wide enough to cross the frame. Nothing is random: the same frame number must draw the same picture, so use frame-based motion, never Math.random.",
+    "brief": "This page builds a story in cubes. It is not a game and not a screenshot of one: no grass block, no planks, no pixel texture, no HUD, no item names, no title or character from any game, nothing that could be recognised as one. A cube is flat colour with one light on it — a top face, a lighter side, a darker side — and that is the whole vocabulary. Colour comes from this pack's palette, not from a resource pack.\nOne place, built once. init() builds the world; the scene list then changes it: a roof burns, a tower breaks, the sky turns from dusk to night to dawn, the camera moves. Never build a second world for a second scene, and never redraw the first one from scratch — a story is the same place, later. What changed in one scene is still changed in the next: the same tower that lost its roof in scene two is still open to the sky in scene five.\nSettle four sentences before you write a line of code: who wants something, what stands in the way, the moment it turns, and what is different at the end. Every scene shows one of those and moves it; a scene that would show what the one before showed is cut or turned into a different moment. A place may come back, never in the same state: whole then broken, lit then dark, empty then occupied. The last scene keeps the promise the story made — the thing that was broken is mended, or it plainly is not. Draw the moment, not an explanation of it.\nScale is what makes a world read: a person is two cubes tall, a house under six, a tower under ten, and the dragon wide enough to cross the frame. One light per scene changes the palette, not just a tint. Nothing is random: the same frame number must draw the same picture, so drive motion from the frame, never from Math.random.",
     "palette": [
-      "#6f9c4b",
-      "#5a7f3c",
-      "#8b8f93",
-      "#6d7175",
-      "#8a6134",
-      "#a4483f",
-      "#ffcf6b",
-      "#2b2338",
-      "#b06bff",
-      "#e8925a",
-      "#f2c98a",
-      "#1a1f2e"
+      "#7a8a5e",
+      "#b07a52",
+      "#7d8794",
+      "#8a6b4a",
+      "#a4523f",
+      "#ffc46b",
+      "#2a2436",
+      "#a86bff",
+      "#e08a5c",
+      "#f0c48a",
+      "#171c2a",
+      "#d9d3c4"
     ],
-    "typography": "No font is vendored: use the run's font when props.font is set, loaded with new FontFace, and otherwise the system sans. Type is rare in this look — one short title, or nothing at all. When it is used, at least 6% of the short side, sentence case, at most 5 words. The story is told by the world, not by words on it.",
+    "typography": "No font is vendored: use the run's font when props.font is set, loaded with new FontFace, and otherwise the system sans. Type is rare here - one short title, or none. When used, at least 6% of the short side, sentence case, at most 5 words. Nothing that looks like game text: no health, no inventory, no item label.",
     "layout": "1080x1920 portrait. The worker burns the captions at the bottom: keep the bottom 30% clear of anything that matters and 8% margins on the sides. The world fills the middle and upper band; the horizon sits around 55% of the height so the sky has room for the dragon and the ground has room for the village. A scene with a figure puts that figure within the middle third, never under the captions. Dark scenes keep their important shapes at least 25% lighter or darker than the sky behind them, so the still frames read at a glance."
   },
   "provenance": [
