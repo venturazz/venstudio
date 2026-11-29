@@ -181,7 +181,11 @@ function loadPage(packDir) {
   ctx.window = ctx;
   vm.createContext(ctx);
   for (const s of scripts) {
-    if (s.file) vm.runInContext(readFileSync(path.join(render, s.file), "utf8"), ctx, { filename: s.file });
+    if (s.file) {
+      // A page loads the pack's files as ../pack/<path>, which is where the worker serves them beside page/.
+      const target = s.file.startsWith("../pack/") ? path.join(render, s.file.slice("../pack/".length)) : path.join(render, s.file);
+      vm.runInContext(readFileSync(target, "utf8"), ctx, { filename: s.file });
+    }
     else if (s.inline.trim()) vm.runInContext(s.inline, ctx, { filename: "index.html (inline)" });
   }
   // Pages draw into #stage (or into #root inside it); walk the whole stage.
@@ -208,7 +212,9 @@ async function render(pack, mutate) {
   // numbers are still the job's; `degraded` is allowed and, when set, is checked below: text only, no blocks.
   // `world` is what the page decided alone (shots with nothing to build, and why). It is not part of the job's four
   // numbers, so it is set aside here and checked for shape.
-  const { degraded, world, ...meta } = got;
+  // A page answers the job's size. It may also report something about itself (the voxel story reports how many cubes
+  // it built); that is the page's own business and not part of what init owes the worker.
+  const { degraded, world, cubes: _cubes, ...meta } = got;
   if (world !== undefined) {
     assert.ok(Array.isArray(world) && world.every((w) => typeof w === "string" && w.length > 0), `${pack.id}: world is a list of notes`);
   }

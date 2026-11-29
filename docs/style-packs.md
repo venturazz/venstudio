@@ -583,6 +583,42 @@ When `contract.world` is present the writer is **not** offered `contract.story.s
 - `role` is gone from the vocabulary — a volunteered `role` is tolerated and ignored, never a reason to fail a good spec;
 - a pack may still list prefabs in `contract.story.structure` (the page can draw them for old payloads and for library entries), but they never reach the writer.
 
+## A written page is briefed for a material language, and for one place
+
+A pack whose page is written per video (`html-design`) has no schema to lean on, so its `design.brief` is the whole
+brief. Two rules earned their place there by being violated:
+
+- **A material language of its own.** A brief that only says "draw it in blocks" gets Minecraft back, because that is
+  what a block world in a training set looks like: grass block, planks, cobblestone, a pixel texture atlas, a sword
+  called a sword. `voxel-story` therefore names what a cube is — flat colour, one light, a top face and two sides from
+  the pack's own palette — and says plainly what it is not: no texture, no HUD, no item names, no title or character
+  from any game. `voxel-build` is the exception, not the model: its materials really are `mcl_core:*` and its page draws
+  that atlas, so a video from it is Minecraft on purpose.
+- **One place, built once, changed by the scene list.** A page that calls its world builder once per scene draws a
+  second village instead of a village later, and the story stops connecting no matter how good the script was. The brief
+  asks `init()` to build the place and the scenes to change it — a roof gone, a roof burnt, the sky turned, the camera
+  moved — and asks that what changed in one scene is still changed in the next.
+
+### When the look is drawn by a kit, the page places content
+
+A brief can only *ask* a writer to draw cubes, and a writer that draws SVG rectangles instead answers every sentence of it
+and produces flat vector art. So `voxel-story` ships `design.kit` (`render/voxel-kit.js`): the kit draws the world —
+projection, the three faces of a cube, one light, the palette, the depth sort, the sky — and the page only says where the
+blocks are, where the camera looks and what a scene changes (`showTag`, `paintTag`). The kit is in the pack's vendored
+files, so the prompt already tells the writer where to load it, and the prompt adds one line: *this look is drawn by the
+kit; place the content and call it*.
+
+The kit also makes the look **measurable**, which is the point. A kit world is ~1000 cubes of flat palette colour under
+one light, and a 64x64 sample of it reads **58–81 colours**; a flat drawing of the same scene reads **11**. So the still
+check refuses a still under `KIT_STILL_MIN_COLOURS = 24` for any pack that declares a kit, with the reason naming the
+kit: *"the page drew flat shapes: voxel-story@0.3.0 draws its world with voxel-kit.js, and a page for it places the
+content and calls the kit."* Colours were never a gate before and are not one for other packs; a pack with a kit is the
+one case where the count separates a real drawing from a hand-drawn impostor.
+
+The reference page of `voxel-story` is the proof both rules are drawable: one world in `init()`, tower roof and rubble
+both present from the start with one hidden, per-scene flags for the burnt roof, and measured stills at **76-81 colours,
+15-30% flat** against the 90% blank line.
+
 ## Curation log and promotion
 
 A Trial run's outcome is written to `style_trial_outcomes` (migration 0015, additive) after its quality check and
