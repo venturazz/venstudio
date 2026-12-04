@@ -88,6 +88,8 @@ export function RunForm({ channels, templates: listed, trialTemplates = [], wait
   const [subtitles, setSubtitles] = useState<string[]>(prefill.subtitles);
   const [brief, setBrief] = useState(prefill.brief);
   const [thinkOnMuse, setThinkOnMuse] = useState(false);
+  const [produceOnMuse, setProduceOnMuse] = useState(false);
+  const [why, setWhy] = useState("");
   const [suggested, setSuggested] = useState<Array<{ templateId: string; label: string; matched: string[] }> | null>(null);
 
   const template = templates.find((t) => t.id === templateId);
@@ -553,6 +555,26 @@ export function RunForm({ channels, templates: listed, trialTemplates = [], wait
               <span className="block text-xs text-muted">Idea, research, script, storyboard, scene spec, skill brief and the Hermes-skill render go to the Muse agent, so Hermes is not asked. The voice is made by the studio (Kokoro on a worker). Each step takes minutes. Approval stays with you.</span>
             </span>
           </label>
+          <label className={`flex min-h-11 items-start gap-2 ${museThinking.ready ? "" : "opacity-60"}`}>
+            <input
+              type="checkbox"
+              name="produceOnMuse"
+              checked={produceOnMuse && museThinking.ready}
+              disabled={!museThinking.ready}
+              onChange={(e) => setProduceOnMuse(e.target.checked)}
+              className="mt-1 size-4 shrink-0 accent-[var(--vs-accent)]"
+              data-testid="produce-on-muse"
+            />
+            <span className="min-w-0">
+              <span className="block font-medium">Muse produces the video</span>
+              <span className="block text-xs text-muted">One Muse task decides the idea, writes the narration and writes the page together, from the channel plan and this brief. Skills are a library it reads, not a recipe. Page styles only (research only). You review the idea, the page, the stills and the video.</span>
+            </span>
+          </label>
+          {produceOnMuse && museThinking.ready && (
+            <Field label="Why should this video exist? (optional)" htmlFor="why" hint="What the viewer should feel or know at the end, and why it is worth making. Muse works from this; the channel plan comes from the channel's settings.">
+              <Textarea id="why" name="why" rows={3} maxLength={MAX_BRIEF_CHARS} value={why} onChange={(e) => setWhy(e.target.value)} placeholder="e.g. most people think this myth is about greed; it is about grief, and they should leave knowing why" />
+            </Field>
+          )}
           {!museThinking.ready && (
             <ul className="list-disc space-y-0.5 pl-6 text-xs text-muted" data-testid="muse-thinking-reasons">
               {museThinking.reasons.map((r) => (
@@ -566,7 +588,7 @@ export function RunForm({ channels, templates: listed, trialTemplates = [], wait
       )}
 
       <Button type="submit" variant="primary" className="min-h-12 w-full sm:w-auto" disabled={isPending} aria-busy={isPending}>
-        {isPending ? "Starting…" : thinkOnMuse && museThinking?.ready ? "Ask Muse for ideas" : "Ask Hermes for ideas"}
+        {isPending ? "Starting…" : produceOnMuse && museThinking?.ready ? "Ask Muse to produce the video" : thinkOnMuse && museThinking?.ready ? "Ask Muse for ideas" : "Ask Hermes for ideas"}
       </Button>
     </form>
   );

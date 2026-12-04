@@ -20,6 +20,8 @@ import {
   museRenderPayload,
   museRenderRefusals,
   museStageRefusals,
+  museProducePayload,
+  museProduceRefusals,
   type MuseRenderInput,
   type MuseThinkStage,
   type PageMeasure,
@@ -41,6 +43,19 @@ export async function startMuseStage(o: { runId: string; channelId: string | nul
   const payload = museStagePayload({ stage: o.stage, prompt: messagesText(o.prompt), runId: o.runId, project: o.project, measure: o.measure });
   const issues = museStagePayloadIssues(payload);
   if (issues.length > 0) throw new Error(`The Muse task is not usable: ${issues.join("; ")}`);
+  return createJob({ type: "agent-task", channelId: o.channelId, createdBy: null, payload });
+}
+
+/** Why this portal cannot have Muse produce a run of this recipe now, or []. */
+export async function museProduceReadiness(recipe: string): Promise<string[]> {
+  return museProduceRefusals({ portalFlag: museFlagOn(), workers: await museWorkerFacts(), recipe });
+}
+
+/** Queues a produce task (produce.ts): BRIEF.md and PROMPT.md, the page and result.json back. Returns the job id. */
+export async function startMuseProduce(o: { runId: string; channelId: string | null; project: string; brief: string; prompt: string; measure: PageMeasure }): Promise<string> {
+  const payload = museProducePayload(o);
+  const issues = museStagePayloadIssues(payload);
+  if (issues.length > 0) throw new Error(`The Muse produce task is not usable: ${issues.join("; ")}`);
   return createJob({ type: "agent-task", channelId: o.channelId, createdBy: null, payload });
 }
 

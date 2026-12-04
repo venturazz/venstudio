@@ -33,6 +33,10 @@ const startSchema = z.object({
   labStudyId: z.union([z.uuid(), z.literal("")]),
   labTrialPackId: z.union([z.string().regex(/^[a-z0-9][a-z0-9-]{1,62}$/), z.literal("")]),
   thinkOnMuse: z.boolean(),
+  /** "Muse produces the video": one Muse task from the brief to the page (produce.ts). */
+  produceOnMuse: z.boolean(),
+  /** Why this video should exist, in the owner's words (brief.why). */
+  why: z.string().max(MAX_BRIEF_CHARS),
   /** Bed, accents, ambience (sound.ts). Optional: a caller that does not send it gets the default mix. */
   sound: z
     .object({ bed: z.string().max(40), sfx: z.enum(["off", "sparse", "rich"]), ambience: z.boolean() })
@@ -79,6 +83,8 @@ export async function startRunAction(_prev: RunFormState, fd: FormData): Promise
     labStudyId: str(fd, "labStudyId", 40),
     labTrialPackId: str(fd, "labTrialPackId", 63),
     thinkOnMuse: str(fd, "thinkOnMuse", 4) === "on",
+    produceOnMuse: str(fd, "produceOnMuse", 4) === "on",
+    why: str(fd, "why", MAX_BRIEF_CHARS),
     sound: soundFrom(fd),
   });
   if (!parsed.success) return fail(fd, parsed.error.issues[0]?.message ?? "Check the form and try again.");
@@ -97,11 +103,12 @@ export async function startRunAction(_prev: RunFormState, fd: FormData): Promise
   revalidatePath("/studio");
   if (parsed.data.labStudyId) revalidatePath(`/studio/lab/${parsed.data.labStudyId}`);
   if (labTrial) revalidatePath("/studio/styles");
-  const worker = data.thinkOnMuse ? "Muse" : "Hermes";
-  return { ok: labTrial ? `Lab trial started (${LAB_TRIAL_BADGE}, never published). ${worker} is working on ideas.` : `Run started. ${worker} is working on ideas.`, runId };
+  const worker = data.thinkOnMuse || data.produceOnMuse ? "Muse" : "Hermes";
+  const doing = data.produceOnMuse ? "is producing the video" : "is working on ideas";
+  return { ok: labTrial ? `Lab trial started (${LAB_TRIAL_BADGE}, never published). ${worker} ${doing}.` : `Run started. ${worker} ${doing}.`, runId };
 }
 
-const batchSchema = startSchema.omit({ templateId: true, productionId: true, labStudyId: true, labTrialPackId: true }).extend({
+const batchSchema = startSchema.omit({ templateId: true, productionId: true, labStudyId: true, labTrialPackId: true, produceOnMuse: true, why: true }).extend({
   templateIds: z.array(z.string().min(1).max(80)).max(MAX_BATCH_TRIALS + 1, `Pick at most ${MAX_BATCH_TRIALS} styles in one batch`),
 });
 

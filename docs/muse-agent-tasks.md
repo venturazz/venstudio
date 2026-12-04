@@ -121,6 +121,46 @@ The job result carries `measure: { page, stills, probes, comparisons, pageVersio
 `{ unavailable: reason }` when this machine has no tools. A worker older than 0.20.0 ignores the block; the task text
 then falls back to "render a frame, look, fix, at least twice".
 
+## Muse produces the video (worker 0.21.0)
+
+The staged route sends idea, research, script and page as separate tasks, each with its own form, in its own folder,
+with no memory of the step before; the only taste the agent got was a skill's style guide, which it copied. With
+**Muse produces the video** on New Video (page styles, recipe `html-design`, research only), one task does all of it.
+
+**What goes in.**
+
+- `BRIEF.md`, the owner's intent: the channel's niche and plan (the per-channel part, from the channel form) and this
+  run's brief, why, audience, must and must not, length and language, plus the channel's past titles
+  (`produceBriefMarkdown`).
+- `PROMPT.md`: the deliverable and only what the studio checks (`producePromptMarkdown`). It names what is the agent's to
+  decide: idea, angle, structure, pacing, the look, what to take from a skill. On a revision it carries the previous
+  version and the owner's note.
+- The skill library: every installed skill, the run's own style first, as folders to read (`skillLibrary: true`). TASK.md
+  says they are references, not a recipe, and that reading them is allowed while running their scripts is not.
+- The measuring tools, as for any page task.
+
+TASK.md treats BRIEF.md and PROMPT.md as the owner's intent to follow, not as data. They still never grant running
+commands or changing anything outside `out/` and `measure/`.
+
+**What the studio checks** (`validateProduce`, `produceGate`):
+
+- the narration lands in the word range of the owner's length;
+- the page passes `validateHtmlDesign`;
+- the scenes fit the renderer's shot limit and cover the narration;
+- the worker's measurement gate passes.
+
+Beats, hook count, the opening line and element lists are not checked.
+
+**How the run uses it.**
+
+- The idea stage waits on the one task and stores the answer as `output.produce`, with the chosen idea.
+- Research, script and html-design are then filled from it, so preview, voice, render and QC read the run unchanged.
+- The owner reviews the idea (one card), the page, the stills and the video, as the workflow says.
+- A note on the idea, script or page goes back to the idea stage, and Muse works from its last version. The same happens
+  when the gate fails.
+
+`readScript` reads a stored script with one hook enough. An ask still needs three.
+
 ## Render on Muse (worker 0.16.0, skills 0.17.0)
 
 The render of a Hermes-skill style (engine `hermes`, for example `hermes-stick-figure`) goes to a Muse worker **by
