@@ -6,9 +6,10 @@ import { audit } from "./audit.ts";
 import { saveQcReport } from "./qc.ts";
 import { ensureSeedTemplates, getTemplate } from "./templates.ts";
 import { hermesJson } from "./hermes-json.ts";
-import { museRenderReadiness, museStageReadiness, pollMuseStage, startMuseStage } from "./muse-stages.ts";
+import { museProduceReadiness, museRenderReadiness, museStageReadiness, pollMuseStage, startMuseProduce, startMuseStage } from "./muse-stages.ts";
 import { MUSE_POLL_SEC, museOverflowApplies, runsOnMuse, type MuseThinkStage, type PageMeasure } from "../studio/muse-stage.ts";
 import { renderParamsForStyle } from "../studio/scene-plan.ts";
+import { produceBriefMarkdown, produceGate, produceIdea, producePromptMarkdown, produceResearch, produceScript, readProduce, validateProduce, type ProduceFacts, type ProduceResult } from "../studio/produce.ts";
 import { hermesBusyNow, hermesGateFull } from "./hermes-gate.ts";
 import { isPortalEngine } from "../studio/render-engine.ts";
 import { getCapabilities } from "./capabilities.ts";
@@ -37,6 +38,7 @@ import {
   validateIdeas,
   validateResearch,
   validateScript,
+  readScript,
   validateSelfTest,
   validateStoryboard,
   wordsPerMinuteFor,
@@ -306,6 +308,11 @@ export async function startRun(
     // The run's stage list is fixed here, from the pack's workflow (recipes.ts), and stored with the run.
     const flow = workflowForPack(entry.pack);
     if (!flow.ok) return { ok: false, error: flow.error };
+    // "Muse produces the video" is refused up front for a style it cannot produce or a worker too old to take it.
+    if (input.produceOnMuse) {
+      const refusals = await museProduceReadiness(flow.workflow.recipe);
+      if (refusals.length > 0) return { ok: false, error: `Muse cannot produce this video yet. ${refusals.join(". ")}` };
+    }
     const config: RunConfig = {
       ...built.config,
       stylePack: labStudyId ? { ...pack, trial: true } : pack,
@@ -358,7 +365,7 @@ async function claimNext(runId: string): Promise<StageRow | null> {
 }
 
 type StageFailure = { ok: false; error: string; busyUntil?: Date; slow?: { afterMs: number }; museWait?: { jobId: string; until: Date; text: string; overflow?: boolean } };
-type StageOutcome = { ok: true; result: unknown; gate: GateResult | null } | StageFailure;
+type StageOutcome = { ok: true; result: unknown; gate: GateResult | null; extra?: Record<string, unknown> } | StageFailure;
 
 function fromHermes<T>(
   r: { ok: true; value: T } | { ok: false; error: string; cause: FailureClass; busyUntil?: Date; slow?: { afterMs: number } },
@@ -435,6 +442,97 @@ async function think<T>(
   return r;
 }
 
+/**
+ * The design brief of a page run (html-design): the pack's look, the frame, and what the worker needs to measure the
+ * page as the render draws it. Research only (owner decision): a page is written for a trial.
+ */
+async function designBriefFor(run: RunInfo, template: Template): Promise<{ ok: true; brief: DesignBrief; measure: PageMeasure } | StageFailure> {
+  const entry = await registryEntry(template.styleId).catch(() => undefined);
+  const pack = entry?.pack;
+  if (!pack || !pack.design || pack.engine !== "html-capture") return { ok: false, error: "This run's style pack has no design brief for an html-capture page, so the page cannot be designed" };
+  if (!run.config.stylePack?.trial) return { ok: false, error: "A designed page is research only, so it runs only as a trial. This run is not a trial; nothing was asked." };
+  const f = VIDEO_FORMATS[run.config.format];
+  const brief: DesignBrief = {
+    name: pack.name,
+    brief: pack.design.brief,
+    palette: pack.design.palette,
+    typography: pack.design.typography,
+    layout: pack.design.layout,
+    elements: pack.plan?.elements ?? [],
+    motionTokens: pack.plan?.motionTokens ?? [],
+    vendored: await packVendoredFiles(pack.id),
+    width: f.width,
+    height: f.height,
+    fps: f.fps,
+    safeAreaPct: template.captions.safeAreaPct,
+    drawsCaptions: pack.drawsCaptions === true,
+  };
+  const measure: PageMeasure = { pack: { id: pack.id, version: pack.version }, width: f.width, height: f.height, fps: f.fps, transitionSec: renderParamsForStyle(template.styleId, entry?.style ?? undefined)?.transitionSec ?? 0 };
+  return { ok: true, brief, measure };
+}
+
+/**
+ * A stage of a run Muse produces (produce.ts). The idea stage sends the one task (or waits on it) and checks the whole
+ * answer; research, script and html-design are then filled from it, so the preview, voice, render and QC read the run
+ * exactly as before. The owner still reviews where the workflow says (the page, the stills, the video).
+ */
+async function produceStage(run: RunInfo, st: StageRow, template: Template, ctx: DirectorContext, feedback: string): Promise<StageOutcome> {
+  const sql = db();
+  if (st.stage !== "idea") {
+    const ideaOut = await latestPassedOutput(sql, run.id, "idea");
+    const p = readProduce(ideaOut);
+    if (!p) return { ok: false, error: "The video Muse produced is missing from the idea step; send the run back to the idea step" };
+    if (st.stage === "research") return { ok: true, result: produceResearch(p), gate: null };
+    if (st.stage === "script") return { ok: true, result: produceScript(p), gate: null };
+    return { ok: true, result: p.design, gate: null };
+  }
+  const d = await designBriefFor(run, template);
+  if (!d.ok) return d;
+  const pace = await paceForRun(run.config.language);
+  const wpm = wordsPerMinuteFor(template, pace.learned ? pace.wpm : undefined);
+  const facts: ProduceFacts = {
+    niche: run.niche,
+    plan: run.plan,
+    brief: run.config.brief ?? null,
+    topicHint: run.config.topicHint,
+    pastTitles: ctx.pastTitles ?? [],
+    format: run.config.format,
+    durationSec: run.config.durationSec,
+    language: run.config.language,
+    wordsPerMinute: wpm,
+  };
+  const validate = (v: unknown, page?: ReadonlyArray<{ path: string; text: string }> | null) => validateProduce(v, page, { vendored: d.brief.vendored });
+  const existing = typeof st.output.museJobId === "string" ? st.output.museJobId : "";
+  let answer: ProduceResult;
+  if (existing) {
+    const state = await pollMuseStage(existing, "idea");
+    if (state.kind === "wait") return { ok: false, error: state.text, museWait: { jobId: existing, until: new Date(Date.now() + state.pollSec * 1000), text: state.text } };
+    if (state.kind === "error") return { ok: false, error: state.error };
+    const checked = validate(state.value, state.page);
+    if (!checked.ok) return { ok: false, error: `The video Muse produced was not usable: ${checked.issues.slice(0, 6).join("; ")}` };
+    answer = checked.value;
+  } else {
+    const refusals = await museProduceReadiness(runRecipeOf(run.config));
+    if (refusals.length > 0) return { ok: false, error: `Muse cannot produce this video: ${refusals.join(". ")}` };
+    // A revision works from the last version Muse made, with what has to change.
+    const [prev] = feedback ? await sql`SELECT output FROM pipeline_stages WHERE run_id = ${run.id} AND stage = 'idea' AND output ? 'produce' ORDER BY attempt DESC LIMIT 1` : [];
+    const previous = prev ? readProduce(toObject(prev.output)) : null;
+    const jobId = await startMuseProduce({
+      runId: run.id,
+      channelId: run.channelId,
+      project: run.topic || "VenStudio video",
+      brief: produceBriefMarkdown(facts),
+      prompt: producePromptMarkdown(facts, d.brief, template, { feedback, previous }),
+      measure: d.measure,
+    });
+    const text = "Waiting for a Muse worker to take the video";
+    return { ok: false, error: text, museWait: { jobId, until: new Date(Date.now() + MUSE_POLL_SEC * 1000), text } };
+  }
+  const narrationSec = estimateNarrationSec(answer.script, wpm);
+  const idea = produceIdea(answer);
+  return { ok: true, result: { ideas: [idea] }, gate: produceGate(answer, template, { durationSec: run.config.durationSec, wordsPerMinute: wpm, narrationSec }), extra: { produce: answer, chosenIdea: idea } };
+}
+
 async function runModel(run: RunInfo, st: StageRow, template: Template, feedback: string): Promise<StageOutcome> {
   if (isProductionStage(st.stage)) return { ok: false, error: "This step is not a model step" };
   const sql = db();
@@ -468,6 +566,11 @@ async function runModel(run: RunInfo, st: StageRow, template: Template, feedback
   // Skill names Hermes reported in the last scan. No scan, or a failed read, means no hint.
   const snap = await getCapabilities().catch(() => null);
 
+  // Muse produces the video: one task answers the idea stage, and the stages after it are read from that answer.
+  if (run.config.produce && (st.stage === "idea" || st.stage === "research" || st.stage === "script" || st.stage === "html-design")) {
+    return produceStage(run, st, template, ctx, feedback);
+  }
+
   if (st.stage === "idea") {
     const r = await think(run, st, "idea", ideaPrompt(ctx, hint), validateIdeas);
     return r.ok ? { ok: true, result: r.value, gate: null } : r;
@@ -487,7 +590,7 @@ async function runModel(run: RunInfo, st: StageRow, template: Template, feedback
   const notes: ResearchNote[] = checkedNotes.ok ? checkedNotes.value.notes : [];
 
   if (st.stage === "script") {
-    const r = await think(run, st, "script", scriptPrompt(ctx, idea, notes, hint, skillHintsFor("script", snap)), validateScript);
+    const r = await think(run, st, "script", scriptPrompt(ctx, idea, notes, hint, skillHintsFor("script", snap)), (v) => validateScript(v));
     if (!r.ok) return r;
     const needs = requiresSources(run.config.themeId, run.config.purposes);
     // When sources are required only sourced notes count as sources; otherwise every note is checked for copying.
@@ -507,7 +610,7 @@ async function runModel(run: RunInfo, st: StageRow, template: Template, feedback
   }
 
   const scriptOut = await latestPassedOutput(sql, run.id, "script");
-  const checkedScript = validateScript(scriptOut?.result);
+  const checkedScript = readScript(scriptOut?.result);
   if (!checkedScript.ok) return { ok: false, error: "The approved script is missing" };
   const narrationSec = estimateNarrationSec(checkedScript.value.script, wpm);
 
@@ -546,27 +649,9 @@ async function runModel(run: RunInfo, st: StageRow, template: Template, feedback
     return { ok: true, result: spec, gate: sceneSpecGate(template, spec, notes, narrationSec) };
   }
   if (st.stage === "html-design") {
-    // Research only (owner decision): a page is written for a trial, checked here before anything runs (html-design.ts).
-    const entry = await registryEntry(template.styleId).catch(() => undefined);
-    const pack = entry?.pack;
-    if (!pack || !pack.design || pack.engine !== "html-capture") return { ok: false, error: "This run's style pack has no design brief for an html-capture page, so Hermes cannot design the page" };
-    if (!run.config.stylePack?.trial) return { ok: false, error: "A page Hermes writes is research only, so it runs only as a trial. This run is not a trial; nothing was asked." };
-    const f = VIDEO_FORMATS[run.config.format];
-    const brief: DesignBrief = {
-      name: pack.name,
-      brief: pack.design.brief,
-      palette: pack.design.palette,
-      typography: pack.design.typography,
-      layout: pack.design.layout,
-      elements: pack.plan?.elements ?? [],
-      motionTokens: pack.plan?.motionTokens ?? [],
-      vendored: await packVendoredFiles(pack.id),
-      width: f.width,
-      height: f.height,
-      fps: f.fps,
-      safeAreaPct: template.captions.safeAreaPct,
-      drawsCaptions: pack.drawsCaptions === true,
-    };
+    const d = await designBriefFor(run, template);
+    if (!d.ok) return d;
+    const brief = d.brief;
     // The page may be written here or by the Muse agent: same prompt, same validator, and a page that came back as
     // files is folded into the answer before it is checked. Whichever machine writes it, the page is checked.
     const r = await think(
@@ -576,7 +661,7 @@ async function runModel(run: RunInfo, st: StageRow, template: Template, feedback
       htmlDesignPrompt(ctx, checkedScript.value.script, brief, hint),
       (v, page) => validateHtmlDesign(mergePageFiles(v, page), { vendored: brief.vendored }),
       // On Muse the worker measures the page as the render will draw it: the same pack, frame and cross-fade.
-      { measure: { pack: { id: pack.id, version: pack.version }, width: f.width, height: f.height, fps: f.fps, transitionSec: renderParamsForStyle(template.styleId, entry?.style ?? undefined)?.transitionSec ?? 0 } },
+      { measure: d.measure },
     );
     if (!r.ok) return r;
     return { ok: true, result: r.value, gate: htmlDesignGate(template, r.value, narrationSec) };
@@ -879,8 +964,10 @@ async function applyConclusion(tx: Q, run: RunInfo, st: StageRow, plan: Conclusi
   }
   if (decision.action === "auto-approve" || decision.action === "auto-publish") {
     if (stage === "idea") {
+      // A produced video chose its own idea (base.chosenIdea); a list of ideas is picked from.
+      const preset = asIdea((base as Record<string, unknown>).chosenIdea);
       const ideas = validateIdeas(plan.result);
-      const best = ideas.ok ? pickIdea(ideas.value.ideas) : null;
+      const best = preset ?? (ideas.ok ? pickIdea(ideas.value.ideas) : null);
       if (best) {
         await store("running", { chosenIdea: best, auto: true });
         await approveStage(tx, run.id, st.id, st.stage, {});
@@ -901,7 +988,11 @@ async function applyConclusion(tx: Q, run: RunInfo, st: StageRow, plan: Conclusi
     await insertReview(tx, run.id, st.stage, "gate-failure", { summary, issues, reason, ...detail });
     return "gate-failure";
   }
-  if (stage === "idea") {
+  const preset = stage === "idea" ? asIdea((base as Record<string, unknown>).chosenIdea) : null;
+  if (preset) {
+    // One idea, already chosen with its script and page: the owner approves it or sends notes, as on any step.
+    await insertReview(tx, run.id, st.stage, "approval", { summary: `Muse produced "${preset.title}": ${preset.angle}`.slice(0, 600), reason: decision.reason, ...detail });
+  } else if (stage === "idea") {
     const ideas = validateIdeas(plan.result);
     await insertReview(tx, run.id, st.stage, "idea", { summary, ideas: ideas.ok ? ideas.value.ideas : [], reason: decision.reason });
   } else {
@@ -1181,6 +1272,9 @@ export async function decideReview(input: {
       } else if (isProductionStage(stage)) {
         // The Hermes classifier only knows the four director stages, so production notes are sorted by keywords.
         target = revisionTarget(null, note, stage, stages, { renderer: hermesRender ? "hermes" : null });
+      } else if (runConfig.produce && (stage === "idea" || stage === "research" || stage === "script" || stage === "html-design")) {
+        // A produced video is one piece of work: a note on its idea, script or page goes back to the producer.
+        target = "idea";
       } else {
         // A scene spec or skill brief is asked about as the storyboard it stands for; the answer maps back to the run's list.
         const c = await hermesJson(classifyPrompt(note, isPlanStage(stage) ? "storyboard" : stage), validateClassification, { retries: 1, timeoutMs: 45_000, queueTimeoutMs: 5_000 });
@@ -1279,7 +1373,14 @@ export async function decideReview(input: {
       await insertPending(tx, runId, target, note, 0, target === "render" && hermesRender ? { ownerNote: note } : {});
       await tx`UPDATE pipeline_runs SET state = 'running' WHERE id = ${runId}`;
       const onVideo = stage === "render" || stage === "qc" ? videoRevisionMessage(target, { hermesRender }) : null;
-      message = onVideo ?? (target === stage ? "Revision sent. Hermes is redoing this step." : `Revision sent. Hermes goes back to the ${stageLabel(target).toLowerCase()} step.`);
+      const producer = runConfig.produce && target === "idea" ? "Muse" : "Hermes";
+      message =
+        onVideo ??
+        (runConfig.produce && target === "idea"
+          ? "Revision sent. Muse makes the video again from its last version, with your note."
+          : target === stage
+            ? `Revision sent. ${producer} is redoing this step.`
+            : `Revision sent. ${producer} goes back to the ${stageLabel(target).toLowerCase()} step.`);
     });
     // The owner's final decision on a Trial pack's video goes into the curation log.
     if (stage === "qc") await recordTrialOutcome(runId);

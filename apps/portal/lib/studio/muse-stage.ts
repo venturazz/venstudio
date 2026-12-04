@@ -10,6 +10,7 @@ import { MUSE_RESULT_SCHEMA, MUSE_TIMEOUT_SEC, clipText, contextIssues, validate
 import { versionBefore } from "./muse-task.ts";
 import type { ChatMessage } from "./director.ts";
 import { PAGE_BUNDLE_KIND } from "./page-bundle.ts";
+import { PRODUCE_TIMEOUT_SEC } from "./produce.ts";
 
 /**
  * The stages that may run on Muse, including html-design: the agent writes the page as index.html beside its
@@ -182,6 +183,46 @@ export function museStagePayload(o: { stage: MuseThinkStage; prompt: string; run
   };
 }
 
+/**
+ * The task text of a produce task (produce.ts). The brief is the owner's intent and is followed as such; how to make
+ * the video is the agent's.
+ */
+const PRODUCE_PROMPT =
+  "Produce one video. Read BRIEF.md (the owner's intent) and PROMPT.md (the deliverable and what the studio checks), then decide the idea, " +
+  "write the narration and write the page together, as one piece of work. The skills in TASK.md are a library to read, not a recipe to copy. " +
+  "Put the page in out/ (out/index.html and any small out/*.js, out/*.css, out/*.svg) and out/result.json in the schema of PROMPT.md; write " +
+  "the scenes early, the measuring tools draw the page on their timeline. Measure, do not guess: take stills, look at them, probe the numbers " +
+  "that decide whether a scene works, change one thing, measure again. Keep out/PROGRESS.json up to date. When the page you measured last is " +
+  "the one in out/, create out/DONE. If you cannot make it, write out/FAILED.json with the reason.";
+
+/**
+ * The agent-task payload of a produce task: BRIEF.md and PROMPT.md as context, the page and result.json as outputs,
+ * the skill library, and the measuring tools. The worker treats it as a page task (stage html-design) that may take
+ * longer (worker 0.21.0); museStage stays "idea", the run's stage that waits for it. Pure.
+ */
+export function museProducePayload(o: { brief: string; prompt: string; runId: string; project: string; measure: PageMeasure }): Record<string, unknown> {
+  const context: ContextFile[] = [
+    { name: "BRIEF.md", text: clipText(o.brief, 40 * 1024) },
+    { name: "PROMPT.md", text: clipText(o.prompt, PROMPT_MAX_BYTES) },
+  ];
+  return {
+    inputs: [],
+    mode: "hold",
+    runId: o.runId,
+    stage: "html-design",
+    museStage: "idea",
+    produce: true,
+    skillLibrary: true,
+    project: o.project.slice(0, 120),
+    prompt: PRODUCE_PROMPT,
+    deliverable: "the whole video: out/result.json (idea, narration, scenes, note) and the page in out/",
+    outputs: ["result.json", "index.html"],
+    context,
+    measure: o.measure,
+    timeoutSec: PRODUCE_TIMEOUT_SEC,
+  };
+}
+
 /** Problems with a payload before it is queued, using the worker's own context rules. [] when it is usable. */
 export function museStagePayloadIssues(payload: Record<string, unknown>): string[] {
   return contextIssues(Array.isArray(payload.context) ? (payload.context as ContextFile[]) : []);
@@ -203,6 +244,19 @@ export function museStageRefusals(o: { portalFlag: boolean; workers: readonly Mu
   else if (!current.some((w) => w.lastSeenAt !== undefined && w.lastSeenAt !== null && now - new Date(w.lastSeenAt).getTime() < 75 * 60_000)) {
     reasons.push("No Muse worker has contacted the portal in the last 75 min");
   }
+  return reasons;
+}
+
+/** A produce task needs the skill library, the longer wait and the measuring tools: worker 0.21.0. */
+export const MUSE_PRODUCE_WORKER_VERSION = "0.21.0";
+
+/** Why this run cannot be produced by Muse now, or []: the thinking refusals, then a worker new enough. Pure. */
+export function museProduceRefusals(o: { portalFlag: boolean; workers: readonly MuseWorkerFacts[]; recipe: string; now?: Date }): string[] {
+  const reasons = o.recipe === "html-design" ? [] : ["Muse produces only a page style (recipe html-design): pick one, or untick Muse produces"];
+  reasons.push(...museStageRefusals(o));
+  if (reasons.length > 0) return reasons;
+  const ready = o.workers.filter((w) => w.status === "active" && w.jobTypes.includes("agent-task") && w.version && !versionBefore(w.version, MUSE_PRODUCE_WORKER_VERSION));
+  if (ready.length === 0) reasons.push(`Update the Muse worker to ${MUSE_PRODUCE_WORKER_VERSION} or later (it gives the agent the skill library and the time a whole video takes)`);
   return reasons;
 }
 

@@ -27,6 +27,11 @@ export interface StudioBrief {
   mustInclude: string[];
   /** Things it must not do. */
   mustAvoid: string[];
+  /**
+   * Why this video should exist, in the owner's words (additive). The intent a producer works from: what the viewer
+   * should feel or know at the end, and what makes it worth making. "" when the owner did not say.
+   */
+  why?: string;
   /** The approved idea's title, once one is chosen. */
   title?: string;
   /** When the owner froze it. Absent: still a draft the idea stage may still be proposing against. */
@@ -59,6 +64,7 @@ export interface BriefInput {
   audience?: string;
   mustInclude?: string[] | string;
   mustAvoid?: string[] | string;
+  why?: string;
 }
 
 /** The brief a run starts with: the owner's topic and length, nothing approved yet. */
@@ -72,6 +78,7 @@ export function briefFromInput(input: BriefInput): StudioBrief {
     language: text(input.language, 10) || "en",
     mustInclude: lines(input.mustInclude),
     mustAvoid: lines(input.mustAvoid),
+    ...(text(input.why) ? { why: text(input.why) } : {}),
   };
 }
 
@@ -119,6 +126,8 @@ export function parseBrief(value: unknown, fallback?: { topicHint?: string; dura
     mustInclude: lines(r.mustInclude),
     mustAvoid: lines(r.mustAvoid),
   };
+  const why = text(r.why);
+  if (why) brief.why = why;
   const title = text(r.title, MAX_ITEM);
   if (title) brief.title = title;
   const frozenAt = text(r.frozenAt, 40);

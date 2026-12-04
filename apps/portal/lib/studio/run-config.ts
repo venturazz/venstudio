@@ -107,6 +107,11 @@ export interface RunConfig {
    * them, as before. Set once at start from "Muse does the thinking" on New Video.
    */
   executors?: StageExecutors;
+  /**
+   * "Muse produces the video" (additive, produce.ts): one Muse task writes the idea, the script and the page together,
+   * from the channel and run brief, instead of one task per stage. Only for a page style (recipe html-design).
+   */
+  produce?: true;
 }
 
 const STUDY_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -149,6 +154,7 @@ export function parseRunConfig(raw: unknown): RunConfig {
     ...trialBatchOf(c.trialBatch),
     ...workflowOf(c.workflow),
     ...executorsOf(c.executors),
+    ...(c.produce === true ? { produce: true as const } : {}),
   };
 }
 
@@ -199,6 +205,10 @@ export interface RunRequest {
   sound?: SoundRequest;
   /** "Muse does the thinking": idea, research and script go to the Muse agent (the caller checked it is ready). */
   thinkOnMuse?: boolean;
+  /** "Muse produces the video": one Muse task from brief to page (produce.ts). Implies thinkOnMuse. */
+  produceOnMuse?: boolean;
+  /** Why this video should exist, in the owner's words (brief.why). */
+  why?: string;
 }
 
 export type RunConfigResult = { ok: true; config: RunConfig } | { ok: false; error: string };
@@ -252,10 +262,11 @@ export function buildRunConfig(req: RunRequest, channel: { category: string | nu
       purposes,
       topicHint: req.brief.trim().slice(0, MAX_BRIEF_CHARS),
       // The same brief as an object: the shape every stage reads, frozen when an idea is approved (brief.ts).
-      brief: briefFromInput({ topic: req.brief, durationSec, language: req.language }),
+      brief: briefFromInput({ topic: req.brief, durationSec, language: req.language, why: req.why }),
       subtitles,
       themeSource,
-      ...(req.thinkOnMuse ? { executors: museThinkingExecutors() } : {}),
+      ...(req.thinkOnMuse || req.produceOnMuse ? { executors: museThinkingExecutors() } : {}),
+      ...(req.produceOnMuse ? { produce: true as const } : {}),
     },
   };
 }

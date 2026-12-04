@@ -272,14 +272,19 @@ export function validateResearch(value: unknown): Validated<ResearchOutput> {
   return finish(issues, { notes });
 }
 
-export function validateScript(value: unknown): Validated<ScriptOutput> {
+/**
+ * The script an ask must answer with: at least MIN_HOOKS alternative hooks. A stored script is read back with
+ * readScript, which needs one: a run whose producer wrote the opening it chose (produce.ts) has only that one.
+ */
+export function validateScript(value: unknown, o: { minHooks?: number } = {}): Validated<ScriptOutput> {
+  const minHooks = o.minHooks ?? MIN_HOOKS;
   const issues: string[] = [];
   if (!isRecord(value)) return { ok: false, issues: ["Expected an object with hooks, chosenHook and script"] };
   const hooks: string[] = [];
   if (!Array.isArray(value.hooks)) issues.push("hooks must be an array of text");
   else {
     const raw: unknown[] = value.hooks;
-    if (raw.length < MIN_HOOKS || raw.length > MAX_HOOKS) issues.push(`hooks must hold ${MIN_HOOKS} to ${MAX_HOOKS} items, got ${raw.length}`);
+    if (raw.length < minHooks || raw.length > MAX_HOOKS) issues.push(`hooks must hold ${minHooks} to ${MAX_HOOKS} items, got ${raw.length}`);
     raw.slice(0, MAX_HOOKS).forEach((h, i) => hooks.push(text(h, `Hook ${i + 1}`, 300, issues)));
   }
   let chosenHook = 0;
@@ -321,6 +326,12 @@ function shotPreference(r: Record<string, unknown>, n: number, check: Storyboard
     notes.push(`Shot ${n}: needs must be text, so it was dropped`);
   }
   return out;
+}
+
+
+/** A stored script (a passed script stage), read back: the same checks with one hook enough. Pure. */
+export function readScript(value: unknown): Validated<ScriptOutput> {
+  return validateScript(value, { minHooks: 1 });
 }
 
 export function validateStoryboard(value: unknown, check: StoryboardCheck = {}): Validated<StoryboardOutput> {

@@ -43,7 +43,7 @@ import {
   fitTargetWords,
   scriptFitPrompt,
   validateFittedScript,
-  validateScript,
+  readScript,
   validateStoryboard,
   workOrdersFromStoryboard,
   type ScriptOutput,
@@ -623,7 +623,7 @@ async function approvedScript(q: Q, runId: string): Promise<{ attempt: number; o
   `;
   if (!r) return null;
   const output = toObject(r.output);
-  const checked = validateScript(output.result);
+  const checked = readScript(output.result);
   return checked.ok ? { attempt: Number(r.attempt), output, value: checked.value } : null;
 }
 
@@ -1043,7 +1043,7 @@ async function runRenderStage(run: RunInfo, st: StageRow, template: Template): P
   const design: HtmlDesign | null = recipe === "html-design" ? readHtmlDesign(boardOut?.result) : null;
   const planShots: Shot[] | null = board ? (board.ok ? board.value.shots : null) : spec ? sceneSpecShots(spec) : brief ? skillBriefShots(brief) : design ? htmlDesignShots(design) : null;
   const scriptOut = await latestPassedOutput(sql, run.id, "script");
-  const script = validateScript(scriptOut?.result);
+  const script = readScript(scriptOut?.result);
   const voiceOut = await latestPassedOutput(sql, run.id, "voice");
   const voiceResult = toObject(voiceOut?.result);
   if (!planShots || !script.ok) {
@@ -1343,7 +1343,7 @@ async function runPreviewStage(run: RunInfo, st: StageRow, template: Template): 
     });
     return;
   }
-  const script = validateScript((await latestPassedOutput(sql, run.id, "script"))?.result);
+  const script = readScript((await latestPassedOutput(sql, run.id, "script"))?.result);
   if (!script.ok) {
     await recordStageError(run.id, st.id, "preview", "The approved script is missing");
     return;
