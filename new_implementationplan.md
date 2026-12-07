@@ -370,3 +370,74 @@ sebenarnya dari skill yang sudah lokal. Merender tetap pekerjaan fleet Muse.
   halaman run. `agent-run.ts` tetap berguna: ia yang membakukan kontrak artefak dan memvalidasi hasilnya per tahap.
 - **Irisan 4 berubah arah:** VenStudio mengekspos MCP, Hermes klien. Bukan sebaliknya.
 - **`mcp-serve` tidak dipakai sama sekali** untuk jalur ini.
+
+---
+
+## 9. Vendroid MCP sebagai preseden — apa yang sama dan apa yang tidak (7 Des 2026)
+
+Vendroid adalah MCP server yang **sudah berjalan** di infrastruktur yang sama, dan Hermes memakainya sebagai
+klien sekarang. Jadi ia menguji pola di bagian 8.3 pada kenyataan, bukan di atas kertas.
+
+### 9.1 Cara Vendroid terpasang (fakta)
+
+`/opt/data/config.yaml`:
+
+```yaml
+mcp_servers:
+  vendroid:
+    url: "https://android.venturabyte.com/mcp"
+    headers:
+      Authorization: "Bearer ${VENDROID_MCP_TOKEN}"
+    timeout: 900
+    connect_timeout: 30
+    trust: full
+```
+
+- Transport **HTTP** (bukan stdio), di host publik dengan Caddy di depan. `GET /mcp` menjawab **405** — POST-only,
+  sebagaimana streamable HTTP.
+- Token bearer yang sama juga membuka **HTTP API biasa**: `GET https://android.venturabyte.com/api/builds` → **200**,
+  plus `/api/builds/<id>/apk`. Jadi ada dua jalur ke sistem yang sama: MCP untuk agen, HTTP untuk artefak.
+- Tool terdaftar sebagai `mcp_vendroid_*`. Server punya **40 tool**; klien sesi ini mendaftarkan sebagian (~37).
+- Tool yang menulis (`start_build`, `git_commit`) **di balik approval prompt**; tanpa orang di prompt ia menjawab
+  "user did not approve".
+- Yang diekspos adalah **workspace + perangkat + antrean build**: `create_project`, `write_file`, `apply_edits`,
+  `start_build`, `get_build`, `logcat`, `screenshot`, `device_action`, `play_check`, dan git. **Tool-nya yang
+  melakukan pekerjaan itu** — Hermes mengatur, runner yang mengeksekusi.
+
+### 9.2 Yang sama dengan rencana VenStudio
+
+- **Arahnya identik**: sistem eksternal mengekspos MCP, **Hermes klien**. Sesuai aturan keputusan di bagian 8.3.
+- **Infrastrukturnya identik**: `android.venturabyte.com` dan `studio.venturabyte.com` berada di domain dan VPS
+  yang sama (`/api/health` portal → 200). Jadi MCP portal VenStudio bisa persis
+  `https://studio.venturabyte.com/mcp` dengan bearer token — **tidak ada infrastruktur baru yang dibutuhkan.**
+
+### 9.3 Perbedaan yang paling penting
+
+Vendroid adalah kontrol-plane untuk **mesin yang mengeksekusi**. Tool MCP-nya *melakukan* hal: build, install,
+screenshot. Rencana MCP portal VenStudio sebaliknya hanya **membaca keadaan dan mengantre** — `venstudio.next_job`,
+`venstudio.report`, `venstudio.pack`: pekerjaannya tetap dikerjakan worker Muse.
+
+Konsekuensinya: **Vendroid adalah template untuk "Hermes mengendalikan mesin yang mengerjakan", yang setara dengan
+Hermes → renderer, bukan Hermes → portal.** Jadi ada dua permukaan MCP yang berbeda dan tidak boleh dicampur:
+
+| | Isi | Bentuk terdekat di VenStudio hari ini |
+|---|---|---|
+| **A. Portal MCP** (opsi F di `docs/research/02`) | Data studio: rencana channel, pack, library, catatan riset, progres | HTTP API worker (`/api/worker/*`, `/install/*`) — sudah ada, bukan MCP |
+| **B. Renderer MCP** (bentuk Vendroid) | Eksekusi: render, jalankan pack, ambil artefak | Antrean job worker + `agent-task` — sudah ada, bukan MCP |
+
+Kalau yang diinginkan adalah "Hermes mengarahkan tool untuk membuat video", yang dibutuhkan adalah **B** — dan B
+hari ini sudah ada sebagai API worker, belum perlu MCP. Yang benar-benar belum ada adalah **A**, dan A tidak
+mempercepat produksi; A membuat Hermes tahu konteks studio.
+
+### 9.4 Pelajaran approval
+
+Vendroid menunjukkan jebakannya: tool tulis di balik approval prompt, dan tanpa manusia di prompt jawabannya
+"user did not approve". Solusi di VenStudio **bukan** merutekan lewat API token untuk menghindari gerbang, tapi
+menaruh gerbang manusianya di portal — dan itu sudah tersedia: `POST /v1/runs/{id}/approval` (bagian 8.2). Jadi:
+approval di portal, eksekusi di worker, jangan dua protokol di satu jalur.
+
+### 9.5 Satu ketidakcocokan yang layak dibereskan
+
+Konfigurasi hidup menyebut `trust: full`, sedangkan skill `vendroid-android-runner` mendokumentasikan
+`trust: untrusted`. Salah satu sudah basi. Ini tidak menghambat rencana VenStudio, tapi jangan menyalin nilainya
+ke `mcp_servers.venstudio` sebelum tahu mana yang benar.
