@@ -124,6 +124,10 @@ mengembalikan `stage` + `done`, sehingga retry per tahap dan catatan revisi teta
 
 ## 3. MCP dan pertanyaan "kalau Hermes bergerak sebagai MCP, masih perlu styles?"
 
+> **DIREVISI — baca bagian 8.** Bagian ini benar soal styles, tapi salah soal peran Hermes. Jalan yang membuat
+> Hermes benar-benar menjalankan video adalah `POST /v1/runs` (bukan `mcp-serve`, yang tidak bisa mengeksekusi
+> apa pun), dan MCP dipakai dengan arah terbalik: VenStudio yang mengekspos, Hermes yang jadi klien.
+
 **Jawaban: ya — dan perannya justru makin penting.** MCP tidak menggantikan styles; MCP menjadi **cara
 mengantarkannya**.
 
@@ -288,3 +292,81 @@ menolak render jelek otomatis. Pilihannya:
   menunggu, hanya jalur OAuth ke Google yang belum ada.
 - MuseLink-Turbo: tidak dipakai sebagai base. Yang layak dipinjam hanya model otorisasinya (grant persisten +
   audit tag, mode eksekusi per token, konsol approval out-of-band).
+
+---
+
+## 8. KOREKSI 7 Desember 2026 — bagaimana Hermes sebenarnya menjalankan videonya
+
+Bagian 3 di atas masih menempatkan Hermes sebagai "pembekal". Itu **terlalu rendah**. Premis pemilik benar: Hermes
+punya VPS sendiri (container `hermes-9h8uxekbmieshvnsqhkrtlsq`, host Coolify yang sama dengan portal) dan skill-nya
+memang sudah ada di sana — terverifikasi, 9 skill VenStudio lokal di `/opt/data/skills/`:
+`venstudio-render-pipeline`, `venstudio-portal-ci`, `venstudio-asset-maker`, `venstudio-hermes-render-stage`,
+`venstudio-research`, `venstudio-html-design`, `venstudio-presentation-advisory`, `venstudio-style-pack-handover`,
+`venstudio-world-composition`.
+
+### 8.1 MCP bukan jalurnya — Hermes melarangnya sendiri
+
+`hermes mcp-serve` (plugin resmi) menyatakan di dokumentasinya:
+
+> **"Terminal, file, code execution, process, kanban and delegation are never exposed, whatever the profile
+> enables — by design**, so a connected client cannot get a shell outside the approval prompts."
+>
+> **"a queue worker that 'calls Hermes over MCP' is sending chat messages and reading replies. It is not
+> submitting work."**
+
+Yang diekspos hanya 10 tool messaging + approval (plus web/vision/image-gen/skills/TTS dengan `--tools`), dan
+transportnya **stdio-only**. Jadi "panggil MCP, Hermes langsung mengarahkan tool untuk bikin video" **tidak
+mungkin**: lewat MCP, Hermes-nya sendiri tidak punya shell untuk membuat video.
+
+### 8.2 Yang benar: `POST /v1/runs` — dan portal sudah berdiri di server itu
+
+Portal memanggil `` `${cfg.base}/v1/chat/completions` `` (`apps/portal/lib/server/hermes.ts:169`), plus
+`/v1/capabilities` dan `/v1/skills`. Server yang **sama** juga punya **Runs API**, yang menjalankan satu *run agent*
+alih-alih satu turn chat. Dari dokumentasi Hermes (`/user-guide/features/api-server`):
+
+| Endpoint | Gunanya untuk studio |
+|---|---|
+| `POST /v1/runs` | Menjalankan satu run agent. `Idempotency-Key` (retensi 24 jam, replay setelah gateway restart, `409 idempotency_key_conflict` kalau payload berbeda) — jadi job yang di-retry tidak menggandakan video. |
+| `GET /v1/runs/{id}` | Status terminal (`completed`/`failed`/`cancelled`/`interrupted`), untuk polling dan rekonsiliasi run card. |
+| `GET /v1/runs/{id}/events` | SSE dengan `: keepalive` tiap 10 detik; **selalu** mengirim event tool. Ini yang memberi run card progres nyata, bukan tebakan. |
+| `POST /v1/runs/{id}/stop` | Cancel. |
+| `POST /v1/runs/{id}/approval` | **Portal bisa menjawab kartu approval Hermes.** Inilah "konsol approval out-of-band" yang di bagian 7 disebut layak dipinjam dari MuseLink — ternyata sudah tersedia di Hermes sendiri. |
+| `POST /v1/runs/{id}/clarify` | Portal bisa menjawab pertanyaan balik Hermes, jadi agen yang butuh keputusan tidak menggantung. |
+
+Platform `api_server` memakai `unattended_mode` default **`deny`** untuk perintah berbahaya — jadi run dari portal
+aman secara bawaan, dan portal-lah yang memutuskan kapan meng-approve lewat `/approval`.
+
+**Kesimpulan:** perubahannya bukan "menambah MCP", tapi **mengganti `/v1/chat/completions` menjadi `/v1/runs`.**
+Jauh lebih murah daripada membangun permukaan MCP, tidak ada protokol baru, dan itu yang membuat Hermes — di
+VPS-nya sendiri, dengan skill lokal — benar-benar menjalankan loop: baca skill, tulis script dan scene spec,
+periksa hasilnya sendiri, ulangi.
+
+### 8.3 MCP tetap dipakai — tapi Hermes yang jadi kliennya
+
+Aturan keputusan di dokumentasi Hermes persis kalimat pemilik, hanya perannya dibalik:
+
+> *"The caller wants the **studio's** tools as native tools → **expose that system as an MCP server and let Hermes
+> be the client.** MCP is a tool surface; it is not a job protocol."*
+
+Jadi: **VenStudio yang mengekspos MCP; Hermes yang jadi klien MCP.** Hermes memanggil `venstudio.next_job`,
+`venstudio.render`, `venstudio.report`, `venstudio.pack` sebagai tool native, dan **worker Muse yang merender.**
+Itu harfiah "Hermes mengarahkan toolnya untuk membuat video" — dengan CPU-nya di fleet Muse, bukan di box portal.
+
+**Peringatan yang harus dipatuhi:** *"Two protocols in one path is a smell: picking MCP for job submission and
+`/v1/runs` for execution means the same work is described twice, in two schemas."* Jadi jangan pakai MCP untuk
+mengirim pekerjaan. `/v1/runs` untuk kerja yang dikerjakan Hermes; MCP hanya untuk tool yang Hermes panggil.
+
+### 8.4 Batas jujur: Hermes memikirkan, bukan merender 20 video sehari
+
+Box Hermes ini **aarch64, tanpa GPU, uid 10000**, dan menampung portal + Postgres sekaligus. Blender x64-only.
+Merender di sini berarti mencuri CPU portal Anda sendiri. Memikirkan di Hermes itu murah — dan itulah keuntungan
+sebenarnya dari skill yang sudah lokal. Merender tetap pekerjaan fleet Muse.
+
+### 8.5 Dampak ke irisan
+
+- **Irisan 2 berubah:** bukan "penyambungan `agent-run.ts` ke `muse-stages.ts`", tapi **penyambungan ke
+  `/v1/runs`** di `apps/portal/lib/server/hermes.ts` — dengan `Idempotency-Key` per run, `GET /v1/runs/{id}` untuk
+  status, `GET /v1/runs/{id}/events` untuk progres run card, serta `/approval` dan `/clarify` disambungkan ke
+  halaman run. `agent-run.ts` tetap berguna: ia yang membakukan kontrak artefak dan memvalidasi hasilnya per tahap.
+- **Irisan 4 berubah arah:** VenStudio mengekspos MCP, Hermes klien. Bukan sebaliknya.
+- **`mcp-serve` tidak dipakai sama sekali** untuk jalur ini.
