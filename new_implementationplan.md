@@ -441,3 +441,74 @@ approval di portal, eksekusi di worker, jangan dua protokol di satu jalur.
 Konfigurasi hidup menyebut `trust: full`, sedangkan skill `vendroid-android-runner` mendokumentasikan
 `trust: untrusted`. Salah satu sudah basi. Ini tidak menghambat rencana VenStudio, tapi jangan menyalin nilainya
 ke `mcp_servers.venstudio` sebelum tahu mana yang benar.
+
+---
+
+## 10. KESIMPULAN — yang terbaik untuk VenStudio supaya worker bekerja seperti Hermes
+
+### 10.1 Koreksi atas saran saya sendiri di bagian 3
+
+Di bagian 3 saya menolak menjadikan Hermes direktur karena `HERMES_MAX_CONCURRENCY` default 1, dengan alasan
+"throughput studio menjadi throughput satu agent". **Itu terlalu keras.** Yang terserialisasi hanya **berpikir**,
+bukan seluruh run. Berpikir (idea → research → script → picture plan) adalah beberapa menit model; render adalah
+menit sampai puluhan menit ffmpeg/Godot/Remotion — dan render itulah yang paralel di fleet Muse. Jadi Hermes di
+jalur berpikir tidak membatasi throughput 20 video/hari; yang membatasinya adalah kapasitas render, dan itu justru
+alasan fleet Muse ada. Kalau nanti benar-benar menjepit, `HERMES_MAX_CONCURRENCY` menerima 1..8.
+
+Angka pasti waktu berpikir **belum saya ukur** — itu tes #2 di bawah. Yang saya klaim hanya arahnya: berpikir jauh
+lebih pendek daripada merender.
+
+### 10.2 Lima hal yang membuat Hermes bagus, dan mana yang bisa dipindahkan
+
+| Yang membuat Hermes bagus | Bisa dipindahkan ke worker? |
+|---|---|
+| (a) Membaca **isi** skill, bukan namanya | **Ya, murah.** Cukup kirim `SKILL.md`. Sudah dikerjakan di jalur render (24 KB), belum di tahap berpikir. |
+| (b) **Satu konteks** untuk seluruh tugas | **Ya.** Satu `agent-task` untuk busur, bukan delapan panggilan tanpa ingatan. |
+| (c) **Loop**: render satu frame, lihat, perbaiki | **Ya, dengan kerja.** `frame-preview.ts` sudah loop ini, tapi hanya untuk look yang menyusun, dan hanya satu revisi. |
+| (d) **Tool**: shell, file, web, tulis program | **Ya.** Muse sudah punya semuanya; VenStudio yang tidak memakainya. |
+| (e) **Penilaian**: memutuskan look, cast, beat | **Tidak dipindahkan — dipindah pemiliknya.** Ini yang butuh model terkuat, jadi ini pekerjaan Hermes. |
+
+Kesimpulannya jelas: **worker tidak bisa "menjadi" Hermes. Yang bisa dilakukan adalah berhenti menahan empat hal
+yang membuat Hermes bagus, dan menyerahkan satu pekerjaan yang butuh penilaian sungguhan kepada agent yang
+skill-nya sudah lokal.**
+
+### 10.3 Pembagian kerja yang direkomendasikan
+
+1. **Hermes = sutradara, lewat `POST /v1/runs`.** Satu run agent per busur berpikir sebuah video. Portal sudah
+   berdiri di server itu (`hermes.ts:169`); yang berubah hanya endpoint-nya, dari `/v1/chat/completions` menjadi
+   `/v1/runs` — dengan `Idempotency-Key` per run, `GET /v1/runs/{id}` untuk status, `/events` untuk progres run
+   card, dan `/approval` + `/clarify` disambungkan ke halaman run. Skill lokal Hermes (9 skill VenStudio) akhirnya
+   benar-benar terpakai.
+2. **Worker Muse = tangan.** Paralel, merender apa yang ditentukan sutradara. Worker sudah menerima materi skill
+   di jalur render; itu dipertahankan.
+3. **MCP = belakangan, arah A saja** (portal mengekspos, Hermes klien). Untuk membuat Hermes tahu konteks studio —
+   **bukan** untuk mengirim pekerjaan. Jangan pakai MCP submit + `/v1/runs` eksekusi: dua protokol di satu jalur.
+4. **Approval di portal, eksekusi di worker.** Gerbang manusianya `POST /v1/runs/{id}/approval`, bukan approval
+   prompt di transport — itu pelajaran Vendroid.
+
+### 10.4 Urutan kerja (dari yang paling murah)
+
+1. **Kirim isi skill, bukan labelnya.** `skillBlock` (`director.ts:520`) → `skillContextFile` (sudah ada di
+   `agent-run.ts`). Menutup Sebab 1. Menyentuh semua tahap sekaligus.
+2. **Satu `agent-task` untuk busur** memakai `agentRunPayload` + `parseAgentRunResult` (sudah ada, sudah diuji).
+   Menutup "Muse cuma terima tugas".
+3. **`/v1/runs` menggantikan `/v1/chat/completions`** di `hermes.ts`. Ini yang membuat berpikir dikerjakan Hermes
+   dengan loop-nya sendiri.
+4. **Buat otak terlihat per tahap** — kolom otak di run card, atau `MUSE_OVERFLOW=0`. Menutup Sebab 2.
+5. **Beri render loop-nya** — perluas `frame-preview` dari "look yang menyusun" ke setiap render, jurinya vision
+   check, dengan batas jumlah revisi. Menutup Sebab 3. **Ini pekerjaan rekayasa yang sebenarnya.**
+6. **Putuskan jalur gerbang:** agent merender **di dalam kontrak pack** (gerbang tetap berlaku) atau run
+   agent-authored jadi kelas sendiri dengan gerbang lebih ringan dan selalu `research only`.
+
+Langkah 1–4 murah dan terukur. Langkah 5 yang menentukan apakah hasilnya benar-benar menyamai Hermes. Langkah 6
+keputusan pemilik, dan harus diambil sebelum 5 selesai.
+
+### 10.5 Tes yang harus ada sebelum mengklaim berhasil
+
+1. **Satu job nyata** dengan `VENSTUDIO_AGENT_TASKS=1` + `MUSE_AGENT_TASKS=1`: apakah worker menerima
+   `stage: "agent-run"` dan envelope di `out/result.json`.
+2. **Ukur waktu berpikir vs waktu render** pada run yang sama, untuk menguji klaim 10.1.
+3. **Satu run `/v1/runs`**: apakah Hermes benar-benar menjalankan loop dengan skill lokalnya, dan apakah
+   `/events` memberi progres yang bisa ditampilkan.
+4. **A/B satu video yang sama**: jalur lama vs jalur baru, dinilai oleh pemilik. Tanpa ini, "lebih bagus" hanya
+   opini.
