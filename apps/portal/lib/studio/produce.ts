@@ -21,6 +21,10 @@ import type { Template } from "./templates.ts";
 import type { Idea, ResearchNote, ScriptOutput } from "./director.ts";
 
 export const PRODUCE_BRIEF_FILE = "BRIEF.md";
+export const PRODUCE_NOTES_FILE = "NOTES.md";
+/** The agent's memory for one channel and style: hard limits, so it keeps what matters (like Hermes's MEMORY.md). */
+export const MEMORY_MAX_CHARS = 2200;
+export const OWNER_NOTES_MAX_CHARS = 2000;
 /** A produce task writes, measures and revises a whole video: longer than a page task. Seconds. */
 export const PRODUCE_TIMEOUT_SEC = 3 * 3600;
 const MAX_TEXT = 4000;
@@ -113,7 +117,13 @@ export function producePromptMarkdown(f: ProduceFacts, design: DesignBrief, temp
     ' "skillsUsed":[{"id":"skill-id","how":"what you took from it"}]}',
     "```",
     "",
+    ' "memory":"your notes for the next video of this channel and style (see NOTES.md)"}',
+    "",
     "sources and skillsUsed may be empty lists.",
+    "",
+    "## Memory",
+    "",
+    `NOTES.md holds what you wrote after earlier videos of this channel and style, and the owner's notes on them. Read it before you start. In memory, rewrite those notes for the next video: what worked, what failed a check, what the owner asked for, what to try. At most ${MEMORY_MAX_CHARS} characters; anything longer is cut, so keep what matters and drop the rest. It replaces the old notes.`,
   ];
   if (o.previous) {
     lines.push(
@@ -142,6 +152,41 @@ export interface ProduceResult {
   note: string;
   sources: Array<{ claim: string; url: string }>;
   skillsUsed: Array<{ id: string; how: string }>;
+  /** The agent's rewritten memory for this channel and style, at most MEMORY_MAX_CHARS. "" when it wrote none. */
+  memory: string;
+}
+
+/** Text cut to `max` characters at the last line break before it (or hard, when there is none). Pure. */
+export function capText(text: string, max: number): string {
+  const t = text.trim();
+  if (t.length <= max) return t;
+  const cut = t.slice(0, max);
+  const nl = cut.lastIndexOf("\n");
+  return (nl > max * 0.6 ? cut.slice(0, nl) : cut).trim();
+}
+
+/** NOTES.md: the agent's own notes from earlier videos and the owner's notes on them. Pure. */
+export function produceNotesMarkdown(m: { notes: string; ownerNotes: string } | null): string {
+  const notes = m?.notes.trim() ?? "";
+  const owner = m?.ownerNotes.trim() ?? "";
+  return [
+    "# Notes for this channel and style",
+    "",
+    "## Your notes from earlier videos",
+    "",
+    notes || "(None yet: this is the first video you produce for this channel in this style.)",
+    "",
+    "## The owner's notes on your earlier videos (newest first)",
+    "",
+    owner || "(None yet.)",
+    "",
+  ].join("\n");
+}
+
+/** The owner's notes with a new one in front, kept within OWNER_NOTES_MAX_CHARS (older notes fall off). Pure. */
+export function addOwnerNote(existing: string, note: string, at: string): string {
+  const line = `- ${at.slice(0, 10)}: ${note.replace(/\s+/g, " ").trim()}`;
+  return capText([line, existing.trim()].filter(Boolean).join("\n"), OWNER_NOTES_MAX_CHARS);
 }
 
 type Validated<T> = { ok: true; value: T } | { ok: false; issues: string[] };
@@ -188,7 +233,8 @@ export function validateProduce(value: unknown, page: ReadonlyArray<{ path: stri
   const checked = validateHtmlDesign(mergePageFiles({ note: pageNote, scenes: value.scenes }, page ?? null), { vendored: check.vendored });
   if (!checked.ok) issues.push(...checked.issues);
   if (issues.length > 0 || !checked.ok) return { ok: false, issues };
-  return { ok: true, value: { idea: { title, angle, why }, script, design: checked.value, note: note.slice(0, MAX_TEXT), sources, skillsUsed } };
+  const memory = typeof value.memory === "string" ? capText(value.memory, MEMORY_MAX_CHARS) : "";
+  return { ok: true, value: { idea: { title, angle, why }, script, design: checked.value, note: note.slice(0, MAX_TEXT), sources, skillsUsed, memory } };
 }
 
 /**

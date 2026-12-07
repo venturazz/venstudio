@@ -10,6 +10,7 @@ import { HERMES_RENDER_LABEL, HTML_DESIGN_BADGE, LAB_TRIAL_BADGE, TRIAL_BADGE, T
 import { SFX_MODE_LABEL, SFX_MODES } from "@/lib/studio/sound.ts";
 import type { OfferedTemplate } from "@/lib/studio/trial-batch.ts";
 import { MUSE } from "../studio-form.tsx";
+import { REVIEW_MODES, REVIEW_MODE_HINT, REVIEW_MODE_LABEL, type ReviewMode } from "@/lib/studio/review-mode.ts";
 import { startRunAction, testHermesAction, type HermesTestState } from "./actions.ts";
 
 export interface RunFormChannel {
@@ -87,8 +88,10 @@ export function RunForm({ channels, templates: listed, trialTemplates = [], wait
   const [purposes, setPurposes] = useState<string[]>(prefill.purposes);
   const [subtitles, setSubtitles] = useState<string[]>(prefill.subtitles);
   const [brief, setBrief] = useState(prefill.brief);
-  const [thinkOnMuse, setThinkOnMuse] = useState(false);
-  const [produceOnMuse, setProduceOnMuse] = useState(false);
+  const [maker, setMaker] = useState<"hermes" | "muse-produce" | "muse-steps">(museThinking?.ready ? "muse-produce" : "hermes");
+  // Muse producing is meant to run on its own: it starts at "final video only". Hermes keeps every step, as before.
+  const [review, setReview] = useState<ReviewMode>(museThinking?.ready ? "final" : "steps");
+  const [reviewTouched, setReviewTouched] = useState(false);
   const [why, setWhy] = useState("");
   const [suggested, setSuggested] = useState<Array<{ templateId: string; label: string; matched: string[] }> | null>(null);
 
@@ -539,56 +542,73 @@ export function RunForm({ channels, templates: listed, trialTemplates = [], wait
         </fieldset>
       </div>
 
-      {museThinking && (
-        <div className="space-y-1.5 rounded-lg border border-border p-3 text-sm" data-testid="muse-thinking">
-          <label className={`flex min-h-11 items-start gap-2 ${museThinking.ready ? "" : "opacity-60"}`}>
-            <input
-              type="checkbox"
-              name="thinkOnMuse"
-              checked={thinkOnMuse && museThinking.ready}
-              disabled={!museThinking.ready}
-              onChange={(e) => setThinkOnMuse(e.target.checked)}
-              className="mt-1 size-4 shrink-0 accent-[var(--vs-accent)]"
-            />
+      <fieldset className="space-y-2 rounded-lg border border-border p-3 text-sm" data-testid="maker">
+        <legend className="px-1 font-medium">Who makes the video</legend>
+        {(
+          [
+            { id: "hermes", label: "Hermes", hint: "Hermes writes each step on the portal.", needsMuse: false },
+            { id: "muse-produce", label: "Muse produces the video (recommended)", hint: "One Muse worker decides the idea, writes the narration and makes the page, from the channel plan and this brief, checks its own work by measuring it, and remembers what it learned for the next video. Page styles only.", needsMuse: true },
+            { id: "muse-steps", label: "Muse, step by step", hint: "Each step goes to a Muse worker as its own task (the older route).", needsMuse: true },
+          ] as const
+        ).map((m) => {
+          const off = m.needsMuse && !museThinking?.ready;
+          return (
+            <label key={m.id} className={`flex min-h-11 items-start gap-2 ${off ? "opacity-60" : ""}`}>
+              <input
+                type="radio"
+                name="maker"
+                value={m.id}
+                checked={maker === m.id}
+                disabled={off}
+                onChange={() => {
+                  setMaker(m.id);
+                  if (!reviewTouched) setReview(m.id === "muse-produce" ? "final" : "steps");
+                }}
+                className="mt-1 size-4 shrink-0 accent-[var(--vs-accent)]"
+                data-testid={`maker-${m.id}`}
+              />
+              <span className="min-w-0">
+                <span className="block font-medium">{m.label}</span>
+                <span className="block text-xs text-muted">{m.hint}</span>
+              </span>
+            </label>
+          );
+        })}
+        {museThinking && !museThinking.ready && (
+          <ul className="list-disc space-y-0.5 pl-6 text-xs text-muted" data-testid="muse-thinking-reasons">
+            {museThinking.reasons.map((r) => (
+              <li key={r} className="break-words">
+                {r}
+              </li>
+            ))}
+          </ul>
+        )}
+        {maker === "muse-produce" && (
+          <Field label="Why should this video exist? (optional)" htmlFor="why" hint="What the viewer should feel or know at the end. Muse works from this and the channel plan in the channel's settings.">
+            <Textarea id="why" name="why" rows={3} maxLength={MAX_BRIEF_CHARS} value={why} onChange={(e) => setWhy(e.target.value)} placeholder="e.g. most people think this myth is about greed; it is about grief, and they should leave knowing why" />
+          </Field>
+        )}
+      </fieldset>
+
+      <fieldset className="space-y-2 rounded-lg border border-border p-3 text-sm" data-testid="review-mode">
+        <legend className="px-1 font-medium">What do you review?</legend>
+        {REVIEW_MODES.map((r) => (
+          <label key={r} className="flex min-h-11 items-start gap-2">
+            <input type="radio" name="review" value={r} checked={review === r} onChange={() => {
+                setReview(r);
+                setReviewTouched(true);
+              }} className="mt-1 size-4 shrink-0 accent-[var(--vs-accent)]" data-testid={`review-${r}`} />
             <span className="min-w-0">
-              <span className="block font-medium">Muse does the work</span>
-              <span className="block text-xs text-muted">Idea, research, script, storyboard, scene spec, skill brief and the Hermes-skill render go to the Muse agent, so Hermes is not asked. The voice is made by the studio (Kokoro on a worker). Each step takes minutes. Approval stays with you.</span>
+              <span className="block font-medium">{REVIEW_MODE_LABEL[r]}</span>
+              <span className="block text-xs text-muted">{REVIEW_MODE_HINT[r]}</span>
             </span>
           </label>
-          <label className={`flex min-h-11 items-start gap-2 ${museThinking.ready ? "" : "opacity-60"}`}>
-            <input
-              type="checkbox"
-              name="produceOnMuse"
-              checked={produceOnMuse && museThinking.ready}
-              disabled={!museThinking.ready}
-              onChange={(e) => setProduceOnMuse(e.target.checked)}
-              className="mt-1 size-4 shrink-0 accent-[var(--vs-accent)]"
-              data-testid="produce-on-muse"
-            />
-            <span className="min-w-0">
-              <span className="block font-medium">Muse produces the video</span>
-              <span className="block text-xs text-muted">One Muse task decides the idea, writes the narration and writes the page together, from the channel plan and this brief. Skills are a library it reads, not a recipe. Page styles only (research only). You review the idea, the page, the stills and the video.</span>
-            </span>
-          </label>
-          {produceOnMuse && museThinking.ready && (
-            <Field label="Why should this video exist? (optional)" htmlFor="why" hint="What the viewer should feel or know at the end, and why it is worth making. Muse works from this; the channel plan comes from the channel's settings.">
-              <Textarea id="why" name="why" rows={3} maxLength={MAX_BRIEF_CHARS} value={why} onChange={(e) => setWhy(e.target.value)} placeholder="e.g. most people think this myth is about greed; it is about grief, and they should leave knowing why" />
-            </Field>
-          )}
-          {!museThinking.ready && (
-            <ul className="list-disc space-y-0.5 pl-6 text-xs text-muted" data-testid="muse-thinking-reasons">
-              {museThinking.reasons.map((r) => (
-                <li key={r} className="break-words">
-                  {r}
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      )}
+        ))}
+        <p className="text-xs text-muted">In every mode a step that fails its checks is redone automatically, and you are asked only if it keeps failing.</p>
+      </fieldset>
 
       <Button type="submit" variant="primary" className="min-h-12 w-full sm:w-auto" disabled={isPending} aria-busy={isPending}>
-        {isPending ? "Starting…" : produceOnMuse && museThinking?.ready ? "Ask Muse to produce the video" : thinkOnMuse && museThinking?.ready ? "Ask Muse for ideas" : "Ask Hermes for ideas"}
+        {isPending ? "Starting…" : maker === "muse-produce" && museThinking?.ready ? "Start: Muse produces the video" : maker === "muse-steps" && museThinking?.ready ? "Start: Muse, step by step" : "Ask Hermes for ideas"}
       </Button>
     </form>
   );

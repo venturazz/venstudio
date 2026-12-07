@@ -1,3 +1,5 @@
+> **Parked (8 Dec 2026).** See `docs/plans/2026-12-08-direction.md`. `agent-run.ts` is not wired and is not the route.
+
 # Satu agent task untuk seluruh alur berpikir sebuah run
 
 Status: 7 Desember 2026. **Irisan 1 (modul murni `agent-run.ts` + tes) selesai; penyambungan ke portal belum.**
