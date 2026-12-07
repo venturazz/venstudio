@@ -161,6 +161,26 @@ Beats, hook count, the opening line and element lists are not checked.
 
 `readScript` reads a stored script with one hook enough. An ask still needs three.
 
+### Memory and review mode (no worker change)
+
+**Memory (`muse_memory`, migration 0025).** A produce task gets `NOTES.md` with two parts:
+
+- the agent's own notes from earlier videos of this channel and style, capped at 2200 characters;
+- the owner's latest notes on those videos, newest first, capped at 2000 characters.
+
+The agent rewrites its notes in `result.json` as `memory`, and the portal saves them as soon as the answer is valid.
+A revise or reject note from the owner on a produced run is added to the owner's part.
+
+**Review mode (`config.review`, review-mode.ts).** Chosen on New Video under "What do you review?":
+
+| Mode | What happens |
+|---|---|
+| `steps` | As before. |
+| `final` | Every step whose checks pass is approved by itself; the owner reviews the finished video. |
+| `none` | A passed final check also finishes the run. |
+
+In all modes, failures are revised automatically first. A block always stops the run. Nothing is published.
+
 ## Render on Muse (worker 0.16.0, skills 0.17.0)
 
 The render of a Hermes-skill style (engine `hermes`, for example `hermes-stick-figure`) goes to a Muse worker **by

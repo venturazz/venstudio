@@ -9,7 +9,9 @@ import { hermesJson } from "./hermes-json.ts";
 import { museProduceReadiness, museRenderReadiness, museStageReadiness, pollMuseStage, startMuseProduce, startMuseStage } from "./muse-stages.ts";
 import { MUSE_POLL_SEC, museOverflowApplies, runsOnMuse, type MuseThinkStage, type PageMeasure } from "../studio/muse-stage.ts";
 import { renderParamsForStyle } from "../studio/scene-plan.ts";
-import { produceBriefMarkdown, produceGate, produceIdea, producePromptMarkdown, produceResearch, produceScript, readProduce, validateProduce, type ProduceFacts, type ProduceResult } from "../studio/produce.ts";
+import { applyReviewMode } from "../studio/review-mode.ts";
+import { addMuseOwnerNote, readMuseMemory, saveMuseNotes } from "./muse-memory.ts";
+import { produceNotesMarkdown, produceBriefMarkdown, produceGate, produceIdea, producePromptMarkdown, produceResearch, produceScript, readProduce, validateProduce, type ProduceFacts, type ProduceResult } from "../studio/produce.ts";
 import { hermesBusyNow, hermesGateFull } from "./hermes-gate.ts";
 import { isPortalEngine } from "../studio/render-engine.ts";
 import { getCapabilities } from "./capabilities.ts";
@@ -511,13 +513,17 @@ async function produceStage(run: RunInfo, st: StageRow, template: Template, ctx:
     const checked = validate(state.value, state.page);
     if (!checked.ok) return { ok: false, error: `The video Muse produced was not usable: ${checked.issues.slice(0, 6).join("; ")}` };
     answer = checked.value;
+    // What it learned goes with the channel and style, whatever the owner decides about this video.
+    await saveMuseNotes(run.channelId, template.styleId, run.id, answer.memory).catch((err) => console.error("muse memory save failed", run.id, err));
   } else {
     const refusals = await museProduceReadiness(runRecipeOf(run.config));
     if (refusals.length > 0) return { ok: false, error: `Muse cannot produce this video: ${refusals.join(". ")}` };
     // A revision works from the last version Muse made, with what has to change.
     const [prev] = feedback ? await sql`SELECT output FROM pipeline_stages WHERE run_id = ${run.id} AND stage = 'idea' AND output ? 'produce' ORDER BY attempt DESC LIMIT 1` : [];
     const previous = prev ? readProduce(toObject(prev.output)) : null;
+    const memory = await readMuseMemory(run.channelId, template.styleId).catch(() => null);
     const jobId = await startMuseProduce({
+      notes: produceNotesMarkdown(memory),
       runId: run.id,
       channelId: run.channelId,
       project: run.topic || "VenStudio video",
@@ -914,10 +920,12 @@ function planConclusion(run: RunInfo, st: StageRow, template: Template, outcome:
   // A trial (and every Hermes render) is never approved or published by the policy: the owner scores and decides.
   const guarded = outcome.final ? guardFinalDecision(staged, run.config.stylePack ?? null, null, runRecipeOf(run.config)) : staged;
   // A review point of the pack's workflow (style.json workflow.review): the owner looks at it whatever the level.
-  const decision =
+  const reviewed =
     !outcome.final && alwaysReviewed(run.config, stage) && (guarded.action === "auto-approve" || guarded.action === "auto-publish")
       ? { action: "ask-owner" as const, reason: `This style's workflow has the owner check the ${stageLabel(stage).toLowerCase()} every time` }
       : guarded;
+  // The run's review mode (review-mode.ts) lets passed steps, and in "none" a passed final check, go on by themselves.
+  const decision = applyReviewMode(run.config.review, reviewed, { final: outcome.final === true, passed: qc.passed });
   const base = { result: outcome.result, feedback, autoRevisions, ...(gate ? { gate } : {}), ...(outcome.extra ?? {}) };
   const summary = isProductionStage(stage) ? productionSummary(stage, outcome.result) : stageSummary(stage, outcome.result);
   const issues = outcome.issues ?? (gate && !gate.passed ? gate.issues : []);
@@ -1242,8 +1250,9 @@ export async function decideReview(input: {
     }
     const note = input.note.trim().slice(0, MAX_NOTE_CHARS);
     // The run's own stage list: revisions land on a stage this run has (a scene-spec run has no storyboard).
-    const [runCfg] = await sql`SELECT config FROM pipeline_runs WHERE id = ${runId}`;
+    const [runCfg] = await sql`SELECT config, channel_id FROM pipeline_runs WHERE id = ${runId}`;
     const runConfig = parseRunConfig(runCfg?.config);
+    const runChannel = (runCfg?.channel_id as string | null) ?? null;
     const stages = runStagesOf(runConfig);
     // A run whose video Hermes renders (its pack's engine, or the renderer its last video was made with): notes on the
     // video go back to Hermes, with the note, instead of to the voice.
@@ -1299,6 +1308,8 @@ export async function decideReview(input: {
         WHERE id = ${input.reviewId} AND state = 'open' RETURNING id
       `;
       if (claimed.length === 0) throw new DecisionError("This item was already decided");
+      // A note on a video Muse produced is kept for its next video of this channel and style (muse-memory.ts).
+      if (runConfig.produce && note && (decision === "revise" || decision === "reject")) await addMuseOwnerNote(tx, runChannel, runConfig.styleId, note);
       const [latest] = await tx`SELECT id, state, output FROM pipeline_stages WHERE run_id = ${runId} AND stage = ${stage} ORDER BY attempt DESC LIMIT 1 FOR UPDATE`;
       if (!latest) throw new DecisionError("The stage no longer exists");
 

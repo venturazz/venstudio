@@ -52,7 +52,7 @@ export async function museProduceReadiness(recipe: string): Promise<string[]> {
 }
 
 /** Queues a produce task (produce.ts): BRIEF.md and PROMPT.md, the page and result.json back. Returns the job id. */
-export async function startMuseProduce(o: { runId: string; channelId: string | null; project: string; brief: string; prompt: string; measure: PageMeasure }): Promise<string> {
+export async function startMuseProduce(o: { runId: string; channelId: string | null; project: string; brief: string; prompt: string; notes?: string; measure: PageMeasure }): Promise<string> {
   const payload = museProducePayload(o);
   const issues = museStagePayloadIssues(payload);
   if (issues.length > 0) throw new Error(`The Muse produce task is not usable: ${issues.join("; ")}`);

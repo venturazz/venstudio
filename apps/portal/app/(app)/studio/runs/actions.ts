@@ -7,6 +7,7 @@ import { requireUser } from "@/lib/server/auth.ts";
 import { advanceRun, cancelRun, startRun, testHermesJson } from "@/lib/server/director.ts";
 import { fail, str, type FormValues } from "@/lib/form.ts";
 import { LANGUAGE_BY_CODE } from "@/lib/studio/catalog.ts";
+import { parseReviewMode } from "@/lib/studio/review-mode.ts";
 import { MAX_BRIEF_CHARS, MAX_PURPOSES, MAX_SUBTITLES } from "@/lib/studio/run-config.ts";
 import { getTemplate } from "@/lib/server/templates.ts";
 import { LAB_TRIAL_BADGE } from "@/lib/studio/style-registry.ts";
@@ -37,6 +38,8 @@ const startSchema = z.object({
   produceOnMuse: z.boolean(),
   /** Why this video should exist, in the owner's words (brief.why). */
   why: z.string().max(MAX_BRIEF_CHARS),
+  /** What the owner reviews (review-mode.ts). Absent: every step. */
+  review: z.enum(["steps", "final", "none"]).optional(),
   /** Bed, accents, ambience (sound.ts). Optional: a caller that does not send it gets the default mix. */
   sound: z
     .object({ bed: z.string().max(40), sfx: z.enum(["off", "sparse", "rich"]), ambience: z.boolean() })
@@ -82,9 +85,11 @@ export async function startRunAction(_prev: RunFormState, fd: FormData): Promise
     productionId: str(fd, "productionId", 40),
     labStudyId: str(fd, "labStudyId", 40),
     labTrialPackId: str(fd, "labTrialPackId", 63),
-    thinkOnMuse: str(fd, "thinkOnMuse", 4) === "on",
-    produceOnMuse: str(fd, "produceOnMuse", 4) === "on",
+    // "Who makes the video" (maker); the older checkboxes still read the same.
+    thinkOnMuse: str(fd, "maker", 20) === "muse-steps" || str(fd, "thinkOnMuse", 4) === "on",
+    produceOnMuse: str(fd, "maker", 20) === "muse-produce" || str(fd, "produceOnMuse", 4) === "on",
     why: str(fd, "why", MAX_BRIEF_CHARS),
+    review: parseReviewMode(str(fd, "review", 10)),
     sound: soundFrom(fd),
   });
   if (!parsed.success) return fail(fd, parsed.error.issues[0]?.message ?? "Check the form and try again.");
@@ -108,7 +113,7 @@ export async function startRunAction(_prev: RunFormState, fd: FormData): Promise
   return { ok: labTrial ? `Lab trial started (${LAB_TRIAL_BADGE}, never published). ${worker} ${doing}.` : `Run started. ${worker} ${doing}.`, runId };
 }
 
-const batchSchema = startSchema.omit({ templateId: true, productionId: true, labStudyId: true, labTrialPackId: true, produceOnMuse: true, why: true }).extend({
+const batchSchema = startSchema.omit({ templateId: true, productionId: true, labStudyId: true, labTrialPackId: true, produceOnMuse: true, why: true, review: true }).extend({
   templateIds: z.array(z.string().min(1).max(80)).max(MAX_BATCH_TRIALS + 1, `Pick at most ${MAX_BATCH_TRIALS} styles in one batch`),
 });
 

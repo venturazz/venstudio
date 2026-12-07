@@ -188,7 +188,7 @@ export function museStagePayload(o: { stage: MuseThinkStage; prompt: string; run
  * the video is the agent's.
  */
 const PRODUCE_PROMPT =
-  "Produce one video. Read BRIEF.md (the owner's intent) and PROMPT.md (the deliverable and what the studio checks), then decide the idea, " +
+  "Produce one video. Read BRIEF.md (the owner's intent), NOTES.md (what you learned on earlier videos) and PROMPT.md (the deliverable and what the studio checks), then decide the idea, " +
   "write the narration and write the page together, as one piece of work. The skills in TASK.md are a library to read, not a recipe to copy. " +
   "Put the page in out/ (out/index.html and any small out/*.js, out/*.css, out/*.svg) and out/result.json in the schema of PROMPT.md; write " +
   "the scenes early, the measuring tools draw the page on their timeline. Measure, do not guess: take stills, look at them, probe the numbers " +
@@ -200,10 +200,11 @@ const PRODUCE_PROMPT =
  * the skill library, and the measuring tools. The worker treats it as a page task (stage html-design) that may take
  * longer (worker 0.21.0); museStage stays "idea", the run's stage that waits for it. Pure.
  */
-export function museProducePayload(o: { brief: string; prompt: string; runId: string; project: string; measure: PageMeasure }): Record<string, unknown> {
+export function museProducePayload(o: { brief: string; prompt: string; notes?: string; runId: string; project: string; measure: PageMeasure }): Record<string, unknown> {
   const context: ContextFile[] = [
     { name: "BRIEF.md", text: clipText(o.brief, 40 * 1024) },
     { name: "PROMPT.md", text: clipText(o.prompt, PROMPT_MAX_BYTES) },
+    ...(o.notes ? [{ name: "NOTES.md", text: clipText(o.notes, 8 * 1024) }] : []),
   ];
   return {
     inputs: [],

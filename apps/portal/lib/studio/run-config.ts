@@ -4,6 +4,7 @@
  * No database or network, so it runs under `node --test`. Nothing here writes a channel: the theme default is read
  * from the channel category and an override is stored on the run only.
  */
+import { parseReviewMode, REVIEW_MODE_LABEL, type ReviewMode } from "./review-mode.ts";
 import { briefFromInput, parseBrief, type StudioBrief } from "./brief.ts";
 import { ENGINES, LANGUAGE_BY_CODE, PURPOSE_BY_ID, STYLE_BY_ID, THEME_BY_ID, VIDEO_FORMATS, type Format, type MusePlacement } from "./catalog.ts";
 import { DEFAULT_DURATION_SEC } from "./engine.ts";
@@ -112,6 +113,8 @@ export interface RunConfig {
    * from the channel and run brief, instead of one task per stage. Only for a page style (recipe html-design).
    */
   produce?: true;
+  /** How much of the run the owner reviews (review-mode.ts; additive). Absent: every step, as before. */
+  review?: ReviewMode;
 }
 
 const STUDY_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -155,6 +158,7 @@ export function parseRunConfig(raw: unknown): RunConfig {
     ...workflowOf(c.workflow),
     ...executorsOf(c.executors),
     ...(c.produce === true ? { produce: true as const } : {}),
+    ...(parseReviewMode(c.review) ? { review: parseReviewMode(c.review) } : {}),
   };
 }
 
@@ -209,6 +213,8 @@ export interface RunRequest {
   produceOnMuse?: boolean;
   /** Why this video should exist, in the owner's words (brief.why). */
   why?: string;
+  /** How much the owner reviews (review-mode.ts). Absent: every step. */
+  review?: ReviewMode;
 }
 
 export type RunConfigResult = { ok: true; config: RunConfig } | { ok: false; error: string };
@@ -267,6 +273,7 @@ export function buildRunConfig(req: RunRequest, channel: { category: string | nu
       themeSource,
       ...(req.thinkOnMuse || req.produceOnMuse ? { executors: museThinkingExecutors() } : {}),
       ...(req.produceOnMuse ? { produce: true as const } : {}),
+      ...(req.review && req.review !== "steps" ? { review: req.review } : {}),
     },
   };
 }
@@ -394,6 +401,11 @@ export function runSettings(config: RunConfig): Array<{ label: string; value: st
     ...(config.labStudyId ? [{ label: "Lab study", value: config.labStudyId }] : []),
     ...(config.trialBatch ? [{ label: "Batch trial", value: `${config.trialBatch.index} of ${config.trialBatch.total}` }] : []),
     ...(config.workflow ? [{ label: "Workflow", value: workflowText(config.workflow) }] : []),
-    ...(executorsText(config.executors) ? [{ label: "Muse", value: executorsText(config.executors) as string }] : []),
+    ...(config.produce
+      ? [{ label: "Muse", value: "Muse produces the whole video in one task" }]
+      : executorsText(config.executors)
+        ? [{ label: "Muse", value: executorsText(config.executors) as string }]
+        : []),
+    { label: "Review", value: REVIEW_MODE_LABEL[config.review ?? "steps"] },
   ];
 }
