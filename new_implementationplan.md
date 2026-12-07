@@ -209,9 +209,11 @@ npm run build                                          ->  (lihat catatan PR)
 ### 4.4 Cara memverifikasi sendiri
 
 ```bash
-npm ci
+# CI memakai: if [ -f package-lock.json ]; then npm ci; else npm install; fi
+# Repo ini tidak menyimpan lockfile, jadi pakai npm install. Node di CI: 24.
+npm install
 node --test apps/portal/lib/studio/agent-run.test.ts
-npm run test:unit && npm run typecheck && npm run build
+npm run test:unit && npm run test:worker && npm run typecheck && npm run build
 ```
 
 ---
