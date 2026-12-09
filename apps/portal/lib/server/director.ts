@@ -259,7 +259,12 @@ export async function startRun(
     labTrial?: boolean;
     /** One run of a batch trial (trial-batch.ts), recorded on the run. */
     trialBatch?: TrialBatch;
-    userId: string;
+    /** The person starting the run. Null when an agent key did (see agentKeyId); the audit row then names the key. */
+    userId: string | null;
+    /** The agent API key that started the run, recorded on the run and in the audit detail. */
+    agentKeyId?: string;
+    /** The caller's retry key; with agentKeyId the database allows one run per pair. */
+    idempotencyKey?: string;
   },
 ): Promise<StartResult> {
   try {
@@ -331,15 +336,15 @@ export async function startRun(
     const level = toLevel(c.autonomy_level);
     const runId = await sql.begin(async (tx) => {
       const [row] = await tx`
-        INSERT INTO pipeline_runs (channel_id, template_id, template_version, topic, autonomy_level, config, production_id)
-        VALUES (${input.channelId}, ${tpl.id}, ${tpl.version}, ${topic}, ${level}, ${json(config)}::text::jsonb, ${productionId})
+        INSERT INTO pipeline_runs (channel_id, template_id, template_version, topic, autonomy_level, config, production_id, agent_key_id, idempotency_key)
+        VALUES (${input.channelId}, ${tpl.id}, ${tpl.version}, ${topic}, ${level}, ${json(config)}::text::jsonb, ${productionId}, ${input.agentKeyId ?? null}, ${input.idempotencyKey ?? null})
         RETURNING id
       `;
       const id = row.id as string;
       await insertPending(tx, id, "idea", "", 0);
       return id;
     });
-    await safeAudit({ userId: input.userId, action: "run.start", target: runId, detail: { channelId: input.channelId, templateId: template.id, format: input.format, language: config.language, purposes: config.purposes, themeSource: config.themeSource, stylePack: config.stylePack, recipe: flow.workflow.recipe, ...(config.labStudyId ? { labStudyId: config.labStudyId } : {}), ...(config.trialBatch ? { trialBatch: config.trialBatch } : {}) } });
+    await safeAudit({ userId: input.userId, action: "run.start", target: runId, detail: { ...(input.agentKeyId ? { agentKeyId: input.agentKeyId } : {}), channelId: input.channelId, templateId: template.id, format: input.format, language: config.language, purposes: config.purposes, themeSource: config.themeSource, stylePack: config.stylePack, recipe: flow.workflow.recipe, ...(config.labStudyId ? { labStudyId: config.labStudyId } : {}), ...(config.trialBatch ? { trialBatch: config.trialBatch } : {}) } });
     return { ok: true, runId };
   } catch (err) {
     console.error("startRun failed", err);

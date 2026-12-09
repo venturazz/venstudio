@@ -21,6 +21,8 @@ import { runSkillCheck, scanCapabilities } from "@/lib/server/capabilities.ts";
 import { makerLine, PROVIDER_NAME_MAX, refusedIssue } from "@/lib/studio/asset-plan.ts";
 import { saveProviderTerms } from "@/lib/server/provider-terms.ts";
 import { advanceRun, recheckTermsReviews } from "@/lib/server/director.ts";
+import { createAgentKey, revokeAgentKey } from "@/lib/server/agent-keys.ts";
+import { AGENT_KEY_NAME_MAX, AGENT_TIERS } from "@/lib/studio/agent-keys.ts";
 import { listProviderTerms } from "@/lib/server/executors/persist.ts";
 
 function raw(fd: FormData, key: string) {
@@ -233,5 +235,29 @@ export async function scanCapabilitiesNow() {
 export async function checkHermesSkills() {
   await requireUser("editor");
   await runSkillCheck();
+  revalidatePath("/settings");
+}
+
+export type AgentKeyState = { error?: string; name?: string; secret?: string } | undefined;
+
+const agentKeySchema = z.object({
+  name: z.string().min(1, "Give the key a name, e.g. Claude desktop").max(AGENT_KEY_NAME_MAX),
+  tier: z.enum(AGENT_TIERS),
+});
+
+/** Owner makes an agent API key. The secret goes back in the state once and is not stored anywhere readable. */
+export async function createAgentKeyAction(_prev: AgentKeyState, fd: FormData): Promise<AgentKeyState> {
+  const owner = await requireUser("owner");
+  const p = agentKeySchema.safeParse({ name: str(fd, "name", AGENT_KEY_NAME_MAX), tier: str(fd, "tier", 10) });
+  if (!p.success) return { error: p.error.issues[0]?.message ?? "Invalid input" };
+  const made = await createAgentKey({ name: p.data.name, tier: p.data.tier, createdBy: owner.id });
+  revalidatePath("/settings");
+  return { name: p.data.name, secret: made.secret };
+}
+
+export async function revokeAgentKeyAction(id: string) {
+  const owner = await requireUser("owner");
+  if (!z.uuid().safeParse(id).success) return;
+  await revokeAgentKey(id, owner.id);
   revalidatePath("/settings");
 }

@@ -3,7 +3,7 @@
 import { useActionState } from "react";
 import { Alert, Field, Input, Select } from "@/components/ui.tsx";
 import { CopyButton, SubmitButton } from "@/components/client.tsx";
-import { addUser, changePassword, confirmTotp, disableTotp, startTotp } from "./actions.ts";
+import { addUser, changePassword, confirmTotp, createAgentKeyAction, disableTotp, startTotp } from "./actions.ts";
 
 export function PasswordForm() {
   const [state, action] = useActionState(changePassword, undefined);
@@ -127,6 +127,37 @@ export function AddUserForm() {
         </Field>
       </div>
       <SubmitButton pendingLabel="Adding…">Add user</SubmitButton>
+    </form>
+  );
+}
+
+export function AgentKeyForm() {
+  const [state, action] = useActionState(createAgentKeyAction, undefined);
+  return (
+    <form action={action} className="space-y-4">
+      {state?.error && <Alert tone="danger">{state.error}</Alert>}
+      {state?.secret && (
+        <Alert tone="ok">
+          <p>Key for {state.name}. Copy it now, it is not shown again:</p>
+          <code className="mt-1 block break-all font-mono">{state.secret}</code>
+          <div className="mt-2">
+            <CopyButton value={state.secret} label="Copy key" />
+          </div>
+        </Alert>
+      )}
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field label="Name" htmlFor="k-name">
+          <Input id="k-name" name="name" required maxLength={80} placeholder="Claude desktop" />
+        </Field>
+        <Field label="Tier" htmlFor="k-tier">
+          <Select id="k-tier" name="tier" defaultValue="read">
+            <option value="read">Read (look at runs and status)</option>
+            <option value="generate">Generate (also start videos)</option>
+            <option value="staff">Staff (also approve and decide)</option>
+          </Select>
+        </Field>
+      </div>
+      <SubmitButton pendingLabel="Creating…">Create key</SubmitButton>
     </form>
   );
 }
