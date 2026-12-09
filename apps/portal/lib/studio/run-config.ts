@@ -17,6 +17,8 @@ import { executorsText, museThinkingExecutors, parseStageExecutors, type StageEx
 
 /** The brief the owner may type. Empty means Hermes picks ideas from the channel plan. */
 export const MAX_BRIEF_CHARS = 2000;
+/** The creative direction a thinking agent hands Muse with the brief (DIRECTION.md). Longer than a brief: it holds options. */
+export const MAX_DIRECTION_CHARS = 6000;
 export const MAX_PURPOSES = 7;
 export const MAX_SUBTITLES = 20;
 
@@ -115,6 +117,11 @@ export interface RunConfig {
   produce?: true;
   /** How much of the run the owner reviews (review-mode.ts; additive). Absent: every step, as before. */
   review?: ReviewMode;
+  /**
+   * Creative direction from a thinking agent (additive): angles, tensions and references for a produce run, sent to Muse
+   * as DIRECTION.md beside BRIEF.md. Options, not a recipe. Absent: no DIRECTION.md.
+   */
+  direction?: string;
 }
 
 const STUDY_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -159,7 +166,14 @@ export function parseRunConfig(raw: unknown): RunConfig {
     ...executorsOf(c.executors),
     ...(c.produce === true ? { produce: true as const } : {}),
     ...(parseReviewMode(c.review) ? { review: parseReviewMode(c.review) } : {}),
+    ...directionOf(c.direction),
   };
+}
+
+/** A stored direction, kept only when it has text; cut to the limit so an old or hand-edited row cannot exceed it. */
+function directionOf(raw: unknown): { direction?: string } {
+  const d = typeof raw === "string" ? raw.trim().slice(0, MAX_DIRECTION_CHARS) : "";
+  return d ? { direction: d } : {};
 }
 
 function executorsOf(raw: unknown): { executors?: StageExecutors } {
@@ -215,6 +229,8 @@ export interface RunRequest {
   why?: string;
   /** How much the owner reviews (review-mode.ts). Absent: every step. */
   review?: ReviewMode;
+  /** Creative direction for a produce run (MAX_DIRECTION_CHARS); ignored unless Muse produces the video. */
+  direction?: string;
 }
 
 export type RunConfigResult = { ok: true; config: RunConfig } | { ok: false; error: string };
@@ -274,6 +290,8 @@ export function buildRunConfig(req: RunRequest, channel: { category: string | nu
       ...(req.thinkOnMuse || req.produceOnMuse ? { executors: museThinkingExecutors() } : {}),
       ...(req.produceOnMuse ? { produce: true as const } : {}),
       ...(req.review && req.review !== "steps" ? { review: req.review } : {}),
+      // Only a produce run has a task to carry it; on other runs it would be stored and never read.
+      ...(req.produceOnMuse ? directionOf(req.direction) : {}),
     },
   };
 }
@@ -402,7 +420,7 @@ export function runSettings(config: RunConfig): Array<{ label: string; value: st
     ...(config.trialBatch ? [{ label: "Batch trial", value: `${config.trialBatch.index} of ${config.trialBatch.total}` }] : []),
     ...(config.workflow ? [{ label: "Workflow", value: workflowText(config.workflow) }] : []),
     ...(config.produce
-      ? [{ label: "Muse", value: "Muse produces the whole video in one task" }]
+      ? [{ label: "Muse", value: config.direction ? "Muse produces the whole video in one task, with creative direction" : "Muse produces the whole video in one task" }]
       : executorsText(config.executors)
         ? [{ label: "Muse", value: executorsText(config.executors) as string }]
         : []),

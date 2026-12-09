@@ -524,6 +524,7 @@ async function produceStage(run: RunInfo, st: StageRow, template: Template, ctx:
     const memory = await readMuseMemory(run.channelId, template.styleId).catch(() => null);
     const jobId = await startMuseProduce({
       notes: produceNotesMarkdown(memory),
+      direction: run.config.direction,
       runId: run.id,
       channelId: run.channelId,
       project: run.topic || "VenStudio video",

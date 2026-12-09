@@ -6,6 +6,7 @@ import {
   defaultThemeFor,
   engineView,
   MAX_BRIEF_CHARS,
+  MAX_DIRECTION_CHARS,
   NO_THEME,
   parseRunConfig,
   prefillFromProduction,
@@ -272,4 +273,25 @@ test("the sound answers ride from the form to the stored config, and an old run 
   assert.deepEqual(back.sound, { bed: "none", sfx: "rich", ambience: false });
   // A run started before sound existed gets the reference mix, not silence and not a missing field.
   assert.deepEqual(parseRunConfig({ format: "short" }).sound, { bed: "auto", sfx: "sparse", ambience: true });
+});
+
+test("direction round-trips through buildRunConfig and parseRunConfig, only on a produce run", () => {
+  const r = buildRunConfig({ ...base, produceOnMuse: true, direction: "  Angle A: the toll road.\nAngle B: the milestone.  " }, { category: null }, tpl);
+  assert.ok(r.ok);
+  if (!r.ok) return;
+  assert.equal(r.config.direction, "Angle A: the toll road.\nAngle B: the milestone.");
+  assert.equal(parseRunConfig(JSON.parse(JSON.stringify(r.config))).direction, r.config.direction);
+  assert.ok(runSettings(r.config).some((x) => x.label === "Muse" && /direction/.test(x.value)));
+  // Not a produce run: nothing reads it, so it is not stored.
+  const other = buildRunConfig({ ...base, direction: "x" }, { category: null }, tpl);
+  assert.ok(other.ok && other.config.direction === undefined);
+});
+
+test("direction is cut to the limit and blank or absent means none", () => {
+  const r = buildRunConfig({ ...base, produceOnMuse: true, direction: "d".repeat(MAX_DIRECTION_CHARS + 50) }, { category: null }, tpl);
+  assert.ok(r.ok);
+  if (r.ok) assert.equal(r.config.direction?.length, MAX_DIRECTION_CHARS);
+  assert.equal(parseRunConfig({ direction: "   " }).direction, undefined);
+  assert.equal(parseRunConfig({ direction: 5 }).direction, undefined);
+  assert.equal(parseRunConfig({}).direction, undefined);
 });
