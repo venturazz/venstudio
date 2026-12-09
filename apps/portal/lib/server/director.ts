@@ -1218,7 +1218,8 @@ export async function decideReview(input: {
   decision: ReviewDecision;
   note: string;
   ideaIndex?: number;
-  userId: string;
+  /** The person deciding. Null when an agent key steers a run (steer_run): decided_by stays empty and the audit row has no user. */
+  userId: string | null;
   /** Approve anyway is the owner's alone; the action checks the role too. */
   isOwner?: boolean;
 }): Promise<DecideResult> {

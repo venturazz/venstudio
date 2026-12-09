@@ -1,0 +1,361 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  canSeeRun,
+  createToolbox,
+  decideIdempotency,
+  fingerprintOfArgs,
+  fingerprintOfStored,
+  fitStillSizes,
+  handleMcp,
+  isSettledStatus,
+  mapRunStatus,
+  MAX_MCP_BODY_BYTES,
+  MAX_WAIT_SECONDS,
+  parseMcpBody,
+  pickStills,
+  shapeRunResult,
+  startErrorStatus,
+  steerRefusal,
+  TOOL_NAMES,
+  ToolError,
+  toolsForTier,
+  validateProduceArgs,
+  validateResultArgs,
+  validateSteerArgs,
+  validateStatusArgs,
+  waitForStatus,
+  type ProduceArgs,
+  type ResultInput,
+  type ToolContext,
+  type ToolHandlers,
+  type ToolOutput,
+} from "./agent-mcp.ts";
+
+const CHANNEL = "123e4567-e89b-42d3-a456-426614174000";
+const RUN = "223e4567-e89b-42d3-a456-426614174001";
+
+const GOOD = { channel_id: CHANNEL, style_id: "html-page-news", format: "short", language: "en", brief: "Why bridges hum in the wind", idempotency_key: "vid-1" };
+
+function ctx(tier: ToolContext["tier"]): ToolContext {
+  return { keyId: "k1", keyName: "hermes", tier, inlineImages: true };
+}
+
+function handlers(log: string[] = []): ToolHandlers {
+  const out = (name: string): Promise<ToolOutput> => {
+    log.push(name);
+    return Promise.resolve({ value: { called: name } });
+  };
+  return {
+    list_channels: () => out("list_channels"),
+    list_styles: () => out("list_styles"),
+    produce_video: () => out("produce_video"),
+    run_status: () => out("run_status"),
+    run_result: () => Promise.resolve({ value: { called: "run_result" }, images: [{ data: "AAAA", mimeType: "image/jpeg" }] }),
+    steer_run: () => out("steer_run"),
+  };
+}
+
+// --- registry and tiers
+
+test("there is no approve, publish or cancel tool", () => {
+  assert.deepEqual([...TOOL_NAMES].sort(), ["list_channels", "list_styles", "produce_video", "run_result", "run_status", "steer_run"]);
+  for (const n of TOOL_NAMES) assert.ok(!/approve|publish|cancel/.test(n));
+});
+
+test("a read key lists only what it can call; generate and staff list all", () => {
+  assert.deepEqual(toolsForTier("read").map((s) => s.name), ["list_channels", "list_styles", "run_status", "run_result"]);
+  assert.equal(toolsForTier("generate").length, TOOL_NAMES.length);
+  assert.equal(toolsForTier("staff").length, TOOL_NAMES.length);
+});
+
+test("a read key calling produce_video or steer_run gets 403 and the handler does not run", async () => {
+  const log: string[] = [];
+  const box = createToolbox(handlers(log), ctx("read"));
+  await assert.rejects(box.call("produce_video", GOOD), (e: unknown) => e instanceof ToolError && e.status === 403);
+  await assert.rejects(box.call("steer_run", { run_id: RUN, note: "x" }), (e: unknown) => e instanceof ToolError && e.status === 403);
+  assert.deepEqual(log, []);
+});
+
+test("unknown tool is 404 and bad arguments are 422 with the issues", async () => {
+  const box = createToolbox(handlers(), ctx("generate"));
+  await assert.rejects(box.call("nope", {}), (e: unknown) => e instanceof ToolError && e.status === 404);
+  await assert.rejects(box.call("produce_video", { ...GOOD, format: "huge" }), (e: unknown) => e instanceof ToolError && e.status === 422 && (e.details ?? []).some((d) => d.includes("format")));
+  const ok = await box.call("list_channels", {});
+  assert.deepEqual(ok.value, { called: "list_channels" });
+});
+
+// --- argument checks
+
+test("produce arguments: defaults, trimming and every refusal", () => {
+  const ok = validateProduceArgs({ ...GOOD, brief: "  hello  ", direction: "  angles  " });
+  assert.ok(ok.ok);
+  if (ok.ok) {
+    assert.equal(ok.value.review, "final");
+    assert.equal(ok.value.brief, "hello");
+    assert.equal(ok.value.direction, "angles");
+    assert.equal(ok.value.durationSec, undefined);
+  }
+  const bad = validateProduceArgs({ channel_id: "x", style_id: "A B", format: "x", language: "zz", brief: "", direction: "d".repeat(6001), review: "all", idempotency_key: "has space", extra: 1, duration_sec: 1.5 });
+  assert.ok(!bad.ok);
+  if (!bad.ok) {
+    const text = bad.issues.join("|");
+    for (const w of ["channel_id", "style_id", "format", "language", "brief", "direction", "review", "idempotency_key", "extra", "duration_sec"]) assert.ok(text.includes(w), w);
+  }
+  assert.ok(!validateProduceArgs({ ...GOOD, idempotency_key: undefined }).ok);
+});
+
+test("run references need a run id or a code; wait_seconds is capped, not refused", () => {
+  assert.ok(!validateResultArgs({}).ok);
+  assert.ok(!validateResultArgs({ run_id: "nope" }).ok);
+  assert.ok(!validateResultArgs({ code: "run 5" }).ok);
+  assert.ok(validateResultArgs({ code: "vs-42" }).ok);
+  const s = validateStatusArgs({ run_id: RUN, wait_seconds: 9999 });
+  assert.ok(s.ok && s.value.waitSeconds === MAX_WAIT_SECONDS);
+  const d = validateStatusArgs({ run_id: RUN });
+  assert.ok(d.ok && d.value.waitSeconds === 0);
+  assert.ok(!validateStatusArgs({ run_id: RUN, wait_seconds: -1 }).ok);
+  assert.ok(!validateSteerArgs({ run_id: RUN, note: "  " }).ok);
+  assert.ok(!validateSteerArgs({ run_id: RUN, note: "x".repeat(1001) }).ok);
+  assert.ok(validateSteerArgs({ code: "VS-0001", note: "At 0:12 the caption covers the chart" }).ok);
+});
+
+// --- JSON-RPC
+
+test("initialize negotiates a protocol and carries the instructions", async () => {
+  const box = createToolbox(handlers(), ctx("generate"));
+  const r = await handleMcp({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26" } }, box);
+  assert.equal(r.status, 200);
+  const res = (r.body as { result: Record<string, unknown> }).result;
+  assert.equal(res.protocolVersion, "2025-03-26");
+  assert.match(String(res.instructions), /list_channels/);
+  assert.match(String(res.instructions), /steer_run/);
+  const other = await handleMcp({ jsonrpc: "2.0", id: 2, method: "initialize", params: { protocolVersion: "1999-01-01" } }, box);
+  assert.equal(((other.body as { result: { protocolVersion: string } }).result).protocolVersion, "2025-11-25");
+});
+
+test("ping, tools/list, unknown method, notifications and invalid requests", async () => {
+  const box = createToolbox(handlers(), ctx("read"));
+  assert.deepEqual((await handleMcp({ jsonrpc: "2.0", id: 1, method: "ping" }, box)).body, { jsonrpc: "2.0", id: 1, result: {} });
+  const list = (await handleMcp({ jsonrpc: "2.0", id: 2, method: "tools/list" }, box)).body as { result: { tools: Array<{ name: string; inputSchema: unknown }> } };
+  assert.deepEqual(list.result.tools.map((t) => t.name), ["list_channels", "list_styles", "run_status", "run_result"]);
+  assert.ok(list.result.tools.every((t) => typeof t.inputSchema === "object"));
+  const nf = await handleMcp({ jsonrpc: "2.0", method: "notifications/initialized" }, box);
+  assert.deepEqual(nf, { status: 202, body: null });
+  const unknown = (await handleMcp({ jsonrpc: "2.0", id: 3, method: "resources/list" }, box)).body as { error: { code: number } };
+  assert.equal(unknown.error.code, -32601);
+  const invalid = (await handleMcp({ id: 4 }, box)).body as { error: { code: number } };
+  assert.equal(invalid.error.code, -32600);
+  assert.equal((await handleMcp([], box)).status, 400);
+  const noName = (await handleMcp({ jsonrpc: "2.0", id: 5, method: "tools/call", params: {} }, box)).body as { error: { code: number } };
+  assert.equal(noName.error.code, -32602);
+});
+
+test("tools/call returns text and image content; tool errors come back as isError results", async () => {
+  const box = createToolbox(handlers(), ctx("read"));
+  const okRes = (await handleMcp({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "run_result", arguments: { run_id: RUN } } }, box)).body as { result: { content: Array<Record<string, unknown>>; isError?: boolean } };
+  assert.equal(okRes.result.isError, undefined);
+  assert.equal(okRes.result.content[0]!.type, "text");
+  assert.deepEqual(okRes.result.content[1], { type: "image", data: "AAAA", mimeType: "image/jpeg" });
+  const denied = (await handleMcp({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "produce_video", arguments: GOOD } }, box)).body as { result: { isError: boolean; content: Array<{ text: string }> } };
+  assert.equal(denied.result.isError, true);
+  assert.match(denied.result.content[0]!.text, /generate key/);
+  const invalid = (await handleMcp({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "run_status", arguments: {} } }, box)).body as { result: { isError: boolean; content: Array<{ text: string }> } };
+  assert.equal(invalid.result.isError, true);
+  assert.match(invalid.result.content[0]!.text, /run_id or code/);
+});
+
+test("an unexpected handler failure does not leak its message", async () => {
+  const h = handlers();
+  h.list_channels = () => Promise.reject(new Error("password=hunter2 at db"));
+  const box = createToolbox(h, ctx("read"));
+  const r = (await handleMcp({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_channels", arguments: {} } }, box)).body as { result: { isError: boolean; content: Array<{ text: string }> } };
+  assert.equal(r.result.isError, true);
+  assert.ok(!r.result.content[0]!.text.includes("hunter2"));
+});
+
+test("a batch answers every request with an id and drops notifications", async () => {
+  const box = createToolbox(handlers(), ctx("read"));
+  const r = await handleMcp([{ jsonrpc: "2.0", id: 1, method: "ping" }, { jsonrpc: "2.0", method: "notifications/initialized" }, { jsonrpc: "2.0", id: 2, method: "ping" }], box);
+  assert.equal(r.status, 200);
+  assert.equal((r.body as unknown[]).length, 2);
+  const only = await handleMcp([{ jsonrpc: "2.0", method: "notifications/cancelled" }], box);
+  assert.equal(only.status, 202);
+});
+
+test("the body cap and JSON parse errors", () => {
+  assert.equal(parseMcpBody("{bad").ok, false);
+  const big = parseMcpBody(JSON.stringify({ x: "a".repeat(MAX_MCP_BODY_BYTES) }));
+  assert.ok(!big.ok && big.status === 413);
+  const declared = parseMcpBody("{}", MAX_MCP_BODY_BYTES + 1);
+  assert.ok(!declared.ok && declared.status === 413);
+  const ok = parseMcpBody('{"jsonrpc":"2.0"}');
+  assert.ok(ok.ok);
+  const bad = parseMcpBody("{bad");
+  assert.ok(!bad.ok && bad.status === 400);
+});
+
+// --- idempotency
+
+const ARGS: ProduceArgs = { channelId: CHANNEL, styleId: "html-page-news", format: "short", language: "en", brief: "Bridges", review: "final", idempotencyKey: "k" };
+const STORED_CONFIG = { format: "short", language: "en", durationSec: 45, styleId: "html-page-news", topicHint: "Bridges", brief: { topic: "Bridges" }, review: "final" };
+
+test("the same request replays, a new key starts, a different request conflicts", () => {
+  const stored = fingerprintOfStored(CHANNEL, STORED_CONFIG);
+  assert.equal(decideIdempotency(fingerprintOfArgs(ARGS), null).kind, "start");
+  assert.equal(decideIdempotency(fingerprintOfArgs(ARGS), stored).kind, "replay");
+  // The stored length is the default the studio picked; an unset length matches it, a different asked one does not.
+  assert.equal(decideIdempotency(fingerprintOfArgs({ ...ARGS, durationSec: 45 }), stored).kind, "replay");
+  assert.equal(decideIdempotency(fingerprintOfArgs({ ...ARGS, durationSec: 60 }), stored).kind, "conflict");
+  assert.equal(decideIdempotency(fingerprintOfArgs({ ...ARGS, brief: "Tunnels" }), stored).kind, "conflict");
+  assert.equal(decideIdempotency(fingerprintOfArgs({ ...ARGS, direction: "Try an angle" }), stored).kind, "conflict");
+  assert.equal(decideIdempotency(fingerprintOfArgs({ ...ARGS, channelId: "323e4567-e89b-42d3-a456-426614174002" }), stored).kind, "conflict");
+  const c = decideIdempotency(fingerprintOfArgs({ ...ARGS, review: "none" }), stored);
+  assert.ok(c.kind === "conflict" && /idempotency_key/.test(c.message));
+});
+
+test("review steps is stored as absent and still matches", () => {
+  const { review: _r, ...rest } = STORED_CONFIG;
+  const stored = fingerprintOfStored(CHANNEL, rest);
+  assert.equal(decideIdempotency(fingerprintOfArgs({ ...ARGS, review: "steps" }), stored).kind, "replay");
+  assert.equal(decideIdempotency(fingerprintOfArgs({ ...ARGS, review: "steps", direction: "  " }), stored).kind, "replay");
+});
+
+test("startRun refusals map to 503, 404, 500 or 422", () => {
+  assert.equal(startErrorStatus("Muse cannot produce this video yet. Set MUSE_AGENT_TASKS=1 on the portal"), 503);
+  assert.equal(startErrorStatus("Muse cannot do the thinking yet. x"), 503);
+  assert.equal(startErrorStatus("Unknown channel"), 404);
+  assert.equal(startErrorStatus("Could not start the run: boom"), 500);
+  assert.equal(startErrorStatus("This style does not make long videos"), 422);
+});
+
+// --- status
+
+const st = (stage: string, state: string, extra: Partial<{ attempt: number; error: string | null; waitText: string | null }> = {}) => ({ stage, state, attempt: 1, error: null, waitText: null, ...extra });
+
+test("status mapping for each run state", () => {
+  assert.equal(mapRunStatus({ runState: "running", stages: [st("idea", "pending")], openReview: null }).status, "pending");
+  const waitMuse = mapRunStatus({ runState: "running", stages: [st("idea", "pending", { waitText: "Waiting for a Muse worker to take the video" })], openReview: null });
+  assert.equal(waitMuse.status, "working");
+  assert.match(waitMuse.message, /Muse worker/);
+  const working = mapRunStatus({ runState: "running", stages: [st("idea", "passed"), st("research", "passed"), st("script", "passed"), st("html-design", "running")], openReview: null });
+  assert.deepEqual([working.status, working.stage], ["working", "html-design"]);
+  assert.match(working.message, /HTML design/);
+  const review = mapRunStatus({ runState: "waiting-human", stages: [st("render", "waiting-human")], openReview: { stage: "render", kind: "approval", detail: "Muse made it" } });
+  assert.deepEqual([review.status, review.stage], ["waiting_review", "render"]);
+  assert.match(review.message, /ready for review/);
+  const gate = mapRunStatus({ runState: "waiting-human", stages: [], openReview: { stage: "qc", kind: "gate-failure", detail: "clipping" } });
+  assert.match(gate.message, /did not pass/);
+  const err = mapRunStatus({ runState: "waiting-human", stages: [], openReview: { stage: "voice", kind: "stage-error", detail: "x" } });
+  assert.match(err.message, /error/);
+  assert.equal(mapRunStatus({ runState: "done", stages: [st("qc", "passed")], openReview: null }).status, "done");
+  assert.equal(mapRunStatus({ runState: "cancelled", stages: [], openReview: null }).status, "cancelled");
+  const failed = mapRunStatus({ runState: "failed", stages: [st("render", "failed", { error: "worker lost" })], openReview: null });
+  assert.deepEqual([failed.status, failed.stage], ["failed", "render"]);
+  assert.match(failed.message, /worker lost/);
+  assert.ok(failed.message.length < 300);
+});
+
+test("settled statuses and the wait loop", async () => {
+  assert.equal(isSettledStatus("working"), false);
+  assert.equal(isSettledStatus("waiting_review"), true);
+  assert.equal(isSettledStatus("failed"), true);
+  let t = 0;
+  const reads: string[] = [];
+  const seq: Array<{ status: "pending" | "working" | "done" }> = [{ status: "pending" }, { status: "working" }, { status: "done" }, { status: "done" }];
+  const r = await waitForStatus(async () => { const x = seq.shift()!; reads.push(x.status); return x; }, { maxMs: 30_000, intervalMs: 2500, sleep: async (ms) => { t += ms; }, now: () => t });
+  assert.equal(r.status, "done");
+  assert.equal(reads.length, 3);
+  assert.equal(t, 5000);
+  // Never settles: stops at the cap instead of looping forever.
+  let t2 = 0;
+  let n = 0;
+  const w = await waitForStatus(async () => { n++; return { status: "working" as const }; }, { maxMs: 10_000, intervalMs: 2500, sleep: async (ms) => { t2 += ms; }, now: () => t2 });
+  assert.equal(w.status, "working");
+  assert.equal(n, 5);
+  // wait 0: one read.
+  let m = 0;
+  await waitForStatus(async () => { m++; return { status: "working" as const }; }, { maxMs: 0, sleep: async () => {}, now: () => 0 });
+  assert.equal(m, 1);
+});
+
+// --- result
+
+const RESULT: ResultInput = {
+  run: { id: RUN, code: "VS-0042", topic: "Bridges", channelName: "Odd Facts", format: "short", language: "en", durationSec: 45, styleId: "html-page-news", direction: "Try a quiet angle" },
+  status: { status: "waiting_review", stage: "render", message: "ready" },
+  produce: {
+    idea: { title: "Why bridges hum", angle: "wind", why: "curious" },
+    script: "Bridges hum.",
+    design: { note: "n", scenes: [{ beat: "hook", seconds: 5, caption: "Bridges hum." }] },
+    note: "I took the second angle and dropped the first.",
+    sources: [{ claim: "c", url: "https://example.org" }],
+    skillsUsed: [{ id: "kinetic-type", how: "pacing" }],
+    memory: "keep captions short",
+  },
+  preview: { stills: [{ artifactId: "a1", atSec: 1 }, { artifactId: "a2", atSec: 9 }], consoleErrors: [], blocked: [], failed: null },
+  qc: [{ gate: "G-technical", passed: true, score: 96, issues: [] }],
+  review: { open: { id: "r1", stage: "render", kind: "approval", summary: "Muse produced it" }, lastDecision: null },
+};
+
+test("result shaping, inline and as links", () => {
+  const stills = pickStills(RESULT.preview!.stills);
+  const inline = shapeRunResult(RESULT, { sentStills: stills, skippedStills: 0, inline: true }) as Record<string, any>;
+  assert.equal(inline.code, "VS-0042");
+  assert.equal(inline.idea.title, "Why bridges hum");
+  assert.equal(inline.narration_script, "Bridges hum.");
+  assert.equal(inline.scenes[0].caption, "Bridges hum.");
+  assert.equal(inline.measure.verified, true);
+  assert.equal(inline.review.can_steer, true);
+  assert.match(inline.stills_note, /2 preview stills follow as images/);
+  assert.equal(inline.stills[0].download_path, undefined);
+  const rest = shapeRunResult(RESULT, { sentStills: stills, skippedStills: 0, inline: false }) as Record<string, any>;
+  assert.equal(rest.stills[0].download_path, "/api/artifacts/a1");
+  assert.ok(!JSON.stringify(inline).includes("base64"));
+});
+
+test("result with no produce output and no stills says so", () => {
+  const empty = shapeRunResult({ ...RESULT, produce: null, preview: null, qc: [], review: { open: null, lastDecision: null }, status: { status: "working", stage: "idea", message: "w" } }, { sentStills: [], skippedStills: 0, inline: true }) as Record<string, any>;
+  assert.equal(empty.idea, null);
+  assert.deepEqual(empty.scenes, []);
+  assert.equal(empty.measure, null);
+  assert.match(empty.stills_note, /No preview stills/);
+  assert.equal(empty.review.state, "none");
+  assert.equal(empty.review.can_steer, false);
+  const noneSent = shapeRunResult(RESULT, { sentStills: [], skippedStills: 2, inline: true }) as Record<string, any>;
+  assert.match(noneSent.stills_note, /none was sent/);
+});
+
+test("a preview with errors is not verified", () => {
+  const r = shapeRunResult({ ...RESULT, preview: { stills: [{ artifactId: "a", atSec: 1 }], consoleErrors: ["boom"], blocked: [], failed: null } }, { sentStills: [], skippedStills: 0, inline: false }) as Record<string, any>;
+  assert.equal(r.measure.verified, false);
+});
+
+test("stills: at most four spread over time; size caps skip big ones and keep the total", () => {
+  const many = Array.from({ length: 10 }, (_, i) => ({ artifactId: `a${i}`, atSec: i * 3 }));
+  const picked = pickStills(many);
+  assert.equal(picked.length, 4);
+  assert.equal(picked[0]!.artifactId, "a0");
+  assert.equal(picked[3]!.artifactId, "a9");
+  assert.deepEqual(pickStills([{ artifactId: "x", atSec: 5 }, { artifactId: "y", atSec: 1 }]).map((s) => s.artifactId), ["y", "x"]);
+  assert.deepEqual(fitStillSizes([100, 500 * 1024, 0, 300 * 1024]), [true, false, false, true]);
+  assert.deepEqual(fitStillSizes([390 * 1024, 390 * 1024, 390 * 1024, 390 * 1024]), [true, true, true, false]);
+});
+
+// --- steer and visibility
+
+test("steer is refused unless the run waits for review", () => {
+  assert.equal(steerRefusal("waiting-human", { id: "r" }), null);
+  assert.match(steerRefusal("running", null)!, /not waiting for review/);
+  assert.match(steerRefusal("done", null)!, /finished/);
+  assert.match(steerRefusal("cancelled", null)!, /cancelled/);
+  assert.match(steerRefusal("waiting-human", null)!, /waiting_review|not waiting/);
+});
+
+test("staff sees any run, others only their own", () => {
+  assert.equal(canSeeRun("staff", "k1", "k2"), true);
+  assert.equal(canSeeRun("staff", "k1", null), true);
+  assert.equal(canSeeRun("generate", "k1", "k1"), true);
+  assert.equal(canSeeRun("generate", "k1", "k2"), false);
+  assert.equal(canSeeRun("read", "k1", null), false);
+});
