@@ -52,3 +52,14 @@ export async function resolveSuccessor(jobId: string, load: (id: string) => Prom
   }
   return current;
 }
+
+/**
+ * What the lease reaper does with a Muse task it just put back in the queue when making the clone failed. A task a run
+ * waits on must not go back under its old id (the Muse side may never start it again), so it is failed with a clear
+ * error and the run sees the failure. Any other job keeps the plain requeue. Pure.
+ */
+export function cloneFailureOutcome(job: { type: string; payload: Record<string, unknown> }, reason: string): { action: "fail"; error: string } | { action: "requeue" } {
+  if (!clonesOnRetry(job)) return { action: "requeue" };
+  const short = reason.replace(/\s+/g, " ").trim().slice(0, 200) || "unknown error";
+  return { action: "fail", error: `Worker stopped responding and a new attempt could not be created: ${short}` };
+}

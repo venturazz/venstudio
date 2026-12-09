@@ -43,8 +43,12 @@ made by `steer_run` leaves `decided_by` empty. Revoking a key keeps its rows, so
 3. Copy the secret now. It is not shown again.
 4. Put it in the agent's environment, for example as `VENSTUDIO_MCP_TOKEN`.
 
-With no key at all, every call answers 401 with "no keys configured, create one in Settings". The door is closed until
-the owner opens it.
+With no key at all, every call is refused. The door is closed until the owner opens it.
+
+Every call without a usable key gets the same 401 and the same body, whatever the reason: no `Authorization` header, a
+malformed one, an unknown key, a revoked key, or a studio with no keys at all. The message is fixed ("Authentication
+required. Send a valid agent key as a Bearer token. The owner creates keys in Settings > Agent keys."), so an anonymous
+caller cannot tell whether any key exists. A key that is valid but too low for a tool gets 403.
 
 ## Hermes configuration
 
@@ -128,8 +132,16 @@ error or failed its checks also shows as `waiting_review`, with the reason in `m
 `review` (`state`, what it waits on, `can_steer`) and `stills_note`.
 
 On MCP, up to four preview stills follow as image content (JPEG, each under 400 KB, all under 1.2 MB; a larger one is
-skipped and the text says so). On REST, `stills` lists `download_path` values instead. Those paths are `/api/artifacts/<id>`,
-which needs a portal session; an agent key does not open them.
+skipped and the text says so). On REST, `stills` lists `download_path` values instead. Those are
+`/api/agent/artifacts/<id>` (see below), which the same Bearer key opens.
+
+### GET /api/agent/artifacts/<id>
+
+Streams one still (JPEG or PNG) with its content type, for the key in `Authorization: Bearer ...`. The file must be a
+preview still of a run the key may see: its own runs, or any run for a `staff` key. Every other case answers 404 with
+the same body (no such file, a file that is not an image, or a still of another key's run), so a key cannot learn
+whether a file exists. A missing or bad key is the 401 described above. The portal's `/api/artifacts/<id>` still needs a
+browser session and is not for agents.
 
 ### steer_run (generate)
 
@@ -143,9 +155,9 @@ characters. Refused with 409 when the run is not waiting for review (the message
 
 | Where | Code | Meaning |
 | --- | --- | --- |
-| REST | 401 | No key, wrong key, or no keys exist. `WWW-Authenticate: Bearer` is set. |
+| REST | 401 | No usable key, always the same body. `WWW-Authenticate: Bearer` is set. |
 | REST | 403 | The key's tier is too low for this tool. |
-| REST | 404 | Unknown tool, unknown channel, or a run this key cannot see. |
+| REST | 404 | Unknown tool, unknown channel, a run this key cannot see, or a still it may not fetch. |
 | REST | 409 | Idempotency key reused for a different video, or the run is not waiting for review. |
 | REST | 413 | Body larger than 256 KB. |
 | REST | 422 | Bad arguments (the answer lists each problem), or a style Muse cannot produce. |

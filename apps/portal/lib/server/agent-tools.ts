@@ -3,6 +3,7 @@ import { after } from "next/server";
 import { db } from "./db.ts";
 import { audit } from "./audit.ts";
 import { advanceRun, decideReview, startRun } from "./director.ts";
+import { unauthenticatedBody, type AgentTier } from "../studio/agent-keys.ts";
 import { authenticateAgent, findRunByCode, findRunByIdempotency } from "./agent-keys.ts";
 import { ensureSeedTemplates, listTemplates } from "./templates.ts";
 import { skillForPack, styleRegistry } from "./style-packs.ts";
@@ -11,6 +12,7 @@ import { workflowForPack } from "../studio/recipes.ts";
 import { STARTABLE } from "../studio/style-registry.ts";
 import { readProduce } from "../studio/produce.ts";
 import {
+  canReadStill,
   canSeeRun,
   createToolbox,
   decideIdempotency,
@@ -396,11 +398,34 @@ export const agentToolHandlers: ToolHandlers = {
 // ---------------------------------------------------------------------------------------------------------------
 // Doors
 
+/** The 401 for every unauthenticated case, one body, so a caller learns nothing about which keys exist. */
+export function unauthenticatedResponse(): Response {
+  return Response.json(unauthenticatedBody(), { status: 401, headers: { "WWW-Authenticate": 'Bearer realm="venstudio"' } });
+}
+
+/**
+ * The artifact an agent key may fetch, or null (the route answers 404 for both "not found" and "not yours"). It must be a
+ * still of a run's preview stage that the key may see (studio/agent-mcp.ts canReadStill).
+ */
+export async function stillForAgent(artifactId: string, who: { tier: AgentTier; keyId: string }) {
+  const [a] = await db()`SELECT content_type, bytes, sha256, storage_path, name FROM artifacts WHERE id = ${artifactId}`;
+  if (!a) return null;
+  const [run] = await db()`
+    SELECT r.agent_key_id FROM pipeline_stages s JOIN pipeline_runs r ON r.id = s.run_id
+    WHERE s.stage = 'preview' AND s.output->'result'->'stills' @> ${JSON.stringify([{ artifactId }])}::text::jsonb
+    ORDER BY (r.agent_key_id = ${who.keyId}) DESC NULLS LAST LIMIT 1
+  `;
+  const contentType = contentTypeFor(a.name as string, (a.content_type as string | null) ?? null);
+  const runKeyId = run ? ((run.agent_key_id as string | null) ?? null) : undefined;
+  if (!canReadStill({ tier: who.tier, keyId: who.keyId, contentType, runKeyId })) return null;
+  return { content_type: contentType, bytes: a.bytes as number | string | null, sha256: (a.sha256 as string | null) ?? null, storage_path: a.storage_path as string };
+}
+
 /** Checks the bearer key and builds the toolbox for it. Fails closed: no key, a wrong key or no keys at all is 401. */
 export async function agentToolbox(request: Request, inlineImages: boolean): Promise<{ ok: true; box: Toolbox } | { ok: false; response: Response }> {
   const auth = await authenticateAgent(request.headers.get("authorization"));
   if (!auth.ok) {
-    return { ok: false, response: Response.json({ error: auth.reason }, { status: 401, headers: { "WWW-Authenticate": 'Bearer realm="venstudio"' } }) };
+    return { ok: false, response: unauthenticatedResponse() };
   }
   return { ok: true, box: createToolbox(agentToolHandlers, { keyId: auth.keyId, keyName: auth.name, tier: auth.tier, inlineImages }) };
 }

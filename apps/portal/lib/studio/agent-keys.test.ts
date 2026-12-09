@@ -11,6 +11,8 @@ import {
   hashAgentKey,
   isAgentTier,
   parseRunCode,
+  unauthenticatedBody,
+  UNAUTHENTICATED_MESSAGE,
   verifyAgentKey,
 } from "./agent-keys.ts";
 
@@ -79,4 +81,15 @@ test("idempotency keys are short plain text", () => {
   assert.equal(cleanIdempotencyKey("has space"), null);
   assert.equal(cleanIdempotencyKey("x".repeat(129)), null);
   assert.equal(cleanIdempotencyKey(5), null);
+});
+
+test("every unauthenticated case gets the same body and reveals nothing about keys", () => {
+  // The cases (no header, malformed header, unknown, revoked, no keys at all) all end in no usable secret or no match,
+  // and the server answers each with unauthenticatedBody().
+  assert.equal(bearerFromHeader(null), null);
+  assert.equal(bearerFromHeader("Basic abc"), null);
+  assert.equal(bearerFromHeader("Bearer"), null);
+  assert.deepEqual(unauthenticatedBody(), { error: UNAUTHENTICATED_MESSAGE });
+  assert.match(UNAUTHENTICATED_MESSAGE, /Settings > Agent keys/);
+  assert.doesNotMatch(UNAUTHENTICATED_MESSAGE, /no keys|invalid|revoked|unknown|wrong/i);
 });

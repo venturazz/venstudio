@@ -22,9 +22,16 @@ export const AGENT_KEY_PREFIX = "vsk_";
 export const AGENT_KEY_DISPLAY_CHARS = 8;
 export const AGENT_KEY_NAME_MAX = 80;
 
-/** Shown to a caller that presents no usable key. Failing closed: nothing is allowed without a key. */
-export const NO_KEYS_MESSAGE = "no keys configured, create one in Settings";
-export const INVALID_KEY_MESSAGE = "invalid key";
+/**
+ * The one answer to every caller that presents no usable key: no header, a malformed one, an unknown key, a revoked key,
+ * or a studio with no keys at all. It must not differ between these, so an anonymous caller learns nothing about keys.
+ */
+export const UNAUTHENTICATED_MESSAGE = "Authentication required. Send a valid agent key as a Bearer token. The owner creates keys in Settings > Agent keys.";
+
+/** The JSON body of a 401. Pure, and the same for every unauthenticated case. */
+export function unauthenticatedBody(): { error: string } {
+  return { error: UNAUTHENTICATED_MESSAGE };
+}
 
 export function isAgentTier(value: unknown): value is AgentTier {
   return typeof value === "string" && (AGENT_TIERS as readonly string[]).includes(value);

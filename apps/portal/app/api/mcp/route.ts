@@ -4,7 +4,7 @@ import { handleMcp, parseMcpBody } from "@/lib/studio/agent-mcp.ts";
 /**
  * The MCP door for an outside agent (Hermes): JSON-RPC 2.0 over one POST, stateless, JSON responses (docs/agent-mcp.md).
  * Guarded by an agent key (Authorization: Bearer vsk_...), never by a browser session, so it works from a server.
- * No key, or no keys at all, is 401: the route fails closed like the schedule tick. The tools and their rules live in
+ * No usable key is 401 (one body for every case): the route fails closed like the schedule tick. The tools and their rules live in
  * lib/studio/agent-mcp.ts; this file only reads the request and writes the answer.
  */
 export const dynamic = "force-dynamic";

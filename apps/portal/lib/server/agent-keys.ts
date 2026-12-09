@@ -7,8 +7,7 @@ import {
   type AgentTier,
   generateAgentKeySecret,
   hashAgentKey,
-  INVALID_KEY_MESSAGE,
-  NO_KEYS_MESSAGE,
+  UNAUTHENTICATED_MESSAGE,
   bearerFromHeader,
   parseRunCode,
 } from "@/lib/studio/agent-keys.ts";
@@ -78,8 +77,8 @@ export async function revokeAgentKey(id: string, userId: string | null): Promise
 }
 
 /**
- * Checks a request's Authorization header. Fails closed: with no live key at all the answer says how to make one; with
- * keys but a wrong or missing secret it says only "invalid key", so a caller learns nothing about which keys exist.
+ * Checks a request's Authorization header. Fails closed, and every failure gives the same reason (no header, malformed,
+ * unknown, revoked, or no keys at all), so a caller learns nothing about which keys exist.
  * The lookup is by hash, an indexed equality on a value the caller cannot choose a useful prefix of.
  */
 export async function authenticateAgent(authorization: string | null | undefined): Promise<AgentAuth> {
@@ -93,8 +92,7 @@ export async function authenticateAgent(authorization: string | null | undefined
     `;
     if (row) return { ok: true, keyId: row.id as string, name: row.name as string, tier: row.tier as AgentTier };
   }
-  const [live] = await sql`SELECT 1 AS one FROM agent_keys WHERE revoked_at IS NULL LIMIT 1`;
-  return { ok: false, reason: live ? INVALID_KEY_MESSAGE : NO_KEYS_MESSAGE };
+  return { ok: false, reason: UNAUTHENTICATED_MESSAGE };
 }
 
 /** The short code of a run, e.g. "VS-0042". */

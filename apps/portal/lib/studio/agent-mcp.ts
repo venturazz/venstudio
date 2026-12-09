@@ -628,9 +628,20 @@ export interface ResultInput {
   review: { open: { id: string; stage: string; kind: string; summary: string } | null; lastDecision: { state: string; note: string } | null };
 }
 
-/** Where a still can be fetched from by someone with a session. The agent key does not open it. */
+/** Where an agent key can fetch a still from (GET with the Bearer key). /api/artifacts/<id> needs a portal session. */
 export function artifactPath(artifactId: string): string {
-  return `/api/artifacts/${artifactId}`;
+  return `/api/agent/artifacts/${artifactId}`;
+}
+
+/**
+ * Whether a key may fetch an artifact: it must be an image that is a still of a run the key may see (own runs, all for
+ * staff). `runKeyId` is undefined when no run lists the artifact as a still. Anything else is a 404, so a key learns
+ * nothing about files it may not see. Pure.
+ */
+export function canReadStill(o: { tier: AgentTier; keyId: string; contentType: string | null; runKeyId: string | null | undefined }): boolean {
+  if (o.runKeyId === undefined) return false;
+  if (!o.contentType || !o.contentType.toLowerCase().startsWith("image/")) return false;
+  return canSeeRun(o.tier, o.keyId, o.runKeyId);
 }
 
 /** Up to `max` stills spread over the video, in time order, so four frames show the start, middle and end. */

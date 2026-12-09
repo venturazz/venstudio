@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  canReadStill,
   canSeeRun,
   createToolbox,
   decideIdempotency,
@@ -310,7 +311,7 @@ test("result shaping, inline and as links", () => {
   assert.match(inline.stills_note, /2 preview stills follow as images/);
   assert.equal(inline.stills[0].download_path, undefined);
   const rest = shapeRunResult(RESULT, { sentStills: stills, skippedStills: 0, inline: false }) as Record<string, any>;
-  assert.equal(rest.stills[0].download_path, "/api/artifacts/a1");
+  assert.equal(rest.stills[0].download_path, "/api/agent/artifacts/a1");
   assert.ok(!JSON.stringify(inline).includes("base64"));
 });
 
@@ -358,4 +359,18 @@ test("staff sees any run, others only their own", () => {
   assert.equal(canSeeRun("generate", "k1", "k1"), true);
   assert.equal(canSeeRun("generate", "k1", "k2"), false);
   assert.equal(canSeeRun("read", "k1", null), false);
+});
+
+test("an agent key reads only image stills of runs it may see", () => {
+  const base = { tier: "generate" as const, keyId: "k1", contentType: "image/jpeg", runKeyId: "k1" as string | null | undefined };
+  assert.equal(canReadStill(base), true);
+  assert.equal(canReadStill({ ...base, runKeyId: "k2" }), false);
+  assert.equal(canReadStill({ ...base, runKeyId: null }), false);
+  assert.equal(canReadStill({ ...base, runKeyId: undefined }), false);
+  assert.equal(canReadStill({ ...base, tier: "read" }), true);
+  assert.equal(canReadStill({ ...base, tier: "staff", runKeyId: "k2" }), true);
+  assert.equal(canReadStill({ ...base, tier: "staff", runKeyId: null }), true);
+  assert.equal(canReadStill({ ...base, tier: "staff", runKeyId: undefined }), false);
+  assert.equal(canReadStill({ ...base, contentType: "video/mp4" }), false);
+  assert.equal(canReadStill({ ...base, contentType: null }), false);
 });

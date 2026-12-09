@@ -2,7 +2,7 @@ import "server-only";
 import type { Capability, ClaimedJob, JobType } from "@venstudio/protocol";
 import type { Sql, TransactionSql } from "postgres";
 import { db } from "./db.ts";
-import { clonePayload, clonesOnRetry, requeueWouldApply, supersededBy } from "../studio/muse-retry.ts";
+import { cloneFailureOutcome, clonePayload, clonesOnRetry, requeueWouldApply, supersededBy } from "../studio/muse-retry.ts";
 
 /** Lease length. A worker must heartbeat within this window or the job is requeued. */
 export const LEASE_SECONDS = 120;
@@ -152,10 +152,6 @@ async function cloneOnFail(jobId: string, workerId: string, error: string): Prom
   return true;
 }
 
-/**
- * Requeue (or fail) running jobs whose lease expired. Cheap; called on every claim and dashboard load,
- * so no separate scheduler process is needed.
- */
 /** Replaces a job the reaper just requeued by a clone. Skipped when a worker already claimed it: then it runs as it was. */
 async function cloneRequeued(jobId: string): Promise<string | null> {
   return db().begin(async (tx) => {
@@ -164,6 +160,10 @@ async function cloneRequeued(jobId: string): Promise<string | null> {
   });
 }
 
+/**
+ * Requeue (or fail) running jobs whose lease expired. Cheap; called on every claim and dashboard load,
+ * so no separate scheduler process is needed.
+ */
 export async function reapExpiredLeases() {
   const sql = db();
   const rows = await sql`
@@ -176,12 +176,43 @@ export async function reapExpiredLeases() {
     WHERE status = 'running' AND lease_expires_at < now()
     RETURNING id, status, type, payload
   `;
+  const failedIds = new Set<string>();
   for (const r of rows) {
+    if (r.status === "failed") {
+      failedIds.add(r.id);
+      await addJobEvent(r.id, "warn", "Lease expired; out of attempts");
+      continue;
+    }
+    const job = { type: r.type as string, payload: r.payload as Record<string, unknown> };
+    if (!clonesOnRetry(job)) {
+      await addJobEvent(r.id, "warn", "Lease expired; requeued");
+      continue;
+    }
     // A Muse task that went back to the queue is cloned (studio/muse-retry.ts); the clone is the one a worker takes.
-    const cloned = r.status === "queued" && clonesOnRetry({ type: r.type, payload: r.payload }) ? await cloneRequeued(r.id).catch(() => null) : null;
-    await addJobEvent(r.id, "warn", r.status === "failed" ? "Lease expired; out of attempts" : cloned ? `Lease expired; superseded by ${cloned}` : "Lease expired; requeued");
+    try {
+      const cloned = await cloneRequeued(r.id);
+      await addJobEvent(r.id, "warn", cloned ? `Lease expired; superseded by ${cloned}` : "Lease expired; requeued");
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      console.error("reaper could not clone job", r.id, reason);
+      const outcome = cloneFailureOutcome(job, reason);
+      if (outcome.action === "fail") {
+        // Not back under the old id: the Muse side may never start it again. Fail it so the run sees the failure.
+        const failed = await sql`
+          UPDATE jobs SET status = 'failed', error = ${outcome.error}, finished_at = now()
+          WHERE id = ${r.id} AND status = 'queued' RETURNING id
+        `.catch((e: unknown) => {
+          console.error("reaper could not fail job", r.id, e instanceof Error ? e.message : String(e));
+          return [];
+        });
+        if (failed.length > 0) failedIds.add(r.id);
+        await addJobEvent(r.id, "warn", failed.length > 0 ? `Lease expired; clone failed (${reason.slice(0, 200)}); job failed` : `Lease expired; clone failed (${reason.slice(0, 200)}); requeued`);
+      } else {
+        await addJobEvent(r.id, "warn", `Lease expired; clone failed (${reason.slice(0, 200)}); requeued`);
+      }
+    }
   }
-  if (rows.some((r) => r.status === "failed")) {
+  if (failedIds.size > 0) {
     // A job that ran out of attempts never reaches the fail route; write its QC report now. Dynamic import
     // because pipeline.ts imports this module. reconcileQcReports never throws.
     // The dynamic import and the reconcile are guarded: a failure here must never break claimJob. The next

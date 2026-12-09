@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MAX_SUCCESSOR_HOPS, clonePayload, clonesOnRetry, requeueWouldApply, resolveSuccessor, supersededBy } from "./muse-retry.ts";
+import { MAX_SUCCESSOR_HOPS, cloneFailureOutcome, clonePayload, clonesOnRetry, requeueWouldApply, resolveSuccessor, supersededBy } from "./muse-retry.ts";
 import { museProducePayload, museStagePoll } from "./muse-stage.ts";
 
 test("only the Muse tasks a run waits on are cloned on retry", () => {
@@ -63,4 +63,15 @@ test("a cancelled original is not what the stage reports once it has a successor
   assert.deepEqual(museStagePoll({ status: status[id], error: null, createdAt: new Date() }), { kind: "wait", text: "Muse is working on this step" });
   // Without the link a cancelled job is still an error, as before.
   assert.equal(museStagePoll({ status: "cancelled", error: null, createdAt: new Date() }).kind, "error");
+});
+
+test("a Muse task whose clone failed is failed with a clear error, other jobs keep the requeue", () => {
+  const muse = { type: "agent-task", payload: { museStage: "script" } };
+  const out = cloneFailureOutcome(muse, "connection\n terminated");
+  assert.equal(out.action, "fail");
+  assert.equal(out.action === "fail" && out.error, "Worker stopped responding and a new attempt could not be created: connection terminated");
+  assert.deepEqual(cloneFailureOutcome({ type: "agent-task", payload: { museRender: true, museStage: "render" } }, "x"), { action: "requeue" });
+  assert.deepEqual(cloneFailureOutcome({ type: "render", payload: {} }, "x"), { action: "requeue" });
+  const long = cloneFailureOutcome(muse, "e".repeat(900));
+  assert.ok(long.action === "fail" && long.error.length < 300);
 });
