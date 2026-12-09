@@ -2,6 +2,7 @@ import "server-only";
 import { db } from "./db.ts";
 import { cancelJob, createJob } from "./jobs.ts";
 import { museFlagOn, museWorkerFacts, readArtifactText } from "./muse-tasks.ts";
+import { resolveSuccessor } from "../studio/muse-retry.ts";
 import { MUSE_RESULT_MAX_BYTES } from "../studio/muse-task.ts";
 import { skillForPack } from "./style-packs.ts";
 import { skillCapability } from "../agent-skills.ts";
@@ -60,20 +61,28 @@ export async function startMuseProduce(o: { runId: string; channelId: string | n
 }
 
 export type MuseStageState =
-  | { kind: "wait"; text: string; pollSec: number }
-  | { kind: "done"; value: unknown; page: { path: string; text: string }[] | null }
-  | { kind: "error"; error: string };
+  | { kind: "wait"; text: string; pollSec: number; jobId: string }
+  | { kind: "done"; value: unknown; page: { path: string; text: string }[] | null; jobId: string }
+  | { kind: "error"; error: string; jobId: string };
 
-/** Where the task of a waiting stage stands: still going, its checked answer, or why it failed. */
-export async function pollMuseStage(jobId: string, _stage: MuseThinkStage): Promise<MuseStageState> {
+/**
+ * Where the task of a waiting stage stands: still going, its checked answer, or why it failed. A task that was retried
+ * is a new job (studio/muse-retry.ts): the state is the successor's, and `jobId` names the job to wait on from now on,
+ * which the caller stores as the stage's museJobId.
+ */
+export async function pollMuseStage(startJobId: string, _stage: MuseThinkStage): Promise<MuseStageState> {
   const sql = db();
+  const jobId = await resolveSuccessor(startJobId, async (id) => {
+    const [r] = await sql`SELECT result FROM jobs WHERE id = ${id} AND type = 'agent-task'`;
+    return r ? (r.result ?? null) : undefined;
+  });
   const [j] = await sql`SELECT status, error, created_at FROM jobs WHERE id = ${jobId} AND type = 'agent-task'`;
   const next = museStagePoll(j ? { status: String(j.status), error: (j.error as string | null) ?? null, createdAt: j.created_at as Date } : null);
-  if (next.kind === "wait") return { kind: "wait", text: next.text, pollSec: MUSE_POLL_SEC };
+  if (next.kind === "wait") return { kind: "wait", text: next.text, pollSec: MUSE_POLL_SEC, jobId };
   if (next.kind === "error") {
     // A task nobody took must not be taken later by a worker the run no longer waits for.
     if (j && j.status === "queued") await cancelJob(jobId).catch(() => undefined);
-    return { kind: "error", error: next.error };
+    return { kind: "error", error: next.error, jobId };
   }
   const [a] = await sql`SELECT storage_path FROM artifacts WHERE job_id = ${jobId} AND name = 'agent-result.json' ORDER BY created_at DESC LIMIT 1`;
   const text = a ? await readArtifactText(String(a.storage_path), MUSE_RESULT_MAX_BYTES) : null;
@@ -83,7 +92,7 @@ export async function pollMuseStage(jobId: string, _stage: MuseThinkStage): Prom
   const page = parsePageBundle(bundle);
   // Parsed only: the caller checks it with the same validator (and the same run facts) as the Hermes ask for this stage.
   const answer = museStageJson(text);
-  return answer.ok ? { kind: "done", value: answer.value, page } : { kind: "error", error: answer.error };
+  return answer.ok ? { kind: "done", value: answer.value, page, jobId } : { kind: "error", error: answer.error, jobId };
 }
 
 /** Why Muse cannot render this pack's skill now, or []: the worker must have the exact skill version installed. */

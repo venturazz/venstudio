@@ -407,7 +407,8 @@ async function think<T>(
   // A task already queued for this attempt (chosen at the start, or taken over from a busy Hermes) is always the one to wait for.
   if (existing) {
     const state = await pollMuseStage(existing, stage);
-    if (state.kind === "wait") return waitFor(existing, state.text, state.pollSec);
+    // state.jobId is the successor when the task was retried: the stage keeps waiting on that one.
+    if (state.kind === "wait") return waitFor(state.jobId, state.text, state.pollSec);
     if (state.kind === "error") return { ok: false, error: state.error };
     // The same check the Hermes answer gets, now on the parsed result (the stage validator already ran on the text).
     const checked = validate(state.value, state.page);
@@ -508,7 +509,7 @@ async function produceStage(run: RunInfo, st: StageRow, template: Template, ctx:
   let answer: ProduceResult;
   if (existing) {
     const state = await pollMuseStage(existing, "idea");
-    if (state.kind === "wait") return { ok: false, error: state.text, museWait: { jobId: existing, until: new Date(Date.now() + state.pollSec * 1000), text: state.text } };
+    if (state.kind === "wait") return { ok: false, error: state.text, museWait: { jobId: state.jobId, until: new Date(Date.now() + state.pollSec * 1000), text: state.text } };
     if (state.kind === "error") return { ok: false, error: state.error };
     const checked = validate(state.value, state.page);
     if (!checked.ok) return { ok: false, error: `The video Muse produced was not usable: ${checked.issues.slice(0, 6).join("; ")}` };

@@ -1,6 +1,8 @@
 import "server-only";
 import type { Capability, ClaimedJob, JobType } from "@venstudio/protocol";
+import type { Sql, TransactionSql } from "postgres";
 import { db } from "./db.ts";
+import { clonePayload, clonesOnRetry, requeueWouldApply, supersededBy } from "../studio/muse-retry.ts";
 
 /** Lease length. A worker must heartbeat within this window or the job is requeued. */
 export const LEASE_SECONDS = 120;
@@ -100,10 +102,68 @@ export async function addJobEvent(jobId: string, level: "info" | "warn" | "error
   await db()`INSERT INTO job_events (job_id, level, message) VALUES (${jobId}, ${level}, ${message.slice(0, 2000)})`;
 }
 
+type JobTx = Sql | TransactionSql;
+
+/**
+ * Retries a Muse task as a new job (studio/muse-retry.ts): copies the payload and the attempt count (so max_attempts
+ * still bounds the chain), and points the old job at it with result.supersededBy. `closeOld` also cancels the old job;
+ * a manual retry of a job that is already final leaves its status as it was. Returns the new job id.
+ */
+async function supersedeWithClone(
+  tx: JobTx,
+  old: { id: string; capability: string; priority: number; payload: Record<string, unknown>; channel_id: string | null; preferred_worker_id: string | null; attempts: number; max_attempts: number; created_by: string | null },
+  o: { closeOld: boolean; runAfterSec: number },
+): Promise<string> {
+  const [n] = await tx`
+    INSERT INTO jobs (type, capability, priority, payload, channel_id, preferred_worker_id, attempts, max_attempts, run_after, created_by, message)
+    VALUES ('agent-task', ${old.capability}, ${old.priority}, ${JSON.stringify(clonePayload(old.payload, old.id))}::text::jsonb,
+      ${old.channel_id}, ${old.preferred_worker_id}, ${o.closeOld ? old.attempts : 0}, ${old.max_attempts},
+      now() + make_interval(secs => ${o.runAfterSec}), ${old.created_by}, 'Retry of an earlier attempt')
+    RETURNING id
+  `;
+  const link = JSON.stringify({ supersededBy: n.id });
+  if (o.closeOld) {
+    await tx`
+      UPDATE jobs SET status = 'cancelled', finished_at = now(), worker_id = NULL, lease_expires_at = NULL, cancel_requested = false,
+        result = COALESCE(result, '{}'::jsonb) || ${link}::text::jsonb
+      WHERE id = ${old.id}
+    `;
+  } else {
+    await tx`UPDATE jobs SET result = COALESCE(result, '{}'::jsonb) || ${link}::text::jsonb WHERE id = ${old.id}`;
+  }
+  return String(n.id);
+}
+
+/**
+ * failJob for a retryable Muse task: a clone instead of a requeue. Null when this job is not one (or would not be
+ * requeued), and the plain path runs.
+ */
+async function cloneOnFail(jobId: string, workerId: string, error: string): Promise<boolean | null> {
+  const done = await db().begin(async (tx) => {
+    const [j] = await tx`SELECT * FROM jobs WHERE id = ${jobId} AND worker_id = ${workerId} AND status = 'running' FOR UPDATE`;
+    if (!j || !clonesOnRetry({ type: j.type, payload: j.payload }) || !requeueWouldApply({ retryable: true, attempts: j.attempts, maxAttempts: j.max_attempts, cancelRequested: j.cancel_requested })) return null;
+    const newId = await supersedeWithClone(tx, j, { closeOld: true, runAfterSec: 60 * j.attempts });
+    await tx`UPDATE jobs SET error = ${error.slice(0, 4000)} WHERE id = ${jobId}`;
+    return newId;
+  });
+  if (!done) return null;
+  await addJobEvent(jobId, "error", `${error.slice(0, 1000)} -> superseded by ${done}`);
+  await addJobEvent(done, "info", `Retry of ${jobId}`);
+  return true;
+}
+
 /**
  * Requeue (or fail) running jobs whose lease expired. Cheap; called on every claim and dashboard load,
  * so no separate scheduler process is needed.
  */
+/** Replaces a job the reaper just requeued by a clone. Skipped when a worker already claimed it: then it runs as it was. */
+async function cloneRequeued(jobId: string): Promise<string | null> {
+  return db().begin(async (tx) => {
+    const [j] = await tx`SELECT * FROM jobs WHERE id = ${jobId} AND status = 'queued' FOR UPDATE`;
+    return j ? supersedeWithClone(tx, j, { closeOld: true, runAfterSec: 0 }) : null;
+  });
+}
+
 export async function reapExpiredLeases() {
   const sql = db();
   const rows = await sql`
@@ -114,10 +174,12 @@ export async function reapExpiredLeases() {
       worker_id = NULL,
       lease_expires_at = NULL
     WHERE status = 'running' AND lease_expires_at < now()
-    RETURNING id, status
+    RETURNING id, status, type, payload
   `;
   for (const r of rows) {
-    await addJobEvent(r.id, "warn", r.status === "failed" ? "Lease expired; out of attempts" : "Lease expired; requeued");
+    // A Muse task that went back to the queue is cloned (studio/muse-retry.ts); the clone is the one a worker takes.
+    const cloned = r.status === "queued" && clonesOnRetry({ type: r.type, payload: r.payload }) ? await cloneRequeued(r.id).catch(() => null) : null;
+    await addJobEvent(r.id, "warn", r.status === "failed" ? "Lease expired; out of attempts" : cloned ? `Lease expired; superseded by ${cloned}` : "Lease expired; requeued");
   }
   if (rows.some((r) => r.status === "failed")) {
     // A job that ran out of attempts never reaches the fail route; write its QC report now. Dynamic import
@@ -215,6 +277,10 @@ export async function completeJob(jobId: string, workerId: string, result: Recor
 }
 
 export async function failJob(jobId: string, workerId: string, error: string, retryable: boolean) {
+  if (retryable) {
+    const cloned = await cloneOnFail(jobId, workerId, error);
+    if (cloned) return true;
+  }
   const rows = await db()`
     UPDATE jobs SET
       status = CASE WHEN ${retryable}::boolean AND attempts < max_attempts AND NOT cancel_requested THEN 'queued'
@@ -249,6 +315,20 @@ export async function cancelJob(jobId: string) {
 }
 
 export async function retryJob(jobId: string) {
+  // A Muse task is retried as a new job; the old one keeps its failed or cancelled record and points at the new one.
+  const cloned = await db().begin(async (tx) => {
+    const [j] = await tx`SELECT * FROM jobs WHERE id = ${jobId} AND status IN ('failed', 'cancelled') FOR UPDATE`;
+    if (!j || !clonesOnRetry({ type: j.type, payload: j.payload })) return null;
+    // Already retried: the retry exists, a second one would run the task twice.
+    if (supersededBy(j.result)) return "";
+    return supersedeWithClone(tx, j, { closeOld: false, runAfterSec: 0 });
+  });
+  if (cloned === "") return;
+  if (cloned) {
+    await addJobEvent(jobId, "info", `Retried manually as ${cloned}`);
+    await addJobEvent(cloned, "info", `Retry of ${jobId}`);
+    return;
+  }
   const [row] = await db()`
     UPDATE jobs SET status = 'queued', attempts = 0, error = NULL, cancel_requested = false,
       run_after = now(), finished_at = NULL, progress = 0, message = 'Requeued'
