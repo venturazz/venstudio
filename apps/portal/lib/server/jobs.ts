@@ -104,6 +104,33 @@ export async function addJobEvent(jobId: string, level: "info" | "warn" | "error
 
 type JobTx = Sql | TransactionSql;
 
+/** The fields of a job row that supersedeWithClone copies. Rows are mapped field by field. */
+interface CloneSource {
+  id: string;
+  capability: string;
+  priority: number;
+  payload: Record<string, unknown>;
+  channel_id: string | null;
+  preferred_worker_id: string | null;
+  attempts: number;
+  max_attempts: number;
+  created_by: string | null;
+}
+
+function toCloneSource(r: Record<string, unknown>): CloneSource {
+  return {
+    id: r.id as string,
+    capability: r.capability as string,
+    priority: r.priority as number,
+    payload: r.payload as Record<string, unknown>,
+    channel_id: (r.channel_id as string | null) ?? null,
+    preferred_worker_id: (r.preferred_worker_id as string | null) ?? null,
+    attempts: r.attempts as number,
+    max_attempts: r.max_attempts as number,
+    created_by: (r.created_by as string | null) ?? null,
+  };
+}
+
 /**
  * Retries a Muse task as a new job (studio/muse-retry.ts): copies the payload and the attempt count (so max_attempts
  * still bounds the chain), and points the old job at it with result.supersededBy. `closeOld` also cancels the old job;
@@ -111,7 +138,7 @@ type JobTx = Sql | TransactionSql;
  */
 async function supersedeWithClone(
   tx: JobTx,
-  old: { id: string; capability: string; priority: number; payload: Record<string, unknown>; channel_id: string | null; preferred_worker_id: string | null; attempts: number; max_attempts: number; created_by: string | null },
+  old: CloneSource,
   o: { closeOld: boolean; runAfterSec: number },
 ): Promise<string> {
   const [n] = await tx`
@@ -142,7 +169,7 @@ async function cloneOnFail(jobId: string, workerId: string, error: string): Prom
   const done = await db().begin(async (tx) => {
     const [j] = await tx`SELECT * FROM jobs WHERE id = ${jobId} AND worker_id = ${workerId} AND status = 'running' FOR UPDATE`;
     if (!j || !clonesOnRetry({ type: j.type, payload: j.payload }) || !requeueWouldApply({ retryable: true, attempts: j.attempts, maxAttempts: j.max_attempts, cancelRequested: j.cancel_requested })) return null;
-    const newId = await supersedeWithClone(tx, j, { closeOld: true, runAfterSec: 60 * j.attempts });
+    const newId = await supersedeWithClone(tx, toCloneSource(j), { closeOld: true, runAfterSec: 60 * j.attempts });
     await tx`UPDATE jobs SET error = ${error.slice(0, 4000)} WHERE id = ${jobId}`;
     return newId;
   });
@@ -156,7 +183,7 @@ async function cloneOnFail(jobId: string, workerId: string, error: string): Prom
 async function cloneRequeued(jobId: string): Promise<string | null> {
   return db().begin(async (tx) => {
     const [j] = await tx`SELECT * FROM jobs WHERE id = ${jobId} AND status = 'queued' FOR UPDATE`;
-    return j ? supersedeWithClone(tx, j, { closeOld: true, runAfterSec: 0 }) : null;
+    return j ? supersedeWithClone(tx, toCloneSource(j), { closeOld: true, runAfterSec: 0 }) : null;
   });
 }
 
@@ -352,7 +379,7 @@ export async function retryJob(jobId: string) {
     if (!j || !clonesOnRetry({ type: j.type, payload: j.payload })) return null;
     // Already retried: the retry exists, a second one would run the task twice.
     if (supersededBy(j.result)) return "";
-    return supersedeWithClone(tx, j, { closeOld: false, runAfterSec: 0 });
+    return supersedeWithClone(tx, toCloneSource(j), { closeOld: false, runAfterSec: 0 });
   });
   if (cloned === "") return;
   if (cloned) {
