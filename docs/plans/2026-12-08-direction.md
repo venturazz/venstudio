@@ -24,11 +24,22 @@ New Video asks one question: *What do you review?*
 Steps that pass their checks go on by themselves. A failed check is revised automatically first. A review mode never
 publishes; upload is not built.
 
+## Hermes guides through MCP, per video
+
+Hermes now reaches the studio through an MCP server and a REST twin ([docs/agent-mcp.md](../agent-mcp.md)). It guides
+**one video at a time**: once at the start, with `produce_video` and a `direction` (options and reasons, delivered to
+Muse as DIRECTION.md), and optionally later with `steer_run` while the video waits for review. This replaces the idea
+of Hermes teaching only through `venstudio-styles`; it does not replace it.
+
+Production stays parallel on the Muse workers: Hermes starts runs, it does not render or wait on one. An agent key
+(Settings > Agent keys) is the actor, with three tiers (read, generate, staff), and there is no approve or publish tool,
+so a person still decides what goes out. How Hermes should use it: [hermes-skill-venstudio-director.md](../hermes-skill-venstudio-director.md).
+
 ## Parked (do not build until the above has proven itself)
 
 - `apps/portal/lib/studio/agent-run.ts` (PR #56): unused. It repeats PR #55 with the old per-stage prompts.
 - Hermes `/v1/runs` as the director of every run.
-- An MCP surface, and MuseLink or ACS: the worker already reaches the portal over HTTPS.
+- MuseLink or ACS: the worker already reaches the portal over HTTPS. (The MCP surface was parked here and is now built, see below.)
 
 ## Next
 

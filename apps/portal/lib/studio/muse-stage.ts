@@ -196,13 +196,28 @@ const PRODUCE_PROMPT =
   "the one in out/, create out/DONE. If you cannot make it, write out/FAILED.json with the reason.";
 
 /**
+ * Added to the task text when DIRECTION.md is sent. It is delivered as a context file, which every worker from 0.14.0
+ * already writes and lists in TASK.md, so no worker change is needed: this sentence is what tells Muse how to read it.
+ */
+const PRODUCE_DIRECTION_PROMPT =
+  " DIRECTION.md holds creative direction from the agent that planned this video: angles, tensions and references. Treat it as options, not a recipe: " +
+  "pick one angle or propose a better one, and say in the `note` of result.json what you took and what you rejected, and why.";
+
+/** DIRECTION.md: the direction under a short heading that says what it is. Pure. */
+export function directionMarkdown(direction: string): string {
+  return `# Direction\n\nCreative direction for this video. Options and tensions to weigh against BRIEF.md, which stays the owner's intent.\n\n${direction.trim()}\n`;
+}
+
+/**
  * The agent-task payload of a produce task: BRIEF.md and PROMPT.md as context, the page and result.json as outputs,
  * the skill library, and the measuring tools. The worker treats it as a page task (stage html-design) that may take
  * longer (worker 0.21.0); museStage stays "idea", the run's stage that waits for it. Pure.
  */
-export function museProducePayload(o: { brief: string; prompt: string; notes?: string; runId: string; project: string; measure: PageMeasure }): Record<string, unknown> {
+export function museProducePayload(o: { brief: string; prompt: string; notes?: string; direction?: string; runId: string; project: string; measure: PageMeasure }): Record<string, unknown> {
+  const direction = o.direction?.trim();
   const context: ContextFile[] = [
     { name: "BRIEF.md", text: clipText(o.brief, 40 * 1024) },
+    ...(direction ? [{ name: "DIRECTION.md", text: clipText(directionMarkdown(direction), 12 * 1024) }] : []),
     { name: "PROMPT.md", text: clipText(o.prompt, PROMPT_MAX_BYTES) },
     ...(o.notes ? [{ name: "NOTES.md", text: clipText(o.notes, 8 * 1024) }] : []),
   ];
@@ -215,7 +230,7 @@ export function museProducePayload(o: { brief: string; prompt: string; notes?: s
     produce: true,
     skillLibrary: true,
     project: o.project.slice(0, 120),
-    prompt: PRODUCE_PROMPT,
+    prompt: direction ? PRODUCE_PROMPT + PRODUCE_DIRECTION_PROMPT : PRODUCE_PROMPT,
     deliverable: "the whole video: out/result.json (idea, narration, scenes, note) and the page in out/",
     outputs: ["result.json", "index.html"],
     context,

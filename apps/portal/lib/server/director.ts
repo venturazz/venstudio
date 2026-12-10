@@ -259,7 +259,12 @@ export async function startRun(
     labTrial?: boolean;
     /** One run of a batch trial (trial-batch.ts), recorded on the run. */
     trialBatch?: TrialBatch;
-    userId: string;
+    /** The person starting the run. Null when an agent key did (see agentKeyId); the audit row then names the key. */
+    userId: string | null;
+    /** The agent API key that started the run, recorded on the run and in the audit detail. */
+    agentKeyId?: string;
+    /** The caller's retry key; with agentKeyId the database allows one run per pair. */
+    idempotencyKey?: string;
   },
 ): Promise<StartResult> {
   try {
@@ -331,15 +336,15 @@ export async function startRun(
     const level = toLevel(c.autonomy_level);
     const runId = await sql.begin(async (tx) => {
       const [row] = await tx`
-        INSERT INTO pipeline_runs (channel_id, template_id, template_version, topic, autonomy_level, config, production_id)
-        VALUES (${input.channelId}, ${tpl.id}, ${tpl.version}, ${topic}, ${level}, ${json(config)}::text::jsonb, ${productionId})
+        INSERT INTO pipeline_runs (channel_id, template_id, template_version, topic, autonomy_level, config, production_id, agent_key_id, idempotency_key)
+        VALUES (${input.channelId}, ${tpl.id}, ${tpl.version}, ${topic}, ${level}, ${json(config)}::text::jsonb, ${productionId}, ${input.agentKeyId ?? null}, ${input.idempotencyKey ?? null})
         RETURNING id
       `;
       const id = row.id as string;
       await insertPending(tx, id, "idea", "", 0);
       return id;
     });
-    await safeAudit({ userId: input.userId, action: "run.start", target: runId, detail: { channelId: input.channelId, templateId: template.id, format: input.format, language: config.language, purposes: config.purposes, themeSource: config.themeSource, stylePack: config.stylePack, recipe: flow.workflow.recipe, ...(config.labStudyId ? { labStudyId: config.labStudyId } : {}), ...(config.trialBatch ? { trialBatch: config.trialBatch } : {}) } });
+    await safeAudit({ userId: input.userId, action: "run.start", target: runId, detail: { ...(input.agentKeyId ? { agentKeyId: input.agentKeyId } : {}), channelId: input.channelId, templateId: template.id, format: input.format, language: config.language, purposes: config.purposes, themeSource: config.themeSource, stylePack: config.stylePack, recipe: flow.workflow.recipe, ...(config.labStudyId ? { labStudyId: config.labStudyId } : {}), ...(config.trialBatch ? { trialBatch: config.trialBatch } : {}) } });
     return { ok: true, runId };
   } catch (err) {
     console.error("startRun failed", err);
@@ -407,7 +412,8 @@ async function think<T>(
   // A task already queued for this attempt (chosen at the start, or taken over from a busy Hermes) is always the one to wait for.
   if (existing) {
     const state = await pollMuseStage(existing, stage);
-    if (state.kind === "wait") return waitFor(existing, state.text, state.pollSec);
+    // state.jobId is the successor when the task was retried: the stage keeps waiting on that one.
+    if (state.kind === "wait") return waitFor(state.jobId, state.text, state.pollSec);
     if (state.kind === "error") return { ok: false, error: state.error };
     // The same check the Hermes answer gets, now on the parsed result (the stage validator already ran on the text).
     const checked = validate(state.value, state.page);
@@ -508,7 +514,7 @@ async function produceStage(run: RunInfo, st: StageRow, template: Template, ctx:
   let answer: ProduceResult;
   if (existing) {
     const state = await pollMuseStage(existing, "idea");
-    if (state.kind === "wait") return { ok: false, error: state.text, museWait: { jobId: existing, until: new Date(Date.now() + state.pollSec * 1000), text: state.text } };
+    if (state.kind === "wait") return { ok: false, error: state.text, museWait: { jobId: state.jobId, until: new Date(Date.now() + state.pollSec * 1000), text: state.text } };
     if (state.kind === "error") return { ok: false, error: state.error };
     const checked = validate(state.value, state.page);
     if (!checked.ok) return { ok: false, error: `The video Muse produced was not usable: ${checked.issues.slice(0, 6).join("; ")}` };
@@ -524,6 +530,7 @@ async function produceStage(run: RunInfo, st: StageRow, template: Template, ctx:
     const memory = await readMuseMemory(run.channelId, template.styleId).catch(() => null);
     const jobId = await startMuseProduce({
       notes: produceNotesMarkdown(memory),
+      direction: run.config.direction,
       runId: run.id,
       channelId: run.channelId,
       project: run.topic || "VenStudio video",
@@ -1211,7 +1218,8 @@ export async function decideReview(input: {
   decision: ReviewDecision;
   note: string;
   ideaIndex?: number;
-  userId: string;
+  /** The person deciding. Null when an agent key steers a run (steer_run): decided_by stays empty and the audit row has no user. */
+  userId: string | null;
   /** Approve anyway is the owner's alone; the action checks the role too. */
   isOwner?: boolean;
 }): Promise<DecideResult> {

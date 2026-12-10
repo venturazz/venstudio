@@ -11,8 +11,9 @@ import { hasRole } from "@/lib/server/auth.ts";
 import { serverHealth } from "@/lib/server/diagnostics.ts";
 import { Alert, Badge, Card, CardBody, CardHeader, PageHeader, timeAgo } from "@/components/ui.tsx";
 import { ConfirmButton, SubmitButton } from "@/components/client.tsx";
-import { AddUserForm, PasswordForm, TotpDisable, TotpSetup } from "./forms.tsx";
-import { removeUser, signOutOtherSessions } from "./actions.ts";
+import { listAgentKeys } from "@/lib/server/agent-keys.ts";
+import { AddUserForm, AgentKeyForm, PasswordForm, TotpDisable, TotpSetup } from "./forms.tsx";
+import { removeUser, revokeAgentKeyAction, signOutOtherSessions } from "./actions.ts";
 import { TestImageForm, TestRouterImageForm } from "./media-forms.tsx";
 
 export const metadata = { title: "Settings" };
@@ -22,10 +23,11 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
   const { welcome } = await searchParams;
   const sql = db();
   const isOwner = user.role === "owner";
-  const [sessions, users] = await Promise.all([
+  const [sessions, users, agentKeys] = await Promise.all([
     sql`SELECT id, ip, user_agent, created_at, last_seen_at FROM sessions
         WHERE user_id = ${user.id} AND expires_at > now() AND mfa_pending = false ORDER BY last_seen_at DESC`,
     sql`SELECT id, name, email, role, totp_enabled, created_at FROM users WHERE ${isOwner}::boolean ORDER BY created_at`,
+    isOwner ? listAgentKeys() : Promise.resolve([]),
   ]);
 
   return (
@@ -150,6 +152,41 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
               <Suspense fallback={<p className="text-sm text-muted">Measuring…</p>}>
                 <HealthPanel />
               </Suspense>
+            </CardBody>
+          </Card>
+        )}
+
+        {isOwner && (
+          <Card className="lg:col-span-2">
+            <CardHeader
+              title="Agent keys"
+              description="Let an outside agent (an MCP client) use the studio. Read looks, Generate also starts videos, Staff also decides. With no live key, agents are refused."
+            />
+            <ul className="divide-y divide-border">
+              {agentKeys.length === 0 && <li className="px-4 py-2.5 text-sm text-muted sm:px-5">No keys yet.</li>}
+              {agentKeys.map((k) => (
+                <li key={k.id} className="flex items-center justify-between gap-3 px-4 py-2.5 sm:px-5">
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-medium">
+                      {k.name} <span className="font-mono text-xs font-normal text-muted">{k.prefix}…</span>{" "}
+                      {k.revokedAt && <Badge tone="danger">Revoked</Badge>}
+                    </p>
+                    <p className="text-xs text-muted">
+                      {k.tier} · {k.lastUsedAt ? `used ${timeAgo(k.lastUsedAt)}` : "never used"} · made {timeAgo(k.createdAt)}
+                    </p>
+                  </div>
+                  {!k.revokedAt && (
+                    <form action={revokeAgentKeyAction.bind(null, k.id)}>
+                      <ConfirmButton variant="ghost" className="min-h-8 text-xs" message={`Revoke ${k.name}? Agents using it stop working.`}>
+                        Revoke
+                      </ConfirmButton>
+                    </form>
+                  )}
+                </li>
+              ))}
+            </ul>
+            <CardBody className="border-t border-border">
+              <AgentKeyForm />
             </CardBody>
           </Card>
         )}

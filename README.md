@@ -106,6 +106,10 @@ Approve each update, or Off). Older workers need one manual update first: see `d
   can never appear in a published video.
 - Design and sources: [docs/research/03-production-styles-and-muse-capabilities.md](docs/research/03-production-styles-and-muse-capabilities.md).
 
+## Agent access
+
+- An outside agent (Hermes) can start and steer videos over MCP or REST with a per-agent key: [docs/agent-mcp.md](docs/agent-mcp.md).
+
 ## Owner recovery and YouTube keys
 
 - Locked out? See the recovery command in the Coolify section of [docs/deploy-coolify.md](docs/deploy-coolify.md).

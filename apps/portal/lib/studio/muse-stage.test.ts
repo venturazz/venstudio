@@ -16,6 +16,7 @@ import {
   museRenderRefusals,
   MUSE_RENDER_TIMEOUT_SEC,
   museStagePoll,
+  museProducePayload,
   museStageRefusals,
   museThinkingExecutors,
   parseStageExecutors,
@@ -284,4 +285,20 @@ test("a page that came back as files is read with index.html first", () => {
 
 test("a run may hand the page to Muse", () => {
   assert.deepEqual(parseStageExecutors({ "html-design": "muse" }), { "html-design": "muse" });
+});
+
+test("a produce payload carries DIRECTION.md and tells Muse to treat it as options, only when given", () => {
+  const measure = { width: 1080, height: 1920, fps: 30, durationSec: 30 } as never;
+  const o = { brief: "# Brief", prompt: "p", runId: "r", project: "x", measure };
+  const plain = museProducePayload(o);
+  assert.deepEqual((plain.context as { name: string }[]).map((c) => c.name), ["BRIEF.md", "PROMPT.md"]);
+  assert.doesNotMatch(String(plain.prompt), /DIRECTION\.md/);
+  const withDir = museProducePayload({ ...o, notes: "n", direction: "  Angle A or B  " });
+  const ctx = withDir.context as { name: string; text: string }[];
+  assert.deepEqual(ctx.map((c) => c.name), ["BRIEF.md", "DIRECTION.md", "PROMPT.md", "NOTES.md"]);
+  assert.match(ctx[1].text, /Angle A or B/);
+  assert.match(String(withDir.prompt), /options, not a recipe/);
+  assert.match(String(withDir.prompt), /`note`/);
+  assert.deepEqual(museStagePayloadIssues(withDir), []);
+  assert.equal(museProducePayload({ ...o, direction: "   " }).prompt, plain.prompt);
 });
