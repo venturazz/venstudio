@@ -2,11 +2,12 @@
   "format": 1,
   "source": {
     "repo": "venturazz/venstudio-styles",
-    "commit": "8e6bf4383a96ca7eb814f358476a33f74c371b04"
+    "commit": "2ddc1c80da5fec171bd954858b5d0c2d56a2f9f3"
   },
   "files": {
     "FORMAT.md": "b576909a0cca2fc90b04eb5ff55ff86abad65afe243951dda9a98a0d04093a1a",
     "schema/style.schema.json": "61df9bee75d6ad15669e4ab95cfa0c6c6f8ae06c0748cef072582e4cd1799595",
+    "tools/README.md": "47236836a08e586a9ae16a71b97e1de27d3754667358bdd3f9c7dad322b81a94",
     "tools/assemble-remotion.mjs": "a505d58c69435cfb520aa0b0f7db380a8e937e86b6f3582a01cd4a54241b141b",
     "tools/bundle-blocky-page.mjs": "eef1ec5fcfbfb2baa0e5cefd4eb7c8821270cc281d5e9f4bb121ba3b05ae8dc5",
     "tools/bundle-voxel-page.mjs": "9a8a353e6cacd9cb515cd09430fb5ea5fb47a5ac9fee90e295078de02fe36706",
@@ -15,9 +16,14 @@
     "tools/embed-blocky-assets.mjs": "10d6ec8c9f7c0265be2340335a82ff3365091930274e19e31fb1b562946ff813",
     "tools/embed-voxel-assets.mjs": "237ac2d906741cf54841b8872c4dbaa86eacb8c4c06e832bf3ceb9ee6d7413f8",
     "tools/environment.test.mjs": "b9f6cb67efe64e60e5eeff2818efb9c875ccbcc99a22cf31ca2eed98d4655898",
-    "tools/html-pages.test.mjs": "cb8dfd7087e171c97ba29b3fe6b0cd71e7b59d838acec2410934b5172a1590d8",
+    "tools/examples/venstudio-measure/app.js": "dfc46130324292a80e9e4c50b00d0fcf1457fed641616bf2f6a3b10caf87484e",
+    "tools/examples/venstudio-measure/index.html": "907f9f9f17a50a99759a5889c5f36c37eee745ec46f299beaf4a5632c8520eee",
+    "tools/examples/verify-flight.mjs": "90ab85166c46091a6499ce198ea98ac1305c424ecf707c301aad3524a2456d7a",
+    "tools/html-pages.test.mjs": "07ed4c40d034afe61b657c8bbd4be4e3080cbfd603aa55c1d2d39f96585b5ffc",
+    "tools/silhouette.mjs": "85fdbd19f45403315af302b069d7d4a4e526a78c405897b64a52a0f2ddc5dfa4",
     "tools/skills.mjs": "097308c5eec96443204eed619c9e541f1f9aff76b681fb84b5256d493e4dcbb2",
     "tools/skills.test.mjs": "5e43c8b8a9d85d091616652d54125c80c617436f12ae173088d7fa7fea9b83c3",
+    "tools/still-harness.mjs": "2c28aebca5ac1f9cae694d12ac72c597765b66e80f9b25329f9c46b85d0c220a",
     "tools/style-check.mjs": "2322c7fabdce5dd5be0385ca650ad0ee31954f5f243fe232c511f17217aa6575",
     "tools/style-check.test.mjs": "0b1eb9bad22ab54361018910b3a47b784884b559b46b4ed137da0dd4636d4114",
     "tools/validate.mjs": "d7536c67391ca85d65dc6a4878b44649df9b9a6ca3648dc48646b427d94606a3",
@@ -42,12 +48,12 @@
     {
       "id": "blocky-story",
       "version": "0.1.2",
-      "status": "lab",
+      "status": "trial",
       "engine": "html-capture",
       "composition": null,
-      "sha256": "075700dbfb6038e640975c931f5f2b84c9540bb9307d527f9e4ffd1cf2ef3091",
+      "sha256": "ea0a2e15d0fe0a8eab74733d8e22993d566c17199dc7b410c0f8c8867f197e72",
       "files": {
-        "README.md": "c8bc09c59dde1007580bdf11809bb2ba4adf78dd7bc6cdfc63ae28da50b7136a",
+        "README.md": "a02bf69233775ec467929dd6a4d9abe37bbec6ec44b03581c6f8c0b57f618a82",
         "fixtures/expect.json": "d2c5ab0bf8a69e82d37872afb7b3e1aeed244f5a0b3b86d508a8ee14a46b46fb",
         "fixtures/payload.json": "5cc65ee3d0ae56433688900c098583477c64e0e1c2e50f6fb971ffe2b5b84b2b",
         "render/adapter.js": "2fd0f415e213ef547633517d1dd5e8c187be5d5a6551058aeece141f1b02e5b8",
@@ -70,7 +76,7 @@
         "render/cast.js": "0e03d341d942c4d3a436820624cb3045ee0a83d03e46222d82286de667458825",
         "render/index.html": "3fe8246f6e83e3bb906ba02516fa829061ff01d23ad6162d2348b5e5cc20e0d5",
         "render/page.js": "98dbe0fb98c82dcd474cc474033d3cfc0475172a70b97dc51bacf2e6a7409dc6",
-        "style.json": "27521049ae30339c632429092bad48d356c2e8b52fa18b5bef4a13984f531c1c"
+        "style.json": "7646d74a61238ebe3120bb01372619cdd4c0627303296ae7d5e7c768d1ca1b49"
       }
     },
     {
@@ -408,9 +414,9 @@
       "status": "trial",
       "engine": "html-capture",
       "composition": null,
-      "sha256": "d85b76d1717da9a902a4c214dc581aa48c85cd61289c7bb2d9f28b59df677f13",
+      "sha256": "50476747e3d8f9e07ba60e779e109b3b9c8917b0e98e1af81a4dcf871dd288e7",
       "files": {
-        "README.md": "f3f67deb4bbff50518b933f70047fd1e0a43cfbe3053f0168c6904e9e2d38fed",
+        "README.md": "9def490125f77ebb27cc8c5237a9b6100147fd3d7ca549ffd9d41b04fe519492",
         "fixtures/expect.json": "d2c5ab0bf8a69e82d37872afb7b3e1aeed244f5a0b3b86d508a8ee14a46b46fb",
         "fixtures/payload.json": "d3ff9a55ca59641556a8a1f4a976c470fd36fe0d477dcc358ec85e404b292a4e",
         "render/CRAFT.md": "106228090cefd787a76912033eb379050238272e9fc8ae10061419b43ece5be7",
@@ -442,7 +448,7 @@
         "render/page.js": "7d81b72a632fdd4c8573a03a0583c716b4881cd8b00cbe0db5c1ff9fd643621f",
         "render/voxel.js": "06a609465fd09bd3d7fc244c6ba32bb762be7a5ea147259442acc6616240b955",
         "render/world.js": "9bbab0e271f2638d976fa5fd3520a5c9d89a985d5af824a5c5c7a736ecad3817",
-        "style.json": "0875fa8011b150de1e668738a999913cdbe0d5d3a223cba2e7cc66eecd90ae3a"
+        "style.json": "c81a03ec275849b3059f42b09e46da2d513838fb616a2777500a8df256c83249"
       }
     },
     {
@@ -451,12 +457,12 @@
       "status": "trial",
       "engine": "hermes",
       "composition": null,
-      "sha256": "5a84cea63a0d16bd81ab6fecee829226e8b72817fd40e2902fe07f9af9a1efca",
+      "sha256": "3867049c1b8794648618abff6dc55bfdb84f5ad44093b24458ae7b1468a4dcfa",
       "files": {
         "README.md": "d90257c30da1caed7f1b548df1d6768578bff7ca8203a500d712e1231752f115",
         "fixtures/expect.json": "09e5b8a0ee1943a52616df3ce692a7ecef39dd4d3ae4d082fcfdb84e47ea4a82",
         "fixtures/payload.json": "6fe950c0992fdc64af7c9d4d1f954db19e91e9859032014844cea55636866896",
-        "style.json": "997a0d179c945dacbd6931250e169976e0c01e24a2e517f7c511e9b94748d2eb"
+        "style.json": "e7c460cb267cf917d1810b5aa6e35f39c4f71f3895b9404808de1e81c152379f"
       }
     },
     {
@@ -465,14 +471,14 @@
       "status": "trial",
       "engine": "html-capture",
       "composition": null,
-      "sha256": "59e053fbf647b00cec658079dbabcc7401e50831181994808c5b16291ed118cd",
+      "sha256": "74af85c11aec3ee554858659ddab8e80c0d052df1925a9c136eed977a24fedb4",
       "files": {
-        "README.md": "49d1b65f860ca9f6cade2a7afed9a15bd1f72e6d41cde5d45b41c7d52da94fb8",
+        "README.md": "2cc440be56d898810f81812887484e757725232607f4eb3ed5f274a0812a6b73",
         "fixtures/expect.json": "915b8cd37679855130026c12033841453d1ad2cf6985389f48b53fc2392465fc",
         "fixtures/payload.json": "42b8ceed3150844787d53deb416fc12f6be8de8c662e22170422d4986aef768c",
         "render/index.html": "f86a5f7f5b9d88e0288d49e5f52707242fc150871a74872344814815cc17d5f1",
         "render/voxel-kit.js": "c2f4a582d9d5bdc344fd3f1be57e46da78c9548bdf83a99a8bfa5d420ac00735",
-        "style.json": "583fcbc77aaa19c898765cf7d644f5dada23a6055564d5b68e349b33e02ff78b"
+        "style.json": "3facd193793ee4a7f4c4cbc25fa545fc4e04fa841264853171ad34ee1bda9592"
       }
     },
     {

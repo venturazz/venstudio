@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>VENSTUDIO measure example — one cube</title>
+<style>html, body { margin: 0; background: #10161c; overflow: hidden; }</style>
+<script type="importmap">{"imports": {"three": "/three/build/three.module.js"}}</script>
+</head>
+<body>
+<!--
+  The smallest page that satisfies the studio's page contract and can be measured.
+
+    node tools/still-harness.mjs probe 3 'window.VENSTUDIO.measure(90)' \
+      --web tools/examples/venstudio-measure --mount /lib=tools \
+      --three path/to/three --w 960 --h 540
+
+  window.VENSTUDIO = { props, init(props), renderFrame(frame), measure(frame) }
+  Frames, not seconds: frame 90 at 30 fps is the third second.
+-->
+<script type="module" src="/app.js"></script>
+</body>
+</html>

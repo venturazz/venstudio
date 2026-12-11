@@ -4,8 +4,9 @@ A village assembles itself block by block: real voxel structures on grass, the b
 camera moves, a pixel pay-off word and a caption plate. The worker renders it from the run's scene spec — no pictures, no
 Hermes, no network.
 
-Engine `html-capture`, 1080x1920, short only. Version 0.3.0 replaced the old Hermes trial (kept as `voxel-build-skill`,
-retired) with a renderer a worker actually runs.
+Engine `html-capture`, 1080x1920, short only. Version 0.3.0 replaced the Hermes trial with a renderer a worker actually runs;
+that trial is kept as its own look, `voxel-build-skill` (a cottage on Hermes, research only), because it draws something
+else.
 
 ## What the look locks, and what the request decides
 
@@ -18,8 +19,9 @@ Locked in `render/`:
 - **Cameras**: `push-in` (a slow dolly toward the face), `orbit` (a 63° arc), `crane` (rise and look down). Shots cut hard.
 - **Type**: Pixelify Sans (SIL OFL 1.1) for the pay-off word and the caption plate in the lower third, inside the 8% safe
   area.
-- **The rotation of structures**: well, farm, medium house, blacksmith, church, tavern, large house, library. A six-shot
-  script gets six different buildings instead of six copies of one.
+- **Structures by name, or composed**: the kit's eight (well, farm, medium house, blacksmith, church, tavern, large house,
+  library) are still there by name, but a shot that names no parts and no structure builds **nothing** — the page no
+  longer falls back to a rotation, so a shot can not invent a subject the script did not ask for.
 
 Open in the request:
 
@@ -101,7 +103,31 @@ The pack asks the studio for no pictures, but `contract.assets.model` may only b
 today, so Studio's planner can still plan stills this renderer ignores. The render is unaffected; the plan is wasteful.
 A `none` asset model is the fix and it needs a portal change, not a pack change.
 
+## Videos made with this look
+
+None of these was rendered by this pack. They were made with the same kit on the owner's host, before the pack carried it
+to a worker: they show what real block textures produce, not that a run of `voxel-build` succeeded. The one run of this
+pack that is on record is the owner's report of 26 November (a Minecraft run that rendered to the end on a Muse worker),
+which is a curation entry, not a film listed here.
+
+| date | film | length | frame |
+| --- | --- | --- | --- |
+| 2026-11-30 | *Ender Dragon attacks the village* (delivered cut, 50 s) | 50.0 s | 1080x1920 |
+| 2026-11-30 | *Naga di desa*, the same scene cut to its first beats, with captions | 12.0 s | 1080x1920 |
+| 2026-11-30 | *Ender naga*, 9-second cut with sound | 9.0 s | 1080x1920 |
+
+The three Minecraft-looking videos below are **not** this style, and are listed so they are never counted as its evidence:
+they draw their cubes in flat colour (`THREE.Color`, no texture atlas), which is the flat-cube look, not real block art.
+
+| date | film | length | frame |
+| --- | --- | --- | --- |
+| 2026-11-29 | *Airliner in a storm* | 39.8 s | 1920x1080 |
+| 2026-11-27 | *Monument* | 24.0 s | 1920x1080 |
+| 2026-11-27 | *Portrait* | 14.0 s | 1080x1350 |
+
 ## Status
 
-`draft` until the first CI render of this pack passes; then `lab`, with the `ci-render` curation entry. `trial`/`proven`
-would need real runs and the owner's review.
+`trial`. CI renders `fixtures/payload.json` in Chrome Headless Shell and checks size, fps, duration and frame count; the
+curation record carries that `ci-render` pass from 25 November (run 45528167102) and the owner's report of a run on a Muse
+worker (26 November). Promotion needs 5 trial runs of this version, every one passing the technical gate, with the owner's
+decision on each — none of the films above counts as one.

@@ -1,8 +1,8 @@
 {
   "format": 1,
   "id": "voxel-build-skill",
-  "name": "Minecraft Cottage (Hermes /minecraft)",
-  "description": "The original /minecraft look on Hermes: one cottage builds itself block by block, dust, warm windows and a pixel word. Not the Muse village: a different style, kept as its own. Research only, never published.",
+  "name": "Minecraft Cottage",
+  "description": "The original /minecraft look on Hermes: a cottage builds itself block by block, dust, warm windows and a pixel word. Not Minecraft Voxel: a different drawing, kept as its own. Research only, never published.",
   "version": "0.3.0",
   "status": "trial",
   "formerly": [

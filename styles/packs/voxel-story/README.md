@@ -1,4 +1,4 @@
-# Voxel Story (research only)
+# Flat Voxel (`voxel-story`, research only)
 
 A story pack whose **page is written for each video**, not drawn from a schema. The world is blocks: a village, a
 watchtower, a dragon, a figure standing 1.95 blocks tall — seen in isometric projection, lit by one light per scene.

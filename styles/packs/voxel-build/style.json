@@ -1,8 +1,8 @@
 {
   "format": 1,
   "id": "voxel-build",
-  "name": "Minecraft Village (Muse)",
-  "description": "A village builds itself block by block on a Muse worker: voxel structures from the kit, a cutting plane sweeping up, three camera moves, a pixel pay-off word and a caption. The Muse version; the cottage is another style.",
+  "name": "Minecraft Voxel",
+  "description": "Real block textures, not drawn ones: eight kit structures and any shape composed from parts, a cutting plane, three camera moves, a pixel pay-off. Pixel-Perfection art (CC BY-SA 4.0), not Mojang's.",
   "version": "0.5.4",
   "status": "trial",
   "family": "game-style",

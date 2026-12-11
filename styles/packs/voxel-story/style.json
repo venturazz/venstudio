@@ -1,8 +1,8 @@
 {
   "format": 1,
   "id": "voxel-story",
-  "name": "Voxel Story",
-  "description": "Research only: the page builds the story's own place in plain cubes — flat colour, one light, nothing borrowed from a game — and the owner approves its still frames before anything renders. Trials only.",
+  "name": "Flat Voxel",
+  "description": "Research only: the page builds the story's own place in plain flat-coloured cubes — one light, no texture, nothing borrowed from a game — and the owner approves its still frames before anything renders.",
   "version": "0.3.0",
   "status": "trial",
   "family": "animation-2.5d",
