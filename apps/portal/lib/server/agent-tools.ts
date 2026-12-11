@@ -12,6 +12,7 @@ import { workflowForPack } from "../studio/recipes.ts";
 import { STARTABLE } from "../studio/style-registry.ts";
 import { readProduce } from "../studio/produce.ts";
 import {
+  agentStyleMode,
   canReadStill,
   canSeeRun,
   createToolbox,
@@ -27,6 +28,7 @@ import {
   steerRefusal,
   ToolError,
   waitForStatus,
+  type AgentStyleMode,
   type McpImage,
   type ProduceArgs,
   type ResultInput,
@@ -58,10 +60,11 @@ const iso = (v: unknown): string | null => (v instanceof Date ? v.toISOString() 
 interface ProducibleStyle {
   id: string;
   templateId: string;
+  mode: AgentStyleMode;
   info: Record<string, unknown>;
 }
 
-/** Listed and Trial packs whose workflow is html-design (the only recipe Muse produces) and that have a template. */
+/** Listed and Trial packs whose workflow is html-design (one-shot produce) or scene-spec (staged Muse) and that have a template. */
 async function producibleStyles(): Promise<ProducibleStyle[]> {
   await ensureSeedTemplates();
   const [registry, templates] = await Promise.all([styleRegistry(), listTemplates()]);
@@ -70,13 +73,15 @@ async function producibleStyles(): Promise<ProducibleStyle[]> {
     const pack = e.pack;
     if (!pack || !STARTABLE.includes(pack.status)) continue;
     const flow = workflowForPack(pack);
-    if (!flow.ok || flow.workflow.recipe !== "html-design") continue;
+    const mode = flow.ok ? agentStyleMode(flow.workflow.recipe) : null;
+    if (!flow.ok || !mode) continue;
     const template = templates.find((t) => t.styleId === e.id && t.status !== "retired");
     if (!template) continue;
     const skill = await skillForPack(pack.id).catch(() => null);
     out.push({
       id: pack.id,
       templateId: template.id,
+      mode,
       info: {
         id: pack.id,
         name: pack.name,
@@ -85,9 +90,12 @@ async function producibleStyles(): Promise<ProducibleStyle[]> {
         formats: pack.formats,
         description: pack.description.slice(0, 400),
         recipe: flow.workflow.recipe,
-        // The html-design recipe is research only: such a run is a trial, never published.
-        research_only: true,
+        // html-design is always research only; scene-spec is research only while Trial (not yet Listed).
+        research_only: flow.workflow.recipe === "html-design" || pack.status !== "listed",
         design: pack.design ? { brief: pack.design.brief.slice(0, 500), palette: pack.design.palette, typography: pack.design.typography, layout: pack.design.layout.slice(0, 300) } : null,
+        ...(pack.plan && flow.workflow.recipe === "scene-spec"
+          ? { plan: { elements: pack.plan.elements, motion_tokens: pack.plan.motionTokens, ...(pack.plan.story ? { story: pack.plan.story } : {}) } }
+          : {}),
         skill: skill ? { id: skill.id, version: skill.version, status: skill.status } : null,
         skills_note: "Muse also has the whole skill library on its machine; name the ones to borrow from in direction.",
       },
@@ -241,8 +249,8 @@ async function produceVideo(args: ProduceArgs, ctx: ToolContext) {
     themeId: "",
     purposes: [],
     subtitles: [],
-    // Muse produces the whole video, so the readiness gates (MUSE_AGENT_TASKS, a ready worker) apply as for a person.
-    produceOnMuse: true,
+    // html-design runs as a single Muse produce task; scene-spec runs the staged Muse thinking pipeline.
+    ...(style.mode === "produce" ? { produceOnMuse: true } : { thinkOnMuse: true }),
     userId: null,
     agentKeyId: ctx.keyId,
     idempotencyKey: args.idempotencyKey,
@@ -304,8 +312,10 @@ async function readBytes(path: string, limit: number): Promise<Buffer | null> {
 async function runResult(args: RunRefArgs, ctx: ToolContext) {
   const run = await resolveRun(args, ctx);
   const sql = db();
-  const [ideaOut, previewRow, qcRows, lastRows, channelRow, { view, openReview }] = await Promise.all([
+  const [ideaOut, scriptOut, specOut, previewRow, qcRows, lastRows, channelRow, { view, openReview }] = await Promise.all([
     sql`SELECT output FROM pipeline_stages WHERE run_id = ${run.id} AND stage = 'idea' AND state = 'passed' ORDER BY attempt DESC LIMIT 1`,
+    sql`SELECT output FROM pipeline_stages WHERE run_id = ${run.id} AND stage = 'script' AND state = 'passed' ORDER BY attempt DESC LIMIT 1`,
+    sql`SELECT output FROM pipeline_stages WHERE run_id = ${run.id} AND stage = 'scene-spec' AND state = 'passed' ORDER BY attempt DESC LIMIT 1`,
     sql`SELECT output FROM pipeline_stages WHERE run_id = ${run.id} AND stage = 'preview' AND output ? 'result' ORDER BY attempt DESC LIMIT 1`,
     sql`SELECT DISTINCT ON (gate) gate, passed, score, details FROM qc_reports WHERE run_id = ${run.id} ORDER BY gate, created_at DESC`,
     sql`SELECT state, note FROM review_items WHERE run_id = ${run.id} AND state IN ('approved', 'revision', 'rejected') ORDER BY decided_at DESC NULLS LAST LIMIT 1`,
@@ -313,6 +323,20 @@ async function runResult(args: RunRefArgs, ctx: ToolContext) {
     statusOf(run),
   ]);
   const produce = readProduce(ideaOut[0]?.output);
+  const staged = produce
+    ? null
+    : (() => {
+        const chosen = isRecord(ideaOut[0]?.output) && isRecord(ideaOut[0]!.output.chosenIdea) ? ideaOut[0]!.output.chosenIdea : null;
+        const idea = chosen && typeof chosen.title === "string" ? { title: chosen.title, angle: typeof chosen.angle === "string" ? chosen.angle : "", hook: typeof chosen.hook === "string" ? chosen.hook : "" } : null;
+        const sr = isRecord(scriptOut[0]?.output) && isRecord(scriptOut[0]!.output.result) ? scriptOut[0]!.output.result : null;
+        const script = sr && typeof sr.script === "string" ? sr.script : null;
+        const sp = isRecord(specOut[0]?.output) && isRecord(specOut[0]!.output.result) ? specOut[0]!.output.result : null;
+        const scenesRaw = sp && Array.isArray(sp.scenes) ? sp.scenes : [];
+        const scenes = scenesRaw.flatMap((s: unknown) =>
+          isRecord(s) && typeof s.beat === "string" && typeof s.seconds === "number" && typeof s.caption === "string" ? [{ beat: s.beat, seconds: s.seconds, caption: s.caption }] : [],
+        );
+        return idea || script || scenes.length > 0 ? { idea, script, scenes } : null;
+      })();
   const pv = isRecord(previewRow[0]?.output) && isRecord(previewRow[0]!.output.result) ? (previewRow[0]!.output.result as Record<string, unknown>) : null;
   const stillsRaw = pv && Array.isArray(pv.stills) ? pv.stills : [];
   const stills = stillsRaw.flatMap((s) => (isRecord(s) && typeof s.artifactId === "string" && typeof s.atSec === "number" ? [{ artifactId: s.artifactId, atSec: s.atSec }] : []));
@@ -342,6 +366,7 @@ async function runResult(args: RunRefArgs, ctx: ToolContext) {
           memory: produce.memory,
         }
       : null,
+    staged,
     preview: pv ? { stills, consoleErrors: strings(pv.consoleErrors), blocked: strings(pv.blocked), failed: typeof pv.failed === "string" ? pv.failed : null } : null,
     qc: qcRows.map((g) => ({
       gate: g.gate as string,

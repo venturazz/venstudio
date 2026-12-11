@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  agentStyleMode,
   canReadStill,
   canSeeRun,
   createToolbox,
@@ -373,4 +374,33 @@ test("an agent key reads only image stills of runs it may see", () => {
   assert.equal(canReadStill({ ...base, tier: "staff", runKeyId: undefined }), false);
   assert.equal(canReadStill({ ...base, contentType: "video/mp4" }), false);
   assert.equal(canReadStill({ ...base, contentType: null }), false);
+});
+
+test("agentStyleMode maps html-design to produce, scene-spec to staged, and refuses other recipes", () => {
+  assert.equal(agentStyleMode("html-design"), "produce");
+  assert.equal(agentStyleMode("scene-spec"), "staged");
+  assert.equal(agentStyleMode("image-sequence"), null);
+  assert.equal(agentStyleMode("hermes-skill"), null);
+});
+
+test("result shaping reads staged idea, script and scenes for scene-spec runs", () => {
+  const shaped = shapeRunResult(
+    {
+      ...RESULT,
+      run: { ...RESULT.run, styleId: "blocky-story" },
+      produce: null,
+      staged: {
+        idea: { title: "No Talking Allowed", angle: "rules on the board", hook: "Rule one: nobody speaks." },
+        script: "Rule one: nobody speaks in room 30.",
+        scenes: [{ beat: "hook", seconds: 4, caption: "Rule one: nobody speaks." }],
+      },
+      preview: null,
+    },
+    { sentStills: [], skippedStills: 0, inline: true },
+  ) as Record<string, any>;
+  assert.equal(shaped.idea.title, "No Talking Allowed");
+  assert.equal(shaped.narration_script, "Rule one: nobody speaks in room 30.");
+  assert.equal(shaped.scenes.length, 1);
+  assert.equal(shaped.scenes[0].caption, "Rule one: nobody speaks.");
+  assert.equal(shaped.muse_note, null);
 });

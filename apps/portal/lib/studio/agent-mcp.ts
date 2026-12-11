@@ -33,6 +33,17 @@ export const MAX_STILLS_TOTAL_BYTES = 1200 * 1024;
 export const MCP_PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] as const;
 export const SERVER_INFO = { name: "venstudio", title: "VenStudio video studio", version: "1.0.0" };
 
+/**
+ * Recipes the agent produce_video tool can start on Muse: html-design runs as a single produce task, while
+ * scene-spec (such as Roblox blocky-story and Minecraft voxel-build) runs the staged Muse thinking pipeline.
+ */
+export type AgentStyleMode = "produce" | "staged";
+export function agentStyleMode(recipe: string): AgentStyleMode | null {
+  if (recipe === "html-design") return "produce";
+  if (recipe === "scene-spec") return "staged";
+  return null;
+}
+
 export const MCP_INSTRUCTIONS = `VenStudio makes one video per run on Muse workers. You guide it; you do not write it.
 Loop: list_channels and list_styles -> produce_video (channel_id, style_id, brief, direction, idempotency_key) -> run_status (wait_seconds up to 120) until done or waiting_review -> run_result -> steer_run with a specific, timestamped note if something should change.
 Production is asynchronous and takes many minutes; one run is one video. There is no approve or publish tool: a person approves and publishes in the portal. Give direction as options and reasons (angles, what is interesting, cliches to avoid, which skills to borrow from, measurable checks), not a finished script: Muse writes the narration.
@@ -90,7 +101,7 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
   {
     name: "list_styles",
     tier: "read",
-    description: "The styles Muse can produce a whole video in: id, name, version, formats, a summary of the design brief and the skill the style is made with. Pass the id as style_id to produce_video.",
+    description: "The styles Muse can produce a video in (html-design and scene-spec packs): id, name, version, status, recipe, formats, design or scene-spec plan summary, and skill. Pass the id as style_id to produce_video.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
@@ -623,6 +634,12 @@ export interface ResultInput {
     skillsUsed: Array<{ id: string; how: string }>;
     memory: string;
   } | null;
+  /** For staged Muse runs (such as scene-spec), where idea, script and scenes live in separate stage rows. */
+  staged?: {
+    idea: { title: string; angle: string; hook: string } | null;
+    script: string | null;
+    scenes: Array<{ beat: string; seconds: number; caption: string }>;
+  } | null;
   preview: { stills: ResultStill[]; consoleErrors: string[]; blocked: string[]; failed: string | null } | null;
   qc: Array<{ gate: string; passed: boolean; score: number | null; issues: string[] }>;
   review: { open: { id: string; stage: string; kind: string; summary: string } | null; lastDecision: { state: string; note: string } | null };
@@ -688,9 +705,11 @@ export function shapeRunResult(i: ResultInput, o: { sentStills: ResultStill[]; s
     language: i.run.language,
     duration_sec: i.run.durationSec,
     direction_given: i.run.direction ? cut(i.run.direction, 400) : null,
-    idea: p ? p.idea : null,
-    narration_script: p ? p.script : null,
-    scenes: p ? p.design.scenes.map((s) => ({ beat: s.beat, seconds: s.seconds, caption: s.caption })) : [],
+    idea: p ? p.idea : (i.staged?.idea ?? null),
+    narration_script: p ? p.script : (i.staged?.script ?? null),
+    scenes: p
+      ? p.design.scenes.map((s) => ({ beat: s.beat, seconds: s.seconds, caption: s.caption }))
+      : (i.staged?.scenes ?? []).map((s) => ({ beat: s.beat, seconds: s.seconds, caption: s.caption })),
     muse_note: p ? p.note : null,
     skills_used: p ? p.skillsUsed : [],
     sources: p ? p.sources : [],

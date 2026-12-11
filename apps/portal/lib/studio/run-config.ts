@@ -229,7 +229,7 @@ export interface RunRequest {
   why?: string;
   /** How much the owner reviews (review-mode.ts). Absent: every step. */
   review?: ReviewMode;
-  /** Creative direction for a produce run (MAX_DIRECTION_CHARS); ignored unless Muse produces the video. */
+  /** Creative direction for a Muse run (MAX_DIRECTION_CHARS); ignored unless Muse produces or does the thinking. */
   direction?: string;
 }
 
@@ -290,8 +290,8 @@ export function buildRunConfig(req: RunRequest, channel: { category: string | nu
       ...(req.thinkOnMuse || req.produceOnMuse ? { executors: museThinkingExecutors() } : {}),
       ...(req.produceOnMuse ? { produce: true as const } : {}),
       ...(req.review && req.review !== "steps" ? { review: req.review } : {}),
-      // Only a produce run has a task to carry it; on other runs it would be stored and never read.
-      ...(req.produceOnMuse ? directionOf(req.direction) : {}),
+      // Only a Muse run (produce or thinkOnMuse) carries direction to the agent; on other runs it would be stored and never read.
+      ...(req.produceOnMuse || req.thinkOnMuse ? directionOf(req.direction) : {}),
     },
   };
 }
@@ -422,7 +422,7 @@ export function runSettings(config: RunConfig): Array<{ label: string; value: st
     ...(config.produce
       ? [{ label: "Muse", value: config.direction ? "Muse produces the whole video in one task, with creative direction" : "Muse produces the whole video in one task" }]
       : executorsText(config.executors)
-        ? [{ label: "Muse", value: executorsText(config.executors) as string }]
+        ? [{ label: "Muse", value: config.direction ? `${executorsText(config.executors)}, with creative direction` : (executorsText(config.executors) as string) }]
         : []),
     { label: "Review", value: REVIEW_MODE_LABEL[config.review ?? "steps"] },
   ];

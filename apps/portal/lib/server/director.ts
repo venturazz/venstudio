@@ -562,6 +562,7 @@ async function runModel(run: RunInfo, st: StageRow, template: Template, feedback
     topicHint: run.config.topicHint || undefined,
     purposes: run.config.purposes,
     subtitles: run.config.subtitles,
+    ...(run.config.direction ? { direction: run.config.direction } : {}),
   };
   // A frozen brief adds the approved idea to the context; the owner's own words stay in the brief block untouched.
   if (run.config.brief?.frozenAt) ctx.approvedIdea = { title: run.config.brief.title, angle: run.config.brief.angle };
