@@ -275,14 +275,20 @@ test("the sound answers ride from the form to the stored config, and an old run 
   assert.deepEqual(parseRunConfig({ format: "short" }).sound, { bed: "auto", sfx: "sparse", ambience: true });
 });
 
-test("direction round-trips through buildRunConfig and parseRunConfig, only on a produce run", () => {
+test("direction round-trips through buildRunConfig and parseRunConfig, on produce and thinkOnMuse runs", () => {
   const r = buildRunConfig({ ...base, produceOnMuse: true, direction: "  Angle A: the toll road.\nAngle B: the milestone.  " }, { category: null }, tpl);
   assert.ok(r.ok);
   if (!r.ok) return;
   assert.equal(r.config.direction, "Angle A: the toll road.\nAngle B: the milestone.");
   assert.equal(parseRunConfig(JSON.parse(JSON.stringify(r.config))).direction, r.config.direction);
   assert.ok(runSettings(r.config).some((x) => x.label === "Muse" && /direction/.test(x.value)));
-  // Not a produce run: nothing reads it, so it is not stored.
+  // Staged Muse runs (such as scene-spec via agent MCP) also carry direction.
+  const staged = buildRunConfig({ ...base, thinkOnMuse: true, direction: "  Keep the third rule deadpan.  " }, { category: null }, tpl);
+  assert.ok(staged.ok);
+  if (!staged.ok) return;
+  assert.equal(staged.config.direction, "Keep the third rule deadpan.");
+  assert.ok(runSettings(staged.config).some((x) => x.label === "Muse" && /direction/.test(x.value)));
+  // Not a Muse run: nothing reads it, so it is not stored.
   const other = buildRunConfig({ ...base, direction: "x" }, { category: null }, tpl);
   assert.ok(other.ok && other.config.direction === undefined);
 });

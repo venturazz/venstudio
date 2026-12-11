@@ -400,3 +400,12 @@ test("a scene-spec script is asked to be a story, and an explainer script is not
   const explainer = scriptPrompt({ ...base, recipe: "storyboard" }, idea, []).map((m: any) => m.content).join("\n");
   assert.ok(!/who wants something, what stands in the way/.test(explainer), "an explainer keeps its own brief");
 });
+
+test("creative direction rides in a DATA block across staged prompts when set", () => {
+  const base: any = { plan: "Horror shorts", niche: "School horror", pastTitles: [], durationSec: 45, format: "short", template: null, recipe: "scene-spec", purposes: [], language: "en", subtitles: [] };
+  const idea = { title: "No Talking", hook: "Rule one.", angle: "board rules" };
+  const withDir = scriptPrompt({ ...base, direction: "Put the three rules on the chalkboard; keep rule 3 deadpan." }, idea, []).map((m: any) => m.content).join("\n");
+  assert.match(withDir, /<<<DATA creative direction\nPut the three rules on the chalkboard; keep rule 3 deadpan\.\nDATA creative direction>>>/);
+  const withoutDir = scriptPrompt(base, idea, []).map((m: any) => m.content).join("\n");
+  assert.doesNotMatch(withoutDir, /DATA creative direction/);
+});
