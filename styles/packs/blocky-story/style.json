@@ -1,10 +1,10 @@
 {
   "format": 1,
   "id": "blocky-story",
-  "name": "Roblox",
-  "description": "Blocky figures in bright code-built places: a cast of drawn-faced characters, eight locations, hard cuts and a camera that pushes, pulls, orbits or cranes. Every shot has a gesture and a caption band drawn from the voice's own word times.",
+  "name": "Roblox Three.js",
+  "description": "Roblox-style blocky figures in bright code-built places: the three.js kit as it ships, eight locations, two drawn-faced characters per shot, hard cuts, push/pull/orbit/crane cameras and captions on the voice's own word times.",
   "version": "0.1.2",
-  "status": "lab",
+  "status": "trial",
   "family": "game-style",
   "formats": {
     "supported": [

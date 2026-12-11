@@ -70,10 +70,37 @@ correct render measures (1080x1920, 24 fps, 6 s ± 0.15). The `html-capture` job
 Chrome Headless Shell and checks size, fps, duration and frame count; `tools/html-pages.test.mjs` runs the same page in a
 stand-in DOM, where it answers the job's shape and draws nothing (no WebGL there).
 
+## Videos made with this look
+
+None of these was rendered by this pack. They were made with the kit on the owner's host, before the pack carried that kit
+to a worker — they show what the look produces, not that a run of `blocky-story` succeeded. A run of the pack is the thing
+the trial record on the Styles page counts, and it has none yet.
+
+| date | film | length | frame |
+| --- | --- | --- | --- |
+| 2026-11-30 | *Nobody Late* (the delivered cut, and a re-cut of the same render) | 52.0 s | 1080x1920 |
+| 2026-11-29 | *Sekolah Late* | 38.0 s | 1080x1920 |
+| 2026-11-28 | *Fart Rule* | 48.2 s | 1080x1920 |
+| 2026-11-22 | *Kursi 7* (Indonesian) | 38.1 s | 1080x1920 |
+| 2026-11-22 | *Kursi 7* (English) | 42.1 s | 1080x1920 |
+| 2026-11-22 | *Clap Town* | 39.6 s | 720x1280 |
+| 2026-11-22 | *Kota yang Diam*, episode 1 | 69.1 s | 1080x1920 |
+
+Two videos in this family are **not** this style and are listed so they are not counted as evidence:
+
+- the Remotion kit's `hair_color` renders (5.2 s) — a kit test, not a finished film, and a different kit;
+- *Kota yang Diam* was rendered by the `bloxyku` pipeline, which draws the Roblox look; the kit it uses has not been
+  confirmed against the three.js kit vendored here, so its length is the only fact claimed for it.
+
 ## Status
 
-`draft`. No CI render of this pack exists yet, so no `ci-render` entry and no status above draft: the fixture has only been
-run on this host. The pack may claim `lab` after the `html-capture` CI job renders its fixture.
+`trial`, since the `ci-render` pass of 25 November (CI run 45535626586): the `html-capture` job renders
+`fixtures/payload.json` in Chrome Headless Shell and checks size, fps, duration and frame count. At `trial` the style can
+be picked in New Video and its runs are research-only. Promotion needs 5 trial runs of this version, every one passing
+the technical gate, with the owner's decision on each.
+
+The pack skips the preview stage (`workflow.skip: ["preview"]`), so a run renders no still per shot: the look is locked in
+`render/`, and the first time a scene is seen is the video itself.
 
 ## Known gaps
 
@@ -81,4 +108,4 @@ run on this host. The pack may claim `lab` after the `html-capture` CI job rende
   stills this renderer ignores. Portal change, not a pack change.
 - The cast is eight presets; a script longer than eight shots reuses faces.
 - The kit's own QA (`studio.qa()`) reports framing and read problems; it is not wired into the pack's QC yet.
-- Status is `draft` until CI renders this pack. No trial or owner review has happened.
+- No trial run and no owner review yet: `trial` is claimed on the CI render alone.

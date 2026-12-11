@@ -282,3 +282,27 @@ test("minimal-line-art: one step per value, the neutral motif without data, the 
   ctx.VENSTUDIO.renderFrame(0);
   assert.equal(cap.textContent, props.captions[0].text);
 });
+
+test("a shot's story words reach the page whole, and nothing else does", { skip: why ?? false }, () => {
+  const payload = JSON.parse(readFileSync(path.join(ROOT, "packs/voxel-build/fixtures/payload.json"), "utf8"));
+  const props = (p) =>
+    worker.buildHtmlCaptureProps(worker.parseRenderSpec(worker.withPlaceholderUuids(p)), {
+      images: p.shots.map((_, i) => `../in/shot-${i}.png`),
+      font: null,
+      drawsCaptions: true,
+    });
+  // The composed build is what a shot of this look is: it must survive the parser, or the page has nothing to build and
+  // refuses the run (which is what CI saw: every voxel-build shot arrived empty and the page answered `degraded`).
+  assert.deepEqual(props(payload).shots[0].intent, payload.shots[0].intent);
+  // A shot with no words carries none: absent is absent, not an empty object a page has to read as "build something".
+  const bare = { ...payload, shots: payload.shots.map(({ intent, ...s }) => s) };
+  assert.equal(props(bare).shots[0].intent, undefined);
+  // Not an object, or over the channel's limit: dropped, never passed on as something the page must guess about.
+  assert.equal(props({ ...payload, shots: payload.shots.map((s) => ({ ...s, intent: ["parts"] })) }).shots[0].intent, undefined);
+  const huge = {
+    ...payload,
+    shots: payload.shots.map((s) => ({ ...s, intent: { parts: Array.from({ length: 2000 }, (_, i) => ({ kind: "box", at: [i, 0, 0] })) } })),
+  };
+  assert.ok(JSON.stringify(huge.shots[0].intent).length > worker.INTENT_MAX_BYTES, "the sample really is over the limit");
+  assert.equal(props(huge).shots[0].intent, undefined);
+});

@@ -1591,11 +1591,14 @@ export function xfadeTimeline(starts: readonly number[], totalSec: number, trans
  */
 const INTENT_PART_LIMIT = 64;
 const INTENT_PART_CHARS = 1200;
+/** The most story words one shot may carry (JSON bytes); larger or non-object intents are dropped. */
+export const INTENT_MAX_BYTES = 32_768;
 function shotIntentOf(raw: unknown, i: number, bad: (m: string) => never): Record<string, unknown> | undefined {
   if (raw === undefined || raw === null) return undefined;
-  if (typeof raw !== "object" || Array.isArray(raw)) bad(`shot ${i + 1} intent must be an object`);
+  if (typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  if (JSON.stringify(raw).length > INTENT_MAX_BYTES) return undefined;
   const src = raw as Record<string, unknown>;
-  const out: Record<string, unknown> = {};
+  const out: Record<string, unknown> = { ...src };
   if (src.parts !== undefined) {
     if (!Array.isArray(src.parts)) bad(`shot ${i + 1} intent.parts must be a list`);
     const parts = src.parts as unknown[];

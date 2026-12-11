@@ -202,10 +202,11 @@ test("New Video: Listed packs a worker reports; Trial packs in their own list; p
   // No worker at all: nothing is selectable, the Trial packs wait.
   const none = newVideoStyles(mergeRegistry(STYLES, vendored), []);
   assert.equal(none.listed.length + none.trial.length, 0);
-  // Every Trial pack waits for a worker or for Hermes: the eight catalogue looks, the eight research styles, the two
-  // html-capture adaptations, the two html-design packs (the explainer and the voxel story) and the generic Hermes
-  // render. Retired, Lab and planned never show.
-  assert.equal(none.waiting.length, 8 + RESEARCH_IDS.length + 4 + TRIAL_PACK_ONLY.length, "the village waits for its pack too");
+  // Every Trial pack waits for a worker or for Hermes: the eight catalogue looks, the eight research styles, the
+  // html-capture adaptations (now including Roblox, blocky-story), the two html-design packs (the explainer and the
+  // voxel story) and the generic Hermes render. Retired, Lab and planned never show.
+  assert.equal(none.waiting.length, 8 + RESEARCH_IDS.length + 5 + TRIAL_PACK_ONLY.length, "the village and Roblox wait for their packs too");
+  assert.ok(none.waiting.some((e) => e.id === "blocky-story"), "Roblox is Trial, so it waits for a worker");
   assert.ok(!none.waiting.some((e) => e.id === "probe-line-graph"));
   const avail = availabilityOf(mergeRegistry(STYLES, vendored).find((e) => e.id === "travel-documentary")!, ["ffmpeg"]);
   assert.deepEqual(avail, { renderer: true, pack: false, capability: "pack:travel-documentary@1.0.1" });
