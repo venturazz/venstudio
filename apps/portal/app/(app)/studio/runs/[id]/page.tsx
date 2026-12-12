@@ -14,10 +14,13 @@ import { productionSummary } from "@/lib/studio/production.ts";
 import { isRenderingWait, stageWaitText, waitingText } from "@/lib/studio/pacing.ts";
 import { isTrialRun, parseRunConfig, runSettings } from "@/lib/studio/run-config.ts";
 import { HERMES_RENDER_LABEL, HTML_DESIGN_BADGE, LAB_TRIAL_BADGE, TRIAL_BADGE, isResearchEngine } from "@/lib/studio/style-registry.ts";
+import { museTaskOfRun } from "@/lib/server/run-now.ts";
+import { describeNow } from "@/lib/studio/run-now.ts";
 import { cancelRunAction } from "../actions.ts";
 import { RunStateBadge, StageStateBadge } from "../run-status.tsx";
+import { RunNowPanel } from "./run-now-panel.tsx";
 
-export const metadata = { title: "Hermes run" };
+export const metadata = { title: "Run" };
 export const dynamic = "force-dynamic";
 
 function outputText(stage: string, output: Record<string, unknown>): string {
@@ -81,13 +84,23 @@ export default async function RunPage({ params }: { params: Promise<{ id: string
   const recipe = RECIPES[runRecipeOf(runConfig)];
   const stateOf = new Map(stages.map((s) => [s.stage, s.state] as const));
   const makesPictures = flowStages.includes("assets");
+  // The Muse task this run waits on, if any (a failed lookup must never break the page).
+  const museTask = run.state === "running" ? await museTaskOfRun(run.id).catch(() => null) : null;
+  const nowView = describeNow({
+    run: { state: run.state },
+    stages: stages.map((s) => ({ stage: s.stage, state: s.state, error: s.error })),
+    openReview: open ? { kind: open.kind, stage: open.stage } : null,
+    storyboardReady,
+    hermesWaitLine: waiting ? waitLine : "",
+    muse: museTask,
+  });
 
   return (
     <>
       <AutoRefresh active={live} seconds={4} />
       <PageHeader
         title={run.topic || "Waiting for an idea"}
-        description={`${run.channelName || "No channel"} · ${run.templateId} · started ${timeAgo(run.createdAt)}`}
+        description={`${run.code ? `${run.code} · ` : ""}${run.channelName || "No channel"} · ${run.templateId} · started ${timeAgo(run.createdAt)}`}
         actions={
           <>
             <LinkButton href="/studio" variant="secondary">
@@ -101,6 +114,7 @@ export default async function RunPage({ params }: { params: Promise<{ id: string
           </>
         }
       />
+      <RunNowPanel view={nowView} code={run.code} />
       <div className="mb-4 flex flex-wrap items-center gap-2">
         {storyboardReady ? <Badge tone="ok">Storyboard ready</Badge> : <RunStateBadge state={run.state} />}
         {isTrialRun(parseRunConfig(run.config)) && (

@@ -1,8 +1,9 @@
+import Link from "next/link";
 import { Cpu } from "lucide-react";
 import { WORKER_VERSION } from "@venstudio/protocol";
 import { requireUser } from "@/lib/server/auth.ts";
 import { db } from "@/lib/server/db.ts";
-import { reapExpiredLeases } from "@/lib/server/jobs.ts";
+import { JOB_TYPES, reapExpiredLeases } from "@/lib/server/jobs.ts";
 import { installFileSha256, portalUrl } from "@/lib/server/install-files.ts";
 import { publicSigningKey } from "@/lib/server/update-key.ts";
 import { servedRelease, updateSettings, type UpdateSettings } from "@/lib/server/updates.ts";
@@ -15,6 +16,7 @@ import { manualUpdateMessage } from "@/lib/worker-update-message.ts";
 import { Alert, Badge, Card, CardBody, CardHeader, EmptyState, PageHeader, timeAgo } from "@/components/ui.tsx";
 import { ConfirmButton, CopyButton, SubmitButton } from "@/components/client.tsx";
 import { WorkerPresence } from "@/components/status.tsx";
+import { summarizeWorker } from "@/lib/studio/worker-summary.ts";
 import { EnrollForm } from "./enroll-form.tsx";
 import { MuseTestCard } from "./muse-test.tsx";
 import {
@@ -87,6 +89,8 @@ export default async function WorkersPage() {
         (SELECT count(*)::int FROM jobs j WHERE j.worker_id = w.id AND j.status = 'running') AS running,
         (SELECT count(*)::int FROM jobs j WHERE j.worker_id = w.id AND j.status = 'succeeded'
            AND j.finished_at > now() - interval '24 hours') AS done24,
+        (SELECT j.type FROM jobs j WHERE j.worker_id = w.id AND j.status = 'running' ORDER BY j.started_at DESC NULLS LAST LIMIT 1) AS current_type,
+        (SELECT j.id FROM jobs j WHERE j.worker_id = w.id AND j.status = 'running' ORDER BY j.started_at DESC NULLS LAST LIMIT 1) AS current_job_id,
         (SELECT string_agg(c.name, ', ') FROM channels c WHERE c.home_worker_id = w.id) AS channels,
         (SELECT count(*)::int FROM jobs j WHERE j.preferred_worker_id = w.id AND j.status = 'queued'
            AND j.created_at < now() - interval '10 minutes') AS waiting
@@ -117,12 +121,23 @@ export default async function WorkersPage() {
               <EmptyState
                 icon={<Cpu className="size-8" />}
                 title="No workers enrolled"
-                description="Create an enrollment code, then send the setup message to a Muse account."
+                description={isOwner ? "Use Add a worker on this page: it makes a one-time code and a setup message to send to a Muse account." : "An owner enrolls workers here."}
               />
             </Card>
           ) : (
             workers.map((w) => {
               const p = presence(w.last_seen_at, w.running);
+              const caps = w.capabilities as string[];
+              const sum = summarizeWorker({
+                presence: p,
+                status: String(w.status),
+                version: typeof w.version === "string" ? w.version : null,
+                latest,
+                currentTask: typeof w.current_type === "string" ? (JOB_TYPES[w.current_type as keyof typeof JOB_TYPES]?.label ?? w.current_type) : null,
+                runningCount: Number(w.running),
+                environments: parseWorkerEnvironments(w.environments),
+                hasRenderer: caps.includes("remotion-2d"),
+              });
               return (
                 <Card key={w.id} className={w.status === "revoked" ? "opacity-60" : undefined}>
                   <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-start sm:justify-between">
@@ -130,6 +145,21 @@ export default async function WorkersPage() {
                       <div className="flex flex-wrap items-center gap-2">
                         <p className="font-medium">{w.name}</p>
                         <WorkerPresence presence={p} status={w.status} />
+                      </div>
+                      <div className="space-y-0.5 text-sm" data-testid={`worker-summary-${String(w.name)}`}>
+                        <p className={sum.tone === "danger" ? "text-danger" : sum.tone === "warn" ? "text-warn" : undefined}>
+                          {sum.state}
+                          {typeof w.current_job_id === "string" && p === "working" && (
+                            <>
+                              {" "}
+                              <Link href={`/jobs/${w.current_job_id}`} className="text-accent underline-offset-2 hover:underline">
+                                Open the task
+                              </Link>
+                            </>
+                          )}
+                        </p>
+                        {sum.facts.length > 0 && <p className="text-xs text-muted">{sum.facts.join(" · ")}</p>}
+                        {sum.action && <p className="text-xs font-medium">{sum.action}</p>}
                       </div>
                       <p className="text-xs text-muted">
                         {HOST_LABEL[w.host] ?? w.host}

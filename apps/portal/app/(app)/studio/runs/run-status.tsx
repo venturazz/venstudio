@@ -3,7 +3,7 @@ import { Badge } from "@/components/ui.tsx";
 type Tone = "neutral" | "ok" | "warn" | "danger" | "info" | "accent";
 
 const RUN_STATE: Record<string, { tone: Tone; label: string }> = {
-  running: { tone: "info", label: "Hermes is working" },
+  running: { tone: "info", label: "In progress" },
   "waiting-human": { tone: "warn", label: "Waiting for you" },
   failed: { tone: "danger", label: "Failed" },
   done: { tone: "ok", label: "Done" },

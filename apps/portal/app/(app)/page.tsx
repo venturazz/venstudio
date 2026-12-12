@@ -9,6 +9,7 @@ import { GatewayPanel, GatewayPanelFallback } from "@/components/gateway-panel.t
 import { HermesPanel, HermesPanelFallback } from "@/components/hermes-panel.tsx";
 import { Alert, Card, CardBody, CardHeader, EmptyState, LinkButton, PageHeader, Stat, timeAgo } from "@/components/ui.tsx";
 import { JobStatus, WorkerPresence } from "@/components/status.tsx";
+import { countOpenReviews } from "@/lib/server/reviews.ts";
 
 export const metadata = { title: "Overview" };
 
@@ -18,7 +19,9 @@ export default async function Overview({ searchParams }: { searchParams: Promise
   await reapExpiredLeases();
   const sql = db();
 
-  const [[channels], [jobs], workers, recent] = await Promise.all([
+  const [openReviews, [videos], [channels], [jobs], workers, recent] = await Promise.all([
+    countOpenReviews(),
+    sql`SELECT count(*) FILTER (WHERE state = 'running')::int AS running FROM pipeline_runs WHERE kind = 'production'`.catch(() => [{ running: 0 }]),
     sql`SELECT count(*)::int AS total, count(*) FILTER (WHERE status = 'active')::int AS active FROM channels`,
     sql`
       SELECT
@@ -43,12 +46,42 @@ export default async function Overview({ searchParams }: { searchParams: Promise
 
   return (
     <>
-      <PageHeader title={`Hi, ${user.name.split(" ")[0]}`} description="Everything the studio is doing right now." />
+      <PageHeader
+        title={`Hi, ${user.name.split(" ")[0]}`}
+        description="What needs you, then what the studio is doing."
+        actions={<LinkButton href="/studio/new" variant="primary">New video</LinkButton>}
+      />
       {denied && (
         <div className="mb-4">
           <Alert tone="warn">Your role doesn&apos;t allow that action.</Alert>
         </div>
       )}
+
+      <div className="mb-6" data-testid="needs-you">
+        {openReviews > 0 ? (
+          <Alert tone="warn">
+            <span className="flex flex-wrap items-center justify-between gap-2">
+              <span>
+                <strong>{openReviews}</strong> {openReviews === 1 ? "item is" : "items are"} waiting for your decision.
+              </span>
+              <LinkButton href="/review" variant="primary">
+                Open Review
+              </LinkButton>
+            </span>
+          </Alert>
+        ) : (
+          <Alert tone="ok">
+            <span className="flex flex-wrap items-center justify-between gap-2">
+              <span>Nothing is waiting for you.{videos.running > 0 ? ` ${videos.running} ${videos.running === 1 ? "video is" : "videos are"} in progress.` : ""}</span>
+              {videos.running > 0 && (
+                <Link href="/studio" className="inline-flex min-h-11 items-center font-medium underline underline-offset-2">
+                  See progress
+                </Link>
+              )}
+            </span>
+          </Alert>
+        )}
+      </div>
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat label="Channels" value={`${channels.active}/${channels.total}`} hint="active / total" />

@@ -6,6 +6,8 @@ import type { ReviewKind, ReviewPayload, ReviewState } from "../studio/review.ts
 
 export interface RunSummary {
   id: string;
+  /** The short number a person can say ("VS-0042"), from migration 0026. Empty if the row has none. */
+  code: string;
   topic: string;
   state: string;
   channelName: string;
@@ -75,6 +77,7 @@ function obj(v: unknown): Record<string, unknown> {
 function summaryFrom(r: Record<string, unknown>): RunSummary {
   return {
     id: r.id as string,
+    code: (r.code as string | null) ?? "",
     topic: (r.topic as string | null) ?? "",
     state: r.state as string,
     channelName: (r.channel_name as string | null) ?? "",
@@ -88,7 +91,7 @@ function summaryFrom(r: Record<string, unknown>): RunSummary {
 
 export async function listRuns(limit = 30): Promise<RunSummary[]> {
   const rows = await db()`
-    SELECT r.id, r.topic, r.state, r.template_id, r.autonomy_level, r.created_at, r.finished_at, c.name AS channel_name,
+    SELECT r.id, r.code, r.topic, r.state, r.template_id, r.autonomy_level, r.created_at, r.finished_at, c.name AS channel_name,
       (SELECT s.stage FROM pipeline_stages s WHERE s.run_id = r.id ORDER BY s.started_at DESC NULLS FIRST, s.attempt DESC LIMIT 1) AS current_stage
     FROM pipeline_runs r LEFT JOIN channels c ON c.id = r.channel_id
     WHERE r.kind = 'production'
@@ -101,7 +104,7 @@ export async function listRuns(limit = 30): Promise<RunSummary[]> {
 export async function getRun(id: string): Promise<RunDetail | null> {
   const sql = db();
   const [r] = await sql`
-    SELECT r.id, r.topic, r.state, r.template_id, r.autonomy_level, r.created_at, r.finished_at, r.config, c.name AS channel_name
+    SELECT r.id, r.code, r.topic, r.state, r.template_id, r.autonomy_level, r.created_at, r.finished_at, r.config, c.name AS channel_name
     FROM pipeline_runs r LEFT JOIN channels c ON c.id = r.channel_id
     WHERE r.id = ${id}
   `;

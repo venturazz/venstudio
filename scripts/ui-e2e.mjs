@@ -1247,6 +1247,8 @@ try {
   const engineInfo = await page.getByTestId("engine-info").innerText();
   if (!engineInfo.includes("Muse: runs well") || !engineInfo.includes("A worker reports remotion-2d")) throw new Error(`the engine line is wrong: ${engineInfo.replace(/\s+/g, " ")}`);
   await page.selectOption("#themeId", "myth");
+  // Purpose, narration language and subtitles sit in "More options", closed until opened.
+  await page.getByTestId("more-options").locator("summary").click();
   await page.getByRole("checkbox", { name: /^Affiliate links/ }).check();
   await page.getByRole("checkbox", { name: /^Series \(recurring episodes\)/ }).check();
   await page.selectOption("#language", "en");
