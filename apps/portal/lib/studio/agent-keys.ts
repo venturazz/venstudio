@@ -2,19 +2,21 @@
  * Agent API keys: the pure part (no database, no request).
  *
  * An outside agent calls the studio with a bearer secret. This module makes the secret, hashes it for storage, checks
- * a presented secret against a stored hash, orders the three tiers, and formats and reads the short run codes
+ * a presented secret against a stored hash, orders the five tiers, and formats and reads the short run codes
  * ("VS-0042") the agent and the owner use to talk about one video.
  *
- * Tiers are a strict ladder: `read` can look, `generate` can also start work that costs worker time, `staff` can also
- * decide things a person would (approve, publish). A higher tier always includes the lower ones, so one comparison
- * answers every permission question.
+ * Tiers are a strict ladder of five: `read` can look, `generate` can also start work that costs worker time (a video,
+ * or a Muse task), `review` can also ask Muse to review a run, `repair` is reserved for muse_repair_job (not built yet,
+ * so today it can do what review can), and `staff` can also decide things a person would (approve, publish) and sees
+ * every run. A higher tier always includes the lower ones, so one comparison answers every permission question. The
+ * three original tiers keep their meaning: review and repair sit between generate and staff.
  */
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
-export const AGENT_TIERS = ["read", "generate", "staff"] as const;
+export const AGENT_TIERS = ["read", "generate", "review", "repair", "staff"] as const;
 export type AgentTier = (typeof AGENT_TIERS)[number];
 
-const RANK: Record<AgentTier, number> = { read: 0, generate: 1, staff: 2 };
+const RANK: Record<AgentTier, number> = { read: 0, generate: 1, review: 2, repair: 3, staff: 4 };
 
 /** Recognisable on sight and greppable in leaked logs or repos, so a stray secret can be found and revoked. */
 export const AGENT_KEY_PREFIX = "vsk_";

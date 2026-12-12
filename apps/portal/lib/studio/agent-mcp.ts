@@ -6,14 +6,42 @@
  * decision for produce_video, the mapping from a run's stored state to the five words the agent sees, and the shaping
  * of a finished run into one result. The database reads and the call to startRun live in server/agent-tools.ts.
  *
- * There is no approve, publish or cancel tool here on purpose. The agent guides a video once at the start and may steer
- * it with a note; a person decides whether it goes out.
+ * There is no approve, publish or cancel tool for a run here on purpose. The agent guides a video once at the start and
+ * may steer it with a note; a person decides whether it goes out.
+ *
+ * The muse_* tools (the Muse facade) share this registry and both doors: the agent gives Muse thinking work as tasks
+ * and follows them. Their argument checks and rules live in muse-facade.ts; none of them changes a run.
  */
 import { LANGUAGE_BY_CODE } from "./catalog.ts";
 import { can, cleanIdempotencyKey, parseRunCode, type AgentTier } from "./agent-keys.ts";
 import { MAX_BRIEF_CHARS, MAX_DIRECTION_CHARS } from "./run-config.ts";
 import { REVIEW_MODES, type ReviewMode } from "./review-mode.ts";
 import { stageLabel } from "./review.ts";
+import {
+  FACADE_LIMITS,
+  FACADE_STATES,
+  FACADE_TASK_TYPES,
+  MAX_FACADE_WAIT_SECONDS,
+  validateAskArgs,
+  validateCancelArgs,
+  validateCreateTaskArgs,
+  validateListArgs,
+  validateNoFacadeArgs,
+  validateProposeArgs,
+  validateReplyArgs,
+  validateReviewRunArgs,
+  validateTaskRefArgs,
+  validateWaitArgs,
+  type AskArgs,
+  type CancelArgs,
+  type CreateTaskArgs,
+  type ListArgs,
+  type ProposeArgs,
+  type ReplyArgs,
+  type ReviewRunArgs,
+  type TaskRefArgs,
+  type WaitArgs,
+} from "./muse-facade.ts";
 
 // ---------------------------------------------------------------------------------------------------------------
 // Limits
@@ -47,7 +75,9 @@ export function agentStyleMode(recipe: string): AgentStyleMode | null {
 export const MCP_INSTRUCTIONS = `VenStudio makes one video per run on Muse workers. You guide it; you do not write it.
 Loop: list_channels and list_styles -> produce_video (channel_id, style_id, brief, direction, idempotency_key) -> run_status (wait_seconds up to 120) until done or waiting_review -> run_result -> steer_run with a specific, timestamped note if something should change.
 Production is asynchronous and takes many minutes; one run is one video. There is no approve or publish tool: a person approves and publishes in the portal. Give direction as options and reasons (angles, what is interesting, cliches to avoid, which skills to borrow from, measurable checks), not a finished script: Muse writes the narration.
-A produce_video call needs an idempotency_key you choose; repeat the same key and the same arguments to get the same run back after a timeout.`;
+A produce_video call needs an idempotency_key you choose; repeat the same key and the same arguments to get the same run back after a timeout.
+Muse tasks: muse_ask or muse_create_task with a stable request_id -> muse_task_wait (wait_s up to 120) in chunks until done, needs_input, blocked or failed. Queued is not failure; after a wait times out, wait again, do not create a new task.
+On needs_input, ask VEN the questions and pass VEN's answers on with muse_task_reply. Never answer for VEN. No muse tool changes a run.`;
 
 // ---------------------------------------------------------------------------------------------------------------
 // Errors
@@ -75,7 +105,24 @@ export function startErrorStatus(message: string): number {
 // ---------------------------------------------------------------------------------------------------------------
 // Tools: names, schemas, tiers
 
-export const TOOL_NAMES = ["list_channels", "list_styles", "produce_video", "run_status", "run_result", "steer_run"] as const;
+export const TOOL_NAMES = [
+  "list_channels",
+  "list_styles",
+  "produce_video",
+  "run_status",
+  "run_result",
+  "steer_run",
+  "muse_capabilities",
+  "muse_ask",
+  "muse_create_task",
+  "muse_task_status",
+  "muse_task_wait",
+  "muse_task_reply",
+  "muse_task_cancel",
+  "muse_list_tasks",
+  "muse_review_run",
+  "muse_propose",
+] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 
 export interface ToolSpec {
@@ -89,6 +136,23 @@ export interface ToolSpec {
 const RUN_REF = {
   run_id: { type: "string", description: "The run id returned by produce_video (a UUID)." },
   code: { type: "string", description: "The short run code, for example VS-0042. Use either run_id or code." },
+};
+
+const REQUEST_ID = {
+  type: "string",
+  maxLength: FACADE_LIMITS.requestId,
+  description: "A key you choose for this request, printable ASCII without spaces. Reuse it only to retry the same call.",
+};
+const TASK_ID = { type: "string", description: "The task_id or the code (for example MU-0042) a Muse tool returned." };
+const THREAD_ID = { type: "string", description: "Optional: the thread_id of an earlier task, to continue that thread." };
+const OPTIONAL_RUN = { type: "string", description: "Optional: a run id or a run code, for example VS-0042." };
+const WAIT_S = { type: "integer", minimum: 0, maximum: MAX_FACADE_WAIT_SECONDS, description: "Seconds to hold the call for the task to settle; at most 120." };
+const TEXT_LIST = { type: "array", maxItems: FACADE_LIMITS.listItems, items: { type: "string", maxLength: FACADE_LIMITS.itemChars } };
+const CONTEXT_REFS = {
+  type: "array",
+  maxItems: FACADE_LIMITS.listItems,
+  items: { type: "string", maxLength: FACADE_LIMITS.itemChars },
+  description: "References, not copies: run:VS-0042, task:MU-0001, artifact:<id>, or a short note.",
 };
 
 export const TOOL_SPECS: readonly ToolSpec[] = [
@@ -158,6 +222,159 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
       type: "object",
       properties: { ...RUN_REF, note: { type: "string", maxLength: MAX_STEER_CHARS, description: "What should change, specific and timestamped." } },
       required: ["note"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "muse_capabilities",
+    tier: "read",
+    description:
+      "The Muse agents (workers) the studio knows: status (online, busy, offline), version, capabilities, job types, environment probes, running tasks, and whether each accepts Muse tasks. Quota is reported as unknown. Read only.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "muse_ask",
+    tier: "generate",
+    description:
+      "Asks Muse one question as a task. Asynchronous: returns the task handle {task_id, code, status} at once (or after wait_s seconds, at most 120). Queued is not failure: a Muse worker wakes about hourly. Follow with muse_task_wait. needs_input means Muse has a question for VEN. Repeating the same request_id with the same arguments returns the same task; different arguments get 409. Nothing here changes a run.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        request_id: REQUEST_ID,
+        question: { type: "string", maxLength: FACADE_LIMITS.objective, description: "The question, in plain words." },
+        type: { type: "string", enum: ["general", "review"], description: "general (default) or review." },
+        run_id: OPTIONAL_RUN,
+        thread_id: THREAD_ID,
+        context_refs: CONTEXT_REFS,
+        wait_s: WAIT_S,
+      },
+      required: ["request_id", "question"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "muse_create_task",
+    tier: "generate",
+    description:
+      "Gives Muse a task: research, review, proposal or general (production, code and repair are not Muse tasks; use produce_video for a video). Asynchronous: returns {task_id, code, status} at once; follow with muse_task_wait. Queued is not failure. needs_input means Muse has a question for VEN. Context goes as references (run:VS-0042, task:MU-0001, artifact:<id>), not copies. request_render and external_actions must be false. Same request_id and arguments: same task; different arguments: 409. Nothing here changes a run.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        request_id: REQUEST_ID,
+        type: { type: "string", enum: [...FACADE_TASK_TYPES] },
+        objective: { type: "string", maxLength: FACADE_LIMITS.objective, description: "What Muse should find out, judge or propose." },
+        run_id: OPTIONAL_RUN,
+        thread_id: THREAD_ID,
+        context_refs: CONTEXT_REFS,
+        constraints: TEXT_LIST,
+        deliverables: TEXT_LIST,
+        acceptance_criteria: TEXT_LIST,
+        permissions: {
+          type: "object",
+          properties: {
+            read_run: { type: "boolean", description: "Muse may read the run with its studio tools (default true)." },
+            write_artifacts: { type: "boolean", description: "Muse may leave small files as artifacts (default false)." },
+            request_render: { type: "boolean", enum: [false], description: "Must be false." },
+            external_actions: { type: "boolean", enum: [false], description: "Must be false." },
+          },
+          additionalProperties: false,
+        },
+        agent: { type: "string", maxLength: FACADE_LIMITS.agentName, description: 'Optional: "any" (default) or a worker name from muse_capabilities, a soft preference.' },
+        capabilities: { type: "array", maxItems: FACADE_LIMITS.listItems, items: { type: "string", maxLength: 60 }, description: "Optional capabilities the worker must report." },
+        priority: { type: "string", enum: ["low", "normal", "high"] },
+        deadline_at: { type: "string", description: "Optional ISO date and time in the future." },
+      },
+      required: ["request_id", "type", "objective"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "muse_task_status",
+    tier: "read",
+    description: "Where a Muse task stands right now: queued, claimed, working, verifying, done, needs_input, blocked, failed, timed_out, cancel_requested or cancelled, with a one-line message, the result when done and the questions when it needs input.",
+    inputSchema: { type: "object", properties: { task_id: TASK_ID }, required: ["task_id"], additionalProperties: false },
+  },
+  {
+    name: "muse_task_wait",
+    tier: "read",
+    description:
+      "Holds the call up to wait_s seconds (default 60, at most 120) until the task is done, needs input, is blocked, failed, timed out or was cancelled, then returns the task handle. Still queued or working after the wait is normal: call it again, do not create a new task.",
+    inputSchema: { type: "object", properties: { task_id: TASK_ID, wait_s: WAIT_S }, required: ["task_id"], additionalProperties: false },
+  },
+  {
+    name: "muse_task_reply",
+    tier: "generate",
+    description:
+      "Sends VEN's answer to a task that needs input: Muse gets it in THREAD.md and continues as a new attempt of the same task. Pass VEN's words on; never answer for VEN. Same request_id and arguments: the same reply; different arguments: 409.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        task_id: TASK_ID,
+        request_id: REQUEST_ID,
+        message: { type: "string", maxLength: FACADE_LIMITS.replyChars, description: "VEN's reply." },
+        answers: {
+          type: "array",
+          maxItems: FACADE_LIMITS.questions,
+          items: {
+            type: "object",
+            properties: { question: { type: "string", maxLength: FACADE_LIMITS.itemChars }, answer: { type: "string", maxLength: FACADE_LIMITS.answerChars } },
+            required: ["answer"],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ["task_id", "request_id", "message"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "muse_task_cancel",
+    tier: "generate",
+    description: "Asks to cancel a Muse task. A queued task is cancelled at once; a running one stops at the worker's next check (status cancel_requested, then cancelled). It cancels the task only, never a run.",
+    inputSchema: { type: "object", properties: { task_id: TASK_ID, reason: { type: "string", maxLength: FACADE_LIMITS.itemChars } }, required: ["task_id"], additionalProperties: false },
+  },
+  {
+    name: "muse_list_tasks",
+    tier: "read",
+    description: "The newest Muse tasks this key made (staff: all), optionally of one status, with their handles.",
+    inputSchema: {
+      type: "object",
+      properties: { status: { type: "string", enum: [...FACADE_STATES] }, limit: { type: "integer", minimum: 1, maximum: FACADE_LIMITS.listLimit } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "muse_review_run",
+    tier: "review",
+    description:
+      "Asks Muse to review one run: a verdict (pass, revise or fail), the risks and next actions. Asynchronous, like muse_create_task; follow with muse_task_wait. The review is advice: it does not steer, approve or change the run.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        request_id: REQUEST_ID,
+        run_id: { type: "string", description: "The run to review: its id or its code, for example VS-0042." },
+        focus: { type: "string", maxLength: FACADE_LIMITS.objective, description: "Optional: what to look at most." },
+        acceptance_criteria: TEXT_LIST,
+        wait_s: WAIT_S,
+      },
+      required: ["request_id", "run_id"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "muse_propose",
+    tier: "generate",
+    description: "Asks Muse for options on an objective, with reasons and a recommendation. Asynchronous, like muse_create_task; follow with muse_task_wait. Nothing here changes a run.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        request_id: REQUEST_ID,
+        objective: { type: "string", maxLength: FACADE_LIMITS.objective, description: "What the options are for." },
+        run_id: OPTIONAL_RUN,
+        constraints: TEXT_LIST,
+        wait_s: WAIT_S,
+      },
+      required: ["request_id", "objective"],
       additionalProperties: false,
     },
   },
@@ -332,6 +549,16 @@ export interface ToolHandlers {
   run_status(args: StatusArgs, ctx: ToolContext): Promise<ToolOutput>;
   run_result(args: RunRefArgs, ctx: ToolContext): Promise<ToolOutput>;
   steer_run(args: SteerArgs, ctx: ToolContext): Promise<ToolOutput>;
+  muse_capabilities(args: Record<string, never>, ctx: ToolContext): Promise<ToolOutput>;
+  muse_ask(args: AskArgs, ctx: ToolContext): Promise<ToolOutput>;
+  muse_create_task(args: CreateTaskArgs, ctx: ToolContext): Promise<ToolOutput>;
+  muse_task_status(args: TaskRefArgs, ctx: ToolContext): Promise<ToolOutput>;
+  muse_task_wait(args: WaitArgs, ctx: ToolContext): Promise<ToolOutput>;
+  muse_task_reply(args: ReplyArgs, ctx: ToolContext): Promise<ToolOutput>;
+  muse_task_cancel(args: CancelArgs, ctx: ToolContext): Promise<ToolOutput>;
+  muse_list_tasks(args: ListArgs, ctx: ToolContext): Promise<ToolOutput>;
+  muse_review_run(args: ReviewRunArgs, ctx: ToolContext): Promise<ToolOutput>;
+  muse_propose(args: ProposeArgs, ctx: ToolContext): Promise<ToolOutput>;
 }
 
 export interface Toolbox {
@@ -346,6 +573,16 @@ const VALIDATORS: Record<ToolName, (raw: unknown) => Checked<never>> = {
   run_status: validateStatusArgs as (raw: unknown) => Checked<never>,
   run_result: validateResultArgs as (raw: unknown) => Checked<never>,
   steer_run: validateSteerArgs as (raw: unknown) => Checked<never>,
+  muse_capabilities: validateNoFacadeArgs as (raw: unknown) => Checked<never>,
+  muse_ask: validateAskArgs as (raw: unknown) => Checked<never>,
+  muse_create_task: ((raw: unknown) => validateCreateTaskArgs(raw)) as (raw: unknown) => Checked<never>,
+  muse_task_status: validateTaskRefArgs as (raw: unknown) => Checked<never>,
+  muse_task_wait: validateWaitArgs as (raw: unknown) => Checked<never>,
+  muse_task_reply: validateReplyArgs as (raw: unknown) => Checked<never>,
+  muse_task_cancel: validateCancelArgs as (raw: unknown) => Checked<never>,
+  muse_list_tasks: validateListArgs as (raw: unknown) => Checked<never>,
+  muse_review_run: validateReviewRunArgs as (raw: unknown) => Checked<never>,
+  muse_propose: validateProposeArgs as (raw: unknown) => Checked<never>,
 };
 
 export function createToolbox(handlers: ToolHandlers, ctx: ToolContext): Toolbox {

@@ -19,7 +19,9 @@ import {
   shapeRunResult,
   startErrorStatus,
   steerRefusal,
+  MCP_INSTRUCTIONS,
   TOOL_NAMES,
+  TOOL_SPECS,
   ToolError,
   toolsForTier,
   validateProduceArgs,
@@ -55,20 +57,92 @@ function handlers(log: string[] = []): ToolHandlers {
     run_status: () => out("run_status"),
     run_result: () => Promise.resolve({ value: { called: "run_result" }, images: [{ data: "AAAA", mimeType: "image/jpeg" }] }),
     steer_run: () => out("steer_run"),
+    muse_capabilities: () => out("muse_capabilities"),
+    muse_ask: () => out("muse_ask"),
+    muse_create_task: () => out("muse_create_task"),
+    muse_task_status: () => out("muse_task_status"),
+    muse_task_wait: () => out("muse_task_wait"),
+    muse_task_reply: () => out("muse_task_reply"),
+    muse_task_cancel: () => out("muse_task_cancel"),
+    muse_list_tasks: () => out("muse_list_tasks"),
+    muse_review_run: () => out("muse_review_run"),
+    muse_propose: () => out("muse_propose"),
   };
 }
 
 // --- registry and tiers
 
-test("there is no approve, publish or cancel tool", () => {
-  assert.deepEqual([...TOOL_NAMES].sort(), ["list_channels", "list_styles", "produce_video", "run_result", "run_status", "steer_run"]);
-  for (const n of TOOL_NAMES) assert.ok(!/approve|publish|cancel/.test(n));
+const RUN_TOOLS = ["list_channels", "list_styles", "produce_video", "run_result", "run_status", "steer_run"];
+const MUSE_READ = ["muse_capabilities", "muse_task_status", "muse_task_wait", "muse_list_tasks"];
+const MUSE_GENERATE = ["muse_ask", "muse_create_task", "muse_task_reply", "muse_task_cancel", "muse_propose"];
+
+test("there is no approve, publish or run cancel tool; the only cancel is for a Muse task", () => {
+  assert.deepEqual(TOOL_NAMES.filter((n) => !n.startsWith("muse_")).sort(), RUN_TOOLS);
+  for (const n of TOOL_NAMES) assert.ok(!/approve|publish/.test(n), n);
+  assert.deepEqual(TOOL_NAMES.filter((n) => /cancel/.test(n)), ["muse_task_cancel"]);
+  assert.ok(!(TOOL_NAMES as readonly string[]).includes("muse_repair_job"));
 });
 
-test("a read key lists only what it can call; generate and staff list all", () => {
-  assert.deepEqual(toolsForTier("read").map((s) => s.name), ["list_channels", "list_styles", "run_status", "run_result"]);
-  assert.equal(toolsForTier("generate").length, TOOL_NAMES.length);
-  assert.equal(toolsForTier("staff").length, TOOL_NAMES.length);
+test("a read key lists only what it can call; the existing run tools keep their tiers", () => {
+  const names = (t: ToolContext["tier"]): string[] => toolsForTier(t).map((s) => s.name);
+  assert.deepEqual(names("read"), ["list_channels", "list_styles", "run_status", "run_result", ...MUSE_READ]);
+  const gen = names("generate");
+  for (const n of [...RUN_TOOLS, ...MUSE_READ, ...MUSE_GENERATE]) assert.ok(gen.includes(n), n);
+  assert.ok(!gen.includes("muse_review_run"));
+  assert.equal(gen.length, TOOL_NAMES.length - 1);
+  assert.ok(names("review").includes("muse_review_run"));
+  assert.equal(names("review").length, TOOL_NAMES.length);
+  assert.equal(names("repair").length, TOOL_NAMES.length);
+  assert.equal(names("staff").length, TOOL_NAMES.length);
+  for (const t of ["read", "generate", "review", "repair", "staff"] as const) assert.ok(!names(t).includes("muse_repair_job"));
+  const tiers = Object.fromEntries(TOOL_SPECS.map((s) => [s.name, s.tier]));
+  assert.deepEqual(
+    { list_channels: tiers.list_channels, list_styles: tiers.list_styles, produce_video: tiers.produce_video, run_status: tiers.run_status, run_result: tiers.run_result, steer_run: tiers.steer_run },
+    { list_channels: "read", list_styles: "read", produce_video: "generate", run_status: "read", run_result: "read", steer_run: "generate" },
+  );
+});
+
+test("muse tools: tier 403 for muse_review_run with a generate key, 422 for request_render, and the handler runs when valid", async () => {
+  const log: string[] = [];
+  const box = createToolbox(handlers(log), ctx("generate"));
+  await assert.rejects(box.call("muse_review_run", { request_id: "r1", run_id: "VS-0042" }), (e: unknown) => e instanceof ToolError && e.status === 403);
+  await assert.rejects(
+    box.call("muse_create_task", { request_id: "r2", type: "research", objective: "Why do bridges hum?", permissions: { request_render: true } }),
+    (e: unknown) => e instanceof ToolError && e.status === 422 && (e.details ?? []).some((d) => d.includes("request_render")),
+  );
+  await assert.rejects(box.call("muse_create_task", { request_id: "r3", type: "production", objective: "Make a video" }), (e: unknown) => e instanceof ToolError && e.status === 422 && /produce_video/.test(e.message));
+  await box.call("muse_create_task", { request_id: "r4", type: "research", objective: "Why do bridges hum?" });
+  const review = createToolbox(handlers(log), ctx("review"));
+  await review.call("muse_review_run", { request_id: "r5", run_id: "VS-0042" });
+  const read = createToolbox(handlers(log), ctx("read"));
+  await assert.rejects(read.call("muse_ask", { request_id: "r6", question: "Hi" }), (e: unknown) => e instanceof ToolError && e.status === 403);
+  await read.call("muse_task_wait", { task_id: "MU-0001", wait_s: 999 });
+  assert.deepEqual(log, ["muse_create_task", "muse_review_run", "muse_task_wait"]);
+});
+
+test("muse tool schemas name only arguments their validator takes", async () => {
+  const box = createToolbox(handlers(), ctx("staff"));
+  for (const spec of TOOL_SPECS.filter((s) => s.name.startsWith("muse_"))) {
+    const props = Object.keys((spec.inputSchema.properties ?? {}) as Record<string, unknown>);
+    assert.equal(spec.inputSchema.additionalProperties, false, spec.name);
+    assert.ok(spec.description.length > 40, spec.name);
+    // Every schema argument must be known to the validator: a refusal may be about its value, never "not an argument".
+    for (const p of props) {
+      const issues = await box.call(spec.name, { [p]: null }).then(
+        () => [] as string[],
+        (e: unknown) => (e instanceof ToolError ? (e.details ?? []) : ["?"]),
+      );
+      assert.ok(!issues.some((d) => d.startsWith(`${p} is not an argument`)), `${spec.name}.${p}`);
+    }
+    for (const req of (spec.inputSchema.required ?? []) as string[]) assert.ok(props.includes(req), `${spec.name} requires ${req}`);
+  }
+});
+
+test("the MCP instructions explain the Muse loop", () => {
+  assert.match(MCP_INSTRUCTIONS, /muse_task_wait/);
+  assert.match(MCP_INSTRUCTIONS, /muse_task_reply/);
+  assert.match(MCP_INSTRUCTIONS, /Never answer for VEN/);
+  assert.match(MCP_INSTRUCTIONS, /do not create a new task/);
 });
 
 test("a read key calling produce_video or steer_run gets 403 and the handler does not run", async () => {
@@ -140,7 +214,7 @@ test("ping, tools/list, unknown method, notifications and invalid requests", asy
   const box = createToolbox(handlers(), ctx("read"));
   assert.deepEqual((await handleMcp({ jsonrpc: "2.0", id: 1, method: "ping" }, box)).body, { jsonrpc: "2.0", id: 1, result: {} });
   const list = (await handleMcp({ jsonrpc: "2.0", id: 2, method: "tools/list" }, box)).body as { result: { tools: Array<{ name: string; inputSchema: unknown }> } };
-  assert.deepEqual(list.result.tools.map((t) => t.name), ["list_channels", "list_styles", "run_status", "run_result"]);
+  assert.deepEqual(list.result.tools.map((t) => t.name), ["list_channels", "list_styles", "run_status", "run_result", ...MUSE_READ]);
   assert.ok(list.result.tools.every((t) => typeof t.inputSchema === "object"));
   const nf = await handleMcp({ jsonrpc: "2.0", method: "notifications/initialized" }, box);
   assert.deepEqual(nf, { status: 202, body: null });

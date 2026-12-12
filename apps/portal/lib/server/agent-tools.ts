@@ -38,6 +38,7 @@ import {
   type SteerArgs,
   type ToolContext,
   type ToolHandlers,
+  type ToolOutput,
   type Toolbox,
 } from "../studio/agent-mcp.ts";
 
@@ -418,7 +419,23 @@ export const agentToolHandlers: ToolHandlers = {
   run_status: (args, ctx) => runStatus(args, ctx),
   run_result: (args, ctx) => runResult(args, ctx),
   steer_run: (args, ctx) => steerRun(args, ctx),
+  // The muse_* tools are registered (specs, tiers, argument checks) but their database side comes in its own change;
+  // until then each answers 503 so a caller sees "not ready" and not a broken tool.
+  muse_capabilities: () => museNotWired(),
+  muse_ask: () => museNotWired(),
+  muse_create_task: () => museNotWired(),
+  muse_task_status: () => museNotWired(),
+  muse_task_wait: () => museNotWired(),
+  muse_task_reply: () => museNotWired(),
+  muse_task_cancel: () => museNotWired(),
+  muse_list_tasks: () => museNotWired(),
+  muse_review_run: () => museNotWired(),
+  muse_propose: () => museNotWired(),
 };
+
+function museNotWired(): Promise<ToolOutput> {
+  return Promise.reject(new ToolError(503, "Muse tasks are not wired yet"));
+}
 
 // ---------------------------------------------------------------------------------------------------------------
 // Doors
