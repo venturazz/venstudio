@@ -13,12 +13,12 @@ Autonomous studio workflow, templates and QC: [research](docs/research/04-autono
                                               │        ▲
                               9router ◀───────┘        │  claim / heartbeat / upload (outbound HTTPS only)
                     (scripts, images, TTS)             │
-                                     Muse VM workers ──┘  hourly scheduled task: run.sh hold (~55 min online)
+                                     Muse VM workers ──┘  hourly scheduled task: run.sh hold (~59 min online)
 ```
 
 - **Portal** (`apps/portal`): Next.js 16 + PostgreSQL. Channels, workers, jobs, settings, worker API.
 - **Worker** (`apps/worker/venstudio-worker.ts`): one TypeScript file, no npm dependencies, runs on Node ≥ 22.18.
-  Modes: `hold` for Muse (the hourly task keeps it online ~55 min, picking up jobs within seconds), `tick`
+  Modes: `hold` for Muse (the hourly task keeps it online ~59 min, picking up jobs within seconds), `tick`
   (run until the queue is empty, then exit; used for manual "run now"), `daemon` for always-on machines.
 - **Protocol** (`packages/protocol`): shared types for the worker API.
 

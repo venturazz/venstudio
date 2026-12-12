@@ -70,7 +70,7 @@ export async function createEnrollment(_prev: EnrollState, fd: FormData): Promis
       `when the worker runs as it.`,
     ``,
     `Then create a recurring scheduled task named "VenStudio worker" that runs every hour and does this: ` +
-      `run sudo /home/hatch/venstudio/run.sh hold in the foreground and wait for it to finish (started as root it hands off to that account itself; it stays online up to about 55 minutes, ` +
+      `run sudo /home/hatch/venstudio/run.sh hold in the foreground and wait for it to finish (started as root it hands off to that account itself; it stays online up to about 59 minutes, ` +
       `then exits by itself), then read the last 5 lines of /home/hatch/venstudio/logs/worker.log. ` +
       `Only message me if those lines contain "fatal"; "already running" is normal.`,
     ``,

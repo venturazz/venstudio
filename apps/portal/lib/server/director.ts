@@ -94,6 +94,7 @@ import { reportedCapabilities } from "./workers.ts";
 import { env } from "./env.ts";
 import { recordTrialOutcome } from "./style-trials.ts";
 import { scoreRefusal } from "./presentation.ts";
+import { warnQuietMuseTasks } from "./muse-stall.ts";
 
 /**
  * The run engine: idea, research, script and storyboard are Hermes stages; assets, voice, render and qc are the
@@ -1175,6 +1176,11 @@ export async function nudgeRecovery(): Promise<void> {
     await reapStuckStages();
   } catch (err) {
     console.error("nudgeRecovery failed", err);
+  }
+  try {
+    await warnQuietMuseTasks();
+  } catch (err) {
+    console.error("warnQuietMuseTasks failed", err);
   }
 }
 

@@ -411,8 +411,18 @@ The worker does not wake the agent. The owner's Muse agent has a first-party hoo
 `/home/hatch/venstudio/inbox/` every 60 s and wakes the agent when a folder has a `TASK.md` and no `out/DONE`. Waking
 takes minutes. The worker holds the job (and its lease, through heartbeats) while it waits, up to 40 min.
 
-A hold run lasts about 55 minutes. A task claimed late in that window keeps the process running past the next hourly
-start; the next start sees "already running" and exits, which is normal.
+A hold run lasts about 59 minutes (worker 0.22.0; `--max-minutes N` changes it), which leaves about a minute between one
+hourly start and the next. A task claimed late in that window keeps the process running past the next hourly start; the
+next start sees "already running" (`worker.lock`) and exits with code 0, which is normal. Nothing is lost at the hand
+over: a task that is still running is held by the first process through its heartbeats, and one that was not started
+waits in the queue for the next hold.
+
+## Studio bridge, quiet tasks and acknowledged results (worker 0.22.0)
+
+`docs/muse-bridge.md` has the detail. In short: a task may get `tools/venstudio` (get-run, list-artifacts,
+get-artifact, progress, blocker) with a per-task secret, a task with no step or note for 15 min (30 for a page, 60 for a
+produce task, 90 for a render) gets a warning on its job, and a result is acknowledged (`out/.ack`) only after the
+portal accepted it.
 
 ## How to test
 

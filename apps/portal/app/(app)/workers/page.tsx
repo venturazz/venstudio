@@ -108,7 +108,7 @@ export default async function WorkersPage() {
     <>
       <PageHeader
         title="Workers"
-        description="Machines that render. Muse workers stay online about 55 minutes of every hour; a short “Sleeping” gap is normal."
+        description="Machines that render. Muse workers stay online about 59 minutes of every hour; a short “Sleeping” gap is normal."
       />
       <div className="grid gap-6 lg:grid-cols-[1fr_340px]">
         <div className="space-y-3">
