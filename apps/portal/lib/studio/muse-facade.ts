@@ -1307,3 +1307,138 @@ export function taskView(row: FacadeTaskRow, view: FacadeStatusView): Record<str
     error: row.error,
   };
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Decisions the server code (server/muse-facade.ts) asks for
+
+/** The job's run access: the task's run only when the task has one and read_run is true; otherwise no run at all. Pure. */
+export function facadeRunScope(runId: string | null, permissions: Pick<FacadePermissions, "readRun">): string | null {
+  return runId && permissions.readRun ? runId : null;
+}
+
+export type ReplyDecision = { ok: true } | { ok: false; status: 409; message: string };
+
+const REPLY_STATES: ReadonlySet<FacadeState> = new Set<FacadeState>(["needs_input", "done", "failed", "timed_out"]);
+
+/**
+ * Whether VEN's reply may start a new attempt now. Only when no attempt runs: the task needs input, ended, or is
+ * blocked on a job that already finished. A queued or running attempt would race the new one, so that is a 409. Pure.
+ */
+export function replyDecision(status: FacadeState, jobFinished: boolean): ReplyDecision {
+  if (REPLY_STATES.has(status) || (status === "blocked" && jobFinished)) return { ok: true };
+  if (status === "cancelled" || status === "cancel_requested") return { ok: false, status: 409, message: "This task was cancelled. Create a new task for new work." };
+  return { ok: false, status: 409, message: "An attempt is running on this task. Wait for it with muse_task_wait and reply when it is needs_input, done or failed." };
+}
+
+/** The hash a reply is compared by: what VEN said, not which form of the task id the caller used. Pure. */
+export function replyHash(a: Pick<ReplyArgs, "message" | "answers">): string {
+  return requestHash({ tool: "muse_task_reply", message: a.message, answers: a.answers });
+}
+
+/** A repeated reply request_id on the same task: same reply replays, a different one is a 409. Pure. */
+export function decideReplyIdempotency(prior: ReadonlyArray<{ requestId: string; hash: string }>, requestId: string, hash: string): TaskIdempotencyDecision {
+  const same = prior.find((p) => p.requestId === requestId);
+  return decideTaskIdempotency(hash, same ? same.hash : null);
+}
+
+/**
+ * What muse_task_cancel does: nothing for a task that already ended ("final"), at once when no job is running
+ * ("now": no job yet, a queued job, or an attempt that ended and waits on VEN), or asks the running job to stop at its
+ * next heartbeat ("requested"). Pure.
+ */
+export function cancelOutcome(status: FacadeState, jobStatus: string | null): "final" | "now" | "requested" {
+  if (TERMINAL_STATES.has(status)) return "final";
+  if (status === "cancel_requested" || jobStatus === "running") return "requested";
+  return "now";
+}
+
+/** The thread decisions VEN's answers become. Pure. */
+export function answerDecisions(answers: readonly ReplyAnswer[], at: string): ThreadDecision[] {
+  return answers.map((a) => ({ decision: line(a.question ? `${a.question}: ${a.answer}` : a.answer, FACADE_LIMITS.itemChars), by: "ven via hermes", at }));
+}
+
+/** Decisions kept on a thread: the newest 100, so THREAD.md stays small. Pure. */
+export function mergeDecisions(existing: readonly ThreadDecision[], added: readonly ThreadDecision[]): ThreadDecision[] {
+  return [...existing, ...added].slice(-100);
+}
+
+/** Reads a thread's decisions column softly. Pure. */
+export function readDecisions(raw: unknown): ThreadDecision[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((d) =>
+    isRecord(d) && typeof d.decision === "string" && d.decision
+      ? [{ decision: d.decision, ...(typeof d.by === "string" ? { by: d.by } : {}), ...(typeof d.at === "string" ? { at: d.at } : {}) }]
+      : [],
+  );
+}
+
+/**
+ * The thread summary after a task is done: one short line per task, oldest lines dropped past `max` characters, so the
+ * summary in THREAD.md stays small however long the thread runs. Pure.
+ */
+export function appendThreadSummary(summary: string, code: string, text: string, max = 4000): string {
+  const lines = summary.split("\n").map((l) => l.trimEnd()).filter(Boolean);
+  lines.push(`- ${code}: ${line(text || "done, no summary given", 300)}`);
+  while (lines.length > 1 && lines.join("\n").length > max) lines.shift();
+  return lines.join("\n");
+}
+
+/** How often muse_task_wait reads the task again. The same as run_status. */
+export const FACADE_POLL_INTERVAL_MS = 2500;
+
+/**
+ * Reads a task, then again every `intervalMs` until it is settled (done, needs_input, blocked, failed, timed_out,
+ * cancelled) or `maxMs` has passed. The clock and the sleep are parameters so a test needs neither real time nor a
+ * database.
+ */
+export async function waitForFacade<T extends { status: FacadeState }>(
+  read: () => Promise<T>,
+  o: { maxMs: number; intervalMs?: number; sleep?: (ms: number) => Promise<void>; now?: () => number },
+): Promise<T> {
+  const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const now = o.now ?? Date.now;
+  const interval = o.intervalMs ?? FACADE_POLL_INTERVAL_MS;
+  const until = now() + o.maxMs;
+  let cur = await read();
+  while (!SETTLED_STATES.has(cur.status) && now() + interval <= until) {
+    await sleep(interval);
+    cur = await read();
+  }
+  return cur;
+}
+
+/** A stored status read back from the database, or queued when it is not one we know. Pure. */
+export function asFacadeState(v: unknown): FacadeState {
+  return typeof v === "string" && (FACADE_STATES as readonly string[]).includes(v) ? (v as FacadeState) : "queued";
+}
+
+/** A stored task type read back from the database, or general. Pure. */
+export function asFacadeType(v: unknown): FacadeTaskType {
+  return typeof v === "string" && (FACADE_TASK_TYPES as readonly string[]).includes(v) ? (v as FacadeTaskType) : "general";
+}
+
+/**
+ * The stored request (muse_tasks.request) read back softly, so an attempt made after a reply gets the same objective,
+ * lists and permissions as the first. Permissions that widen access are never read as true. Pure.
+ */
+export function readTaskRequest(raw: unknown, fallback: { type: FacadeTaskType; objective: string }): FacadeTaskRequest {
+  const r = isRecord(raw) ? raw : {};
+  const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+  const p = isRecord(r.permissions) ? r.permissions : {};
+  const priority = r.priority === "low" || r.priority === "high" ? r.priority : "normal";
+  return {
+    type: asFacadeType(r.type ?? fallback.type),
+    objective: typeof r.objective === "string" && r.objective ? r.objective : fallback.objective,
+    ...(isRecord(r.run) ? { run: r.run as RunRef } : {}),
+    ...(typeof r.threadId === "string" ? { threadId: r.threadId } : {}),
+    contextRefs: Array.isArray(r.contextRefs) ? (r.contextRefs.filter(isRecord) as unknown as ContextRef[]) : [],
+    constraints: strings(r.constraints),
+    deliverables: strings(r.deliverables),
+    acceptanceCriteria: strings(r.acceptanceCriteria),
+    permissions: { readRun: p.readRun !== false, writeArtifacts: p.writeArtifacts === true, requestRender: false, externalActions: false },
+    agent: typeof r.agent === "string" && r.agent ? r.agent : "any",
+    capabilities: strings(r.capabilities),
+    priority,
+    ...(typeof r.deadlineAt === "string" ? { deadlineAt: r.deadlineAt } : {}),
+  };
+}

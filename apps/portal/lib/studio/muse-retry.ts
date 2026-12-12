@@ -6,16 +6,19 @@
  * new job. No database here: the server code in server/jobs.ts and server/muse-stages.ts calls these.
  */
 import { isMuseThinkStage } from "./muse-stage.ts";
+import { isFacadePayload } from "./muse-facade.ts";
 
 /** Longest chain of retries a waiting stage follows. A job is retried at most max_attempts times, so this is a guard against a loop. */
 export const MAX_SUCCESSOR_HOPS = 8;
 
 /**
- * Whether a job is one whose retry is a clone: an agent-task that a run waits on as a thinking or produce task.
- * Renders, picture work orders and the owner's test task keep the plain requeue, which their own code relies on. Pure.
+ * Whether a job is one whose retry is a clone: an agent-task that a run waits on as a thinking or produce task, or an
+ * attempt of a Muse facade task (studio/muse-facade.ts), whose task row then follows the clone. Renders, picture work
+ * orders and the owner's test task keep the plain requeue, which their own code relies on. Pure.
  */
 export function clonesOnRetry(job: { type: string; payload: Record<string, unknown> }): boolean {
-  return job.type === "agent-task" && job.payload.museRender !== true && isMuseThinkStage(job.payload.museStage);
+  if (job.type !== "agent-task" || job.payload.museRender === true) return false;
+  return isMuseThinkStage(job.payload.museStage) || isFacadePayload(job.payload);
 }
 
 /** Whether a job that just failed or lost its lease would be requeued (and so is cloned instead). Pure. */

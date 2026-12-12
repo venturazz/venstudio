@@ -7,6 +7,7 @@ const at = (min: number) => new Date(Date.UTC(2026, 11, 12, 10, 0, 0) + min * 60
 test("the threshold follows the kind of task and is generous for long ones", () => {
   assert.equal(stallThresholdMin({ stage: "script", museStage: "script" }), 15);
   assert.equal(stallThresholdMin({}), 15);
+  assert.equal(stallThresholdMin({ stage: "facade", museStage: "facade", facadeTaskId: "x" }), 15);
   assert.equal(stallThresholdMin({ stage: "html-design", museStage: "html-design" }), 30);
   assert.equal(stallThresholdMin({ stage: "html-design", produce: true }), 60);
   assert.equal(stallThresholdMin({ stage: "render", museRender: true }), 90);

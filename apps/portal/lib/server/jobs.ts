@@ -3,6 +3,7 @@ import type { Capability, ClaimedJob, JobType } from "@venstudio/protocol";
 import type { Sql, TransactionSql } from "postgres";
 import { db } from "./db.ts";
 import { cloneFailureOutcome, clonePayload, clonesOnRetry, requeueWouldApply, supersededBy } from "../studio/muse-retry.ts";
+import { isFacadePayload } from "../studio/muse-facade.ts";
 
 /** Lease length. A worker must heartbeat within this window or the job is requeued. */
 export const LEASE_SECONDS = 120;
@@ -157,6 +158,18 @@ async function supersedeWithClone(
     `;
   } else {
     await tx`UPDATE jobs SET result = COALESCE(result, '{}'::jsonb) || ${link}::text::jsonb WHERE id = ${old.id}`;
+  }
+  if (isFacadePayload(old.payload)) {
+    // A Muse facade task follows its attempt to the clone, in the same transaction. Only when the task still points at
+    // the old job; a read that follows supersededBy (server/muse-facade.ts syncTask) covers anything this misses.
+    const taskId = String(old.payload.facadeTaskId);
+    const moved = await tx`UPDATE muse_tasks SET current_job_id = ${n.id}, updated_at = now() WHERE id = ${taskId} AND current_job_id = ${old.id} RETURNING id`;
+    if (moved.length > 0) {
+      await tx`
+        INSERT INTO muse_task_events (task_id, kind, job_id, detail)
+        VALUES (${taskId}, 'task.superseded', ${old.id}, ${JSON.stringify({ from: old.id, to: String(n.id), reason: "retry" })}::text::jsonb)
+      `;
+    }
   }
   return String(n.id);
 }

@@ -38,9 +38,9 @@ import {
   type SteerArgs,
   type ToolContext,
   type ToolHandlers,
-  type ToolOutput,
   type Toolbox,
 } from "../studio/agent-mcp.ts";
+import { facadeHandlers } from "./muse-facade.ts";
 
 /**
  * The database side of the agent tools (studio/agent-mcp.ts has the rules, the schemas and the tests). Each handler
@@ -419,23 +419,9 @@ export const agentToolHandlers: ToolHandlers = {
   run_status: (args, ctx) => runStatus(args, ctx),
   run_result: (args, ctx) => runResult(args, ctx),
   steer_run: (args, ctx) => steerRun(args, ctx),
-  // The muse_* tools are registered (specs, tiers, argument checks) but their database side comes in its own change;
-  // until then each answers 503 so a caller sees "not ready" and not a broken tool.
-  muse_capabilities: () => museNotWired(),
-  muse_ask: () => museNotWired(),
-  muse_create_task: () => museNotWired(),
-  muse_task_status: () => museNotWired(),
-  muse_task_wait: () => museNotWired(),
-  muse_task_reply: () => museNotWired(),
-  muse_task_cancel: () => museNotWired(),
-  muse_list_tasks: () => museNotWired(),
-  muse_review_run: () => museNotWired(),
-  muse_propose: () => museNotWired(),
+  // The Muse facade (server/muse-facade.ts): thinking work for Muse as tasks. None of these changes a run.
+  ...facadeHandlers,
 };
-
-function museNotWired(): Promise<ToolOutput> {
-  return Promise.reject(new ToolError(503, "Muse tasks are not wired yet"));
-}
 
 // ---------------------------------------------------------------------------------------------------------------
 // Doors

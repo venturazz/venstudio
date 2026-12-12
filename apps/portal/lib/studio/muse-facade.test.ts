@@ -41,6 +41,21 @@ import {
   validateReviewRunArgs,
   validateTaskRefArgs,
   validateWaitArgs,
+  answerDecisions,
+  appendThreadSummary,
+  asFacadeState,
+  asFacadeType,
+  cancelOutcome,
+  decideReplyIdempotency,
+  FACADE_JOB_PRIORITY,
+  facadeRunScope,
+  mergeDecisions,
+  readDecisions,
+  readTaskRequest,
+  replyDecision,
+  replyHash,
+  waitForFacade,
+  createArgsToTask,
   type FacadeContextInput,
   type FacadeJobFacts,
   type FacadeState,
@@ -506,4 +521,136 @@ test("task view: the public handle", () => {
     questions: [{ question: "Which?", why: "" }],
     error: null,
   });
+});
+
+// --- server decisions (server/muse-facade.ts)
+
+test("the bridge sees a run only when the task has one and read_run is true", () => {
+  const files = [{ name: "OBJECTIVE.md", text: "o" }];
+  const payload = (runId: string | null) => facadePayload({ taskId: TASK, code: "MU-0001", type: "review", runId, files });
+  assert.equal(facadeRunScope(RUN, { readRun: true }), RUN);
+  assert.equal(facadeRunScope(RUN, { readRun: false }), null);
+  assert.equal(facadeRunScope(null, { readRun: true }), null);
+  assert.equal(runScope(payload(facadeRunScope(null, { readRun: true }))), null);
+  assert.equal(runScope(payload(facadeRunScope(RUN, { readRun: false }))), null);
+  assert.equal(runScope(payload(facadeRunScope(RUN, { readRun: true }))), RUN);
+});
+
+test("reply decision by task status and whether the job finished", () => {
+  const table: Array<[FacadeState, boolean, boolean]> = [
+    ["needs_input", true, true],
+    ["done", true, true],
+    ["failed", true, true],
+    ["timed_out", true, true],
+    ["blocked", true, true],
+    ["blocked", false, false],
+    ["queued", false, false],
+    ["claimed", false, false],
+    ["working", false, false],
+    ["verifying", false, false],
+    ["cancel_requested", false, false],
+    ["cancelled", true, false],
+  ];
+  for (const [status, finished, ok] of table) {
+    const d = replyDecision(status, finished);
+    assert.equal(d.ok, ok, `${status} finished=${finished}`);
+    if (!d.ok) assert.equal(d.status, 409);
+  }
+  const running = replyDecision("working", false);
+  assert.ok(!running.ok && /attempt is running/.test(running.message));
+});
+
+test("reply idempotency: same request_id and words replay, different words conflict, new request_id starts", () => {
+  const a = { message: "Use the blue one", answers: [{ question: "Which colour?", answer: "blue" }] };
+  const h = replyHash(a);
+  assert.equal(h, replyHash({ ...a }));
+  assert.notEqual(h, replyHash({ ...a, message: "Use the red one" }));
+  const prior = [{ requestId: "r-1", hash: h }];
+  assert.equal(decideReplyIdempotency(prior, "r-1", h).kind, "replay");
+  assert.equal(decideReplyIdempotency(prior, "r-1", replyHash({ ...a, answers: [] })).kind, "conflict");
+  assert.equal(decideReplyIdempotency(prior, "r-2", h).kind, "start");
+  assert.equal(decideReplyIdempotency([], "r-1", h).kind, "start");
+});
+
+test("cancel outcome by task status and job status", () => {
+  const table: Array<[FacadeState, string | null, string]> = [
+    ["done", "succeeded", "final"],
+    ["failed", "failed", "final"],
+    ["timed_out", "failed", "final"],
+    ["cancelled", "cancelled", "final"],
+    ["queued", null, "now"],
+    ["queued", "queued", "now"],
+    ["needs_input", "succeeded", "now"],
+    ["claimed", "running", "requested"],
+    ["working", "running", "requested"],
+    ["blocked", "running", "requested"],
+    ["cancel_requested", "running", "requested"],
+  ];
+  for (const [status, job, want] of table) assert.equal(cancelOutcome(status, job), want, `${status}/${job}`);
+});
+
+test("priority mapping stays below the urgent priority", () => {
+  assert.deepEqual(FACADE_JOB_PRIORITY, { low: -1, normal: 0, high: 5 });
+  assert.ok(FACADE_JOB_PRIORITY.high < 10);
+});
+
+test("thread helpers: answers become decisions by VEN, decisions and the summary stay small", () => {
+  const d = answerDecisions([{ question: "Which colour?", answer: "blue" }, { answer: "no music" }], "2026-12-09T10:00:00.000Z");
+  assert.deepEqual(d, [
+    { decision: "Which colour?: blue", by: "ven via hermes", at: "2026-12-09T10:00:00.000Z" },
+    { decision: "no music", by: "ven via hermes", at: "2026-12-09T10:00:00.000Z" },
+  ]);
+  const many = Array.from({ length: 120 }, (_, n) => ({ decision: `d${n}` }));
+  const merged = mergeDecisions(many, d);
+  assert.equal(merged.length, 100);
+  assert.equal(merged.at(-1)!.decision, "no music");
+  assert.deepEqual(readDecisions([{ decision: "x", by: "muse" }, { nope: 1 }, "s", { decision: "" }]), [{ decision: "x", by: "muse" }]);
+  assert.deepEqual(readDecisions(null), []);
+
+  let s = "";
+  s = appendThreadSummary(s, "MU-0001", "First answer");
+  assert.equal(s, "- MU-0001: First answer");
+  s = appendThreadSummary(s, "MU-0002", "");
+  assert.equal(s.split("\n").length, 2);
+  assert.ok(s.endsWith("done, no summary given"));
+  for (let n = 3; n < 200; n++) s = appendThreadSummary(s, `MU-${n}`, "x".repeat(400), 4000);
+  assert.ok(s.length <= 4000);
+  assert.ok(s.endsWith("…"));
+  assert.ok(s.split("\n").at(-1)!.startsWith("- MU-199: "));
+});
+
+test("wait: polls until a settled state or the time is up, with an injected clock", async () => {
+  let t = 0;
+  const clock = { now: () => t, sleep: async (ms: number) => void (t += ms) };
+  const seq: FacadeState[] = ["queued", "claimed", "working", "needs_input", "done"];
+  let n = 0;
+  const got = await waitForFacade(async () => ({ status: seq[Math.min(n++, seq.length - 1)]! }), { maxMs: 60_000, intervalMs: 1000, ...clock });
+  assert.equal(got.status, "needs_input");
+  t = 0;
+  n = 0;
+  const slow = await waitForFacade(async () => ({ status: "queued" as FacadeState }), { maxMs: 5000, intervalMs: 1000, ...clock });
+  assert.equal(slow.status, "queued");
+  assert.equal(t, 5000);
+  t = 0;
+  let reads = 0;
+  await waitForFacade(async () => (reads++, { status: "working" as FacadeState }), { maxMs: 0, intervalMs: 1000, ...clock });
+  assert.equal(reads, 1);
+});
+
+test("stored values read back softly; a stored request never widens permissions", () => {
+  assert.equal(asFacadeState("needs_input"), "needs_input");
+  assert.equal(asFacadeState("weird"), "queued");
+  assert.equal(asFacadeType("proposal"), "proposal");
+  assert.equal(asFacadeType("production"), "general");
+  const checked = validateCreateTaskArgs({ ...GOOD, run_id: RUN, priority: "high", permissions: { read_run: false } }, NOW);
+  assert.ok(checked.ok);
+  const req = createArgsToTask(checked.value);
+  const back = readTaskRequest(JSON.parse(JSON.stringify(req)), { type: "general", objective: "x" });
+  assert.deepEqual(back, req);
+  const tampered = readTaskRequest({ permissions: { readRun: true, writeArtifacts: "yes", requestRender: true, externalActions: true } }, { type: "review", objective: "o" });
+  assert.deepEqual(tampered.permissions, { readRun: true, writeArtifacts: false, requestRender: false, externalActions: false });
+  assert.equal(tampered.type, "review");
+  assert.equal(tampered.objective, "o");
+  assert.equal(tampered.priority, "normal");
+  assert.equal(tampered.agent, "any");
 });
