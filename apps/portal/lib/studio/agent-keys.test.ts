@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  AGENT_TIERS,
   agentKeyDisplayPrefix,
   AGENT_KEY_PREFIX,
   bearerFromHeader,
@@ -51,6 +52,27 @@ test("tiers are a ladder", () => {
   assert.equal(can(undefined, "read"), false);
   assert.equal(isAgentTier("staff"), true);
   assert.equal(isAgentTier("owner"), false);
+});
+
+test("the five tiers: the full ordering table", () => {
+  const order = ["read", "generate", "review", "repair", "staff"] as const;
+  assert.deepEqual([...AGENT_TIERS], [...order]);
+  for (const [i, have] of order.entries()) {
+    for (const [j, needed] of order.entries()) assert.equal(can(have, needed), i >= j, `${have} for ${needed}`);
+  }
+  for (const t of order) assert.equal(isAgentTier(t), true);
+  assert.equal(isAgentTier("repairs"), false);
+});
+
+test("existing keys keep their meaning: read only looks, generate starts work, staff does everything", () => {
+  assert.equal(can("read", "generate"), false);
+  assert.equal(can("generate", "generate"), true);
+  assert.equal(can("generate", "review"), false);
+  assert.equal(can("generate", "staff"), false);
+  assert.equal(can("staff", "review"), true);
+  assert.equal(can("staff", "repair"), true);
+  assert.equal(can("review", "staff"), false);
+  assert.equal(can("repair", "staff"), false);
 });
 
 test("bearer header parsing", () => {

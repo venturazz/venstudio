@@ -8,6 +8,8 @@ PORT="${PORT:-3100}"
 export APP_URL="http://localhost:$PORT"
 export ENCRYPTION_KEY="${ENCRYPTION_KEY:-$(openssl rand -base64 32)}"
 export SETUP_TOKEN="e2e-setup-token"
+# Muse agent tasks on: the Muse facade block below needs the portal flag. Nothing else here goes through it.
+export MUSE_AGENT_TASKS=1
 export ARTIFACT_DIR="$ROOT/.e2e/artifacts"
 WORK="$ROOT/.e2e"
 rm -rf "$WORK" && mkdir -p "$WORK"
@@ -460,6 +462,120 @@ node --input-type=module -e 'const m = await import(process.argv[1]); const fs =
   "$ROOT/apps/portal/lib/studio/muse-task.ts" "$MUSE_JSON" || fail "the test result.json does not pass validateMuseResult"
 # Nothing in production waited on either test.
 [ "$(q "SELECT count(*) FROM work_orders WHERE job_id IN ('$MUSE_PIC_JOB','$MUSE_JSON_JOB')")" = "0" ] || fail "a Muse test job is tied to a work order"
+
+echo "== Muse facade (worker 0.23.0): an agent key gives Muse a task, Muse asks back, VEN's reply, the answer; then a cancel"
+# The key as Settings > Agent keys makes it: only the SHA-256 of the secret is stored. The worker still reports
+# agent-task from the hold run above, so the portal sees a ready Muse at 0.23.0.
+FACADE_KEY="vsk_e2e$(openssl rand -hex 20)"
+q "INSERT INTO agent_keys (name, tier, key_hash, prefix) VALUES ('e2e-hermes', 'generate', encode(sha256('$FACADE_KEY'::bytea),'hex'), '${FACADE_KEY:0:8}')" >/dev/null
+# muse_tool <tool> <json arguments>: the REST door. Prints the HTTP code; the body is in $WORK/muse-tool.json.
+muse_tool() {
+  curl -s -o "$WORK/muse-tool.json" -w '%{http_code}' -X POST "$APP_URL/api/agent/tools/$1" \
+    -H "authorization: Bearer $FACADE_KEY" -H 'content-type: application/json' -d "$2"
+}
+# mt <path>: one field of the last answer, e.g. mt status, mt questions.0.question, mt cancel.outcome.
+mt() { node -e 'const v=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); const r=process.argv[2].split(".").reduce((o,k)=>o==null?o:o[k],v); console.log(r!==null&&typeof r==="object"?JSON.stringify(r):String(r??""))' "$WORK/muse-tool.json" "$1"; }
+# mt_wait <task id> <status>: muse_task_wait until the task has that status (or fail after about two and a half minutes).
+mt_wait() {
+  for _ in $(seq 1 10); do
+    [ "$(muse_tool muse_task_wait "{\"task_id\":\"$1\",\"wait_s\":15}")" = "200" ] || fail "muse_task_wait: $(cat "$WORK/muse-tool.json")"
+    [ "$(mt status)" = "$2" ] && return 0
+    case "$(mt status)" in done|needs_input|failed|timed_out|cancelled) break ;; esac
+  done
+  tail -n 20 "$WORK/worker/logs/worker.log"
+  fail "Muse task $1 is $(mt status), expected $2: $(mt message) $(mt error)"
+}
+# The MCP door lists what this generate key may call: the facade tools, but not the review tier's muse_review_run.
+MCP_TOOLS=$(curl -fsS -X POST "$APP_URL/api/mcp" -H "authorization: Bearer $FACADE_KEY" -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}') || fail "MCP tools/list failed"
+grep -qF '"muse_create_task"' <<<"$MCP_TOOLS" || fail "MCP tools/list does not list muse_create_task"
+if grep -qF '"muse_review_run"' <<<"$MCP_TOOLS"; then fail "MCP tools/list offers muse_review_run to a generate key"; fi
+# The review tier: a review of a run is refused to a generate key through muse_review_run and through muse_create_task.
+[ "$(muse_tool muse_review_run '{"request_id":"e2e-review-1","run_id":"VS-0001"}')" = "403" ] || fail "muse_review_run with a generate key is not 403"
+[ "$(muse_tool muse_create_task '{"request_id":"e2e-review-2","type":"review","objective":"Review it","run_id":"VS-0001"}')" = "403" ] || fail "a review task on a run with a generate key is not 403: $(cat "$WORK/muse-tool.json")"
+[ "$(q "SELECT count(*) FROM muse_tasks")" = "0" ] || fail "a refused call made a Muse task"
+# Deferred types are refused with the reason.
+[ "$(muse_tool muse_create_task '{"request_id":"e2e-prod","type":"production","objective":"Make a video"}')" = "422" ] || fail "type production is not 422"
+grep -qF "produce_video" "$WORK/muse-tool.json" || fail "the production refusal does not point at produce_video"
+
+FACADE_ARGS='{"request_id":"e2e-facade-1","type":"research","objective":"E2E: what colour should the test card be?"}'
+[ "$(muse_tool muse_create_task "$FACADE_ARGS")" = "200" ] || fail "muse_create_task: $(cat "$WORK/muse-tool.json")"
+FACADE_TASK=$(mt task_id)
+FACADE_CODE=$(mt code)
+[[ "$FACADE_CODE" == MU-* ]] || fail "the task code is $FACADE_CODE"
+[ "$(mt status)" = "queued" ] || fail "a new Muse task is $(mt status), not queued"
+[ "$(mt replayed)" = "false" ] || fail "a new Muse task says replayed"
+# The job: an ordinary agent-task with the facade marker, no run, the three context files, below the pipeline's priority.
+FACADE_JOB1=$(q "SELECT current_job_id FROM muse_tasks WHERE id = '$FACADE_TASK'")
+[ -n "$FACADE_JOB1" ] || fail "the Muse task has no job"
+[ "$(q "SELECT type || ' ' || status || ' ' || priority FROM jobs WHERE id = '$FACADE_JOB1'")" = "agent-task queued -1" ] || fail "the facade job is $(q "SELECT type || ' ' || status || ' ' || priority FROM jobs WHERE id = '$FACADE_JOB1'")"
+[ "$(q "SELECT payload->>'stage' || ' ' || (payload->>'facadeTaskId') || ' ' || coalesce(payload->>'runId', 'none') FROM jobs WHERE id = '$FACADE_JOB1'")" = "facade $FACADE_TASK none" ] || fail "the facade job payload: $(q "SELECT payload FROM jobs WHERE id = '$FACADE_JOB1'")"
+[ "$(q "SELECT string_agg(c->>'name', ',' ORDER BY c->>'name') FROM jobs, jsonb_array_elements(payload->'context') c WHERE id = '$FACADE_JOB1'")" = "CONTEXT.json,OBJECTIVE.md,THREAD.md" ] || fail "the facade job's context files are wrong"
+# Idempotency: the same request replays the task, a different request under the same request_id is 409.
+[ "$(muse_tool muse_create_task "$FACADE_ARGS")" = "200" ] || fail "replaying muse_create_task: $(cat "$WORK/muse-tool.json")"
+[ "$(mt task_id) $(mt replayed)" = "$FACADE_TASK true" ] || fail "the same request_id did not replay the task"
+[ "$(muse_tool muse_create_task '{"request_id":"e2e-facade-1","type":"research","objective":"Something else"}')" = "409" ] || fail "a reused request_id with other arguments is not 409"
+[ "$(q "SELECT count(*) FROM muse_tasks")" = "1" ] || fail "replays made more Muse tasks"
+
+# The pretend Muse agent, like the one above: for a facade task folder (it has THREAD.md) it asks back first, and answers
+# once THREAD.md carries VEN's reply.
+(
+  for _ in $(seq 1 300); do
+    for D in "$INBOX"/*/; do
+      D=${D%/}
+      if [ -f "$D/THREAD.md" ] && [ -f "$D/TASK.md" ] && [ ! -e "$D/out/DONE" ]; then
+        sleep 1
+        if grep -qF "E2E-ANSWER-BLUE" "$D/THREAD.md"; then
+          printf '{"summary":"The test card should be blue","answer":"Blue, as VEN said.","decisions":["blue test card"],"questions":[],"artifacts":[],"verification":{"performed":["read THREAD.md"],"passed":true,"notes":[]},"next_actions":[],"confidence":"high"}\n' > "$D/out/result.json"
+        else
+          printf '{"questions":[{"question":"Which colour does VEN want?","why":"The objective does not say","options":["blue","green","red"]}]}\n' > "$D/out/QUESTIONS.json"
+        fi
+        touch "$D/out/DONE"
+      fi
+    done
+    sleep 0.5
+  done
+) &
+NYX_PID=$!
+VENSTUDIO_AGENT_TASKS=1 "$WORK/worker/run.sh" hold --max-minutes 3 &
+MUSE_HOLD_PID=$!
+mt_wait "$FACADE_TASK" needs_input
+[ "$(mt questions.0.question)" = "Which colour does VEN want?" ] || fail "the task's questions: $(mt questions)"
+[ "$(mt attempt)" = "1" ] || fail "needs_input on attempt $(mt attempt)"
+[ "$(q "SELECT status FROM jobs WHERE id = '$FACADE_JOB1'")" = "succeeded" ] || fail "the asking attempt's job did not succeed"
+grep -qF "## Muse task (from an outside agent)" "$INBOX/$FACADE_JOB1/TASK.md" || fail "TASK.md has no Muse task section"
+[ "$(q "SELECT status FROM muse_tasks WHERE id = '$FACADE_TASK'")" = "needs_input" ] || fail "the stored status is not needs_input"
+[ "$(q "SELECT count(*) FROM muse_task_events WHERE task_id = '$FACADE_TASK' AND kind = 'task.needs_input'")" = "1" ] || fail "no single task.needs_input event"
+# VEN's answer, passed on: a new attempt with the answer in THREAD.md. The same reply again is a replay.
+REPLY_ARGS="{\"task_id\":\"$FACADE_CODE\",\"request_id\":\"e2e-reply-1\",\"message\":\"VEN says: E2E-ANSWER-BLUE\",\"answers\":[{\"question\":\"Which colour does VEN want?\",\"answer\":\"blue\"}]}"
+[ "$(muse_tool muse_task_reply "$REPLY_ARGS")" = "200" ] || fail "muse_task_reply: $(cat "$WORK/muse-tool.json")"
+[ "$(mt attempt) $(mt replayed)" = "2 false" ] || fail "the reply did not start attempt 2: $(cat "$WORK/muse-tool.json")"
+[ "$(muse_tool muse_task_reply "$REPLY_ARGS")" = "200" ] || fail "replaying muse_task_reply: $(cat "$WORK/muse-tool.json")"
+[ "$(mt replayed)" = "true" ] || fail "the same reply request_id did not replay"
+mt_wait "$FACADE_TASK" done
+[ "$(mt result.summary)" = "The test card should be blue" ] || fail "the task's result: $(mt result)"
+[ "$(mt result.confidence)" = "high" ] || fail "the result's confidence: $(mt result)"
+FACADE_JOB2=$(q "SELECT current_job_id FROM muse_tasks WHERE id = '$FACADE_TASK'")
+[ "$FACADE_JOB2" != "$FACADE_JOB1" ] || fail "the reply did not make a new job"
+grep -qF "E2E-ANSWER-BLUE" "$INBOX/$FACADE_JOB2/THREAD.md" || fail "the second attempt's THREAD.md does not carry VEN's reply"
+[ "$(q "SELECT count(*) FROM jobs WHERE payload->>'facadeTaskId' = '$FACADE_TASK'")" = "2" ] || fail "the task should have exactly two jobs"
+grep -qF "$FACADE_CODE" <<<"$(q "SELECT summary FROM muse_threads t JOIN muse_tasks m ON m.thread_id = t.id WHERE m.id = '$FACADE_TASK'")" || fail "the thread summary does not name the task"
+[ "$(q "SELECT count(*) FROM work_orders WHERE job_id IN ('$FACADE_JOB1','$FACADE_JOB2')")" = "0" ] || fail "a facade job is tied to a work order"
+wait $MUSE_HOLD_PID || fail "the facade hold run exited non-zero"
+kill $NYX_PID 2>/dev/null || true
+
+# Cancel: with no worker holding, the new task's job stays queued, and the cancel ends task and job at once.
+[ "$(muse_tool muse_create_task '{"request_id":"e2e-facade-2","type":"general","objective":"E2E: a task to cancel","priority":"high"}')" = "200" ] || fail "muse_create_task (cancel): $(cat "$WORK/muse-tool.json")"
+CANCEL_TASK=$(mt task_id)
+CANCEL_JOB=$(q "SELECT current_job_id FROM muse_tasks WHERE id = '$CANCEL_TASK'")
+[ "$(q "SELECT priority FROM jobs WHERE id = '$CANCEL_JOB'")" = "0" ] || fail "a high facade task is not at the pipeline's priority 0"
+[ "$(muse_tool muse_task_cancel "{\"task_id\":\"$CANCEL_TASK\",\"reason\":\"e2e\"}")" = "200" ] || fail "muse_task_cancel: $(cat "$WORK/muse-tool.json")"
+[ "$(mt status) $(mt cancel.outcome)" = "cancelled cancelled" ] || fail "the cancel answered $(cat "$WORK/muse-tool.json")"
+[ "$(q "SELECT status FROM jobs WHERE id = '$CANCEL_JOB'")" = "cancelled" ] || fail "the cancelled task's job is $(q "SELECT status FROM jobs WHERE id = '$CANCEL_JOB'")"
+[ "$(q "SELECT status || ' ' || cancel_requested FROM muse_tasks WHERE id = '$CANCEL_TASK'")" = "cancelled true" ] || fail "the stored task is not cancelled"
+[ "$(muse_tool muse_task_cancel "{\"task_id\":\"$CANCEL_TASK\"}")" = "200" ] && [ "$(mt cancel.outcome)" = "already_final" ] || fail "a second cancel is not already_final"
+[ "$(muse_tool muse_task_reply "{\"task_id\":\"$CANCEL_TASK\",\"request_id\":\"e2e-reply-2\",\"message\":\"go on\"}")" = "409" ] || fail "a reply on a cancelled task is not 409"
+[ "$(q "SELECT count(*) FROM jobs WHERE payload->>'facadeTaskId' = '$CANCEL_TASK'")" = "1" ] || fail "the refused reply made a job"
+[ "$(muse_tool muse_list_tasks '{}')" = "200" ] && [ "$(mt count)" = "2" ] || fail "muse_list_tasks: $(cat "$WORK/muse-tool.json")"
 
 echo "== migration 0014: update signing key, settings and worker columns, additive only"
 for T in update_signing_keys worker_update_settings; do

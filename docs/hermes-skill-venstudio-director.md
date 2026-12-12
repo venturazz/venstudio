@@ -35,3 +35,5 @@ details: [agent-mcp.md](agent-mcp.md).
 - One run is one video. Do not start a second run for the same idea while the first is still going; steer it.
 - If `produce_video` answers 503, Muse is not ready. Report the reason to the owner. Do not retry in a loop.
 - If `produce_video` answers 409, you reused an idempotency key for a different video. Use a new key.
+- To ask Muse for research, a review or options instead of a video, follow
+  [hermes-skill-muse-facade.md](hermes-skill-muse-facade.md).

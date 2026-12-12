@@ -40,6 +40,7 @@ import {
   type ToolHandlers,
   type Toolbox,
 } from "../studio/agent-mcp.ts";
+import { facadeHandlers } from "./muse-facade.ts";
 
 /**
  * The database side of the agent tools (studio/agent-mcp.ts has the rules, the schemas and the tests). Each handler
@@ -418,6 +419,8 @@ export const agentToolHandlers: ToolHandlers = {
   run_status: (args, ctx) => runStatus(args, ctx),
   run_result: (args, ctx) => runResult(args, ctx),
   steer_run: (args, ctx) => steerRun(args, ctx),
+  // The Muse facade (server/muse-facade.ts): thinking work for Muse as tasks. None of these changes a run.
+  ...facadeHandlers,
 };
 
 // ---------------------------------------------------------------------------------------------------------------

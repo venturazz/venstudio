@@ -4,9 +4,10 @@ import { ToolError } from "@/lib/studio/agent-mcp.ts";
 /**
  * One tool per POST, for an agent that does not speak MCP: the body is the tool's arguments as JSON, the answer is the
  * tool's result as JSON. It calls the same tool functions as /api/mcp. Status codes: 401 no usable key, 403 the key's
- * tier is too low, 404 unknown tool or run, 409 idempotency key reused for a different video or a run in the wrong
- * state, 413 body too large, 422 bad arguments, 503 Muse cannot produce right now. Stills come back as download paths,
- * not image data.
+ * tier is too low, 404 unknown tool, run, Muse task or thread, 409 idempotency key or request_id reused for a different
+ * request, a run in the wrong state or a Muse task with an attempt running, 413 body too large, 422 bad arguments or a
+ * context reference the key may not see, 503 Muse cannot produce or take a task right now. Stills come back as download
+ * paths, not image data.
  */
 export const dynamic = "force-dynamic";
 

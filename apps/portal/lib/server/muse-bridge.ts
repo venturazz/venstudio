@@ -83,7 +83,10 @@ async function auditCall(job: BridgeJob, tool: string, detail: Record<string, un
   await audit({ workerId: job.workerId, action: `muse_bridge.${tool}`, target: job.id, detail: { runId: job.runId, ...detail } });
 }
 
-/** The artifacts of the job's own run, plus the job's own. Newest first. */
+/**
+ * The artifacts of the job's own run, plus the job's own. Newest first. The files of Muse facade tasks on the run (an
+ * outside agent's review or research, docs/agent-mcp.md) are not the run's: only the facade job itself sees its own.
+ */
 async function runArtifacts(job: BridgeJob, onlyId?: string): Promise<ArtifactFacts[]> {
   const runText = job.runId ?? "";
   const rows = await db()`
@@ -91,7 +94,7 @@ async function runArtifacts(job: BridgeJob, onlyId?: string): Promise<ArtifactFa
     FROM artifacts a
     WHERE (a.job_id = ${job.id}
       OR (${runText} <> '' AND (
-        a.job_id IN (SELECT j.id FROM jobs j WHERE j.payload->>'runId' = ${runText})
+        a.job_id IN (SELECT j.id FROM jobs j WHERE j.payload->>'runId' = ${runText} AND COALESCE(j.payload->>'museStage', '') <> 'facade')
         OR a.job_id IN (SELECT w.job_id FROM work_orders w WHERE w.run_id::text = ${runText} AND w.job_id IS NOT NULL)
       )))
       AND (${onlyId ?? null}::uuid IS NULL OR a.id = ${onlyId ?? null}::uuid)

@@ -3,6 +3,7 @@ import type { Capability, ClaimedJob, JobType } from "@venstudio/protocol";
 import type { Sql, TransactionSql } from "postgres";
 import { db } from "./db.ts";
 import { cloneFailureOutcome, clonePayload, clonesOnRetry, requeueWouldApply, supersededBy } from "../studio/muse-retry.ts";
+import { facadeCloneRefusal, isFacadePayload } from "../studio/muse-facade.ts";
 
 /** Lease length. A worker must heartbeat within this window or the job is requeued. */
 export const LEASE_SECONDS = 120;
@@ -158,7 +159,33 @@ async function supersedeWithClone(
   } else {
     await tx`UPDATE jobs SET result = COALESCE(result, '{}'::jsonb) || ${link}::text::jsonb WHERE id = ${old.id}`;
   }
+  if (isFacadePayload(old.payload)) {
+    // A Muse facade task follows its attempt to the clone, in the same transaction. Only when the task still points at
+    // the old job; a read that follows supersededBy (server/muse-facade.ts syncTask) covers anything this misses.
+    const taskId = String(old.payload.facadeTaskId);
+    const moved = await tx`UPDATE muse_tasks SET current_job_id = ${n.id}, updated_at = now() WHERE id = ${taskId} AND current_job_id = ${old.id} RETURNING id`;
+    if (moved.length > 0) {
+      await tx`
+        INSERT INTO muse_task_events (task_id, kind, job_id, detail)
+        VALUES (${taskId}, 'task.superseded', ${old.id}, ${JSON.stringify({ from: old.id, to: String(n.id), reason: "retry" })}::text::jsonb)
+      `;
+    }
+  }
   return String(n.id);
+}
+
+/**
+ * Why a facade job must not get a clone (studio/muse-facade.ts facadeCloneRefusal), read under the task row's lock in
+ * the caller's transaction; null for any other job, and for a facade job whose task still follows it.
+ */
+async function facadeCloneBlock(tx: JobTx, j: Record<string, unknown>): Promise<string | null> {
+  const payload = j.payload as Record<string, unknown>;
+  if (!isFacadePayload(payload)) return null;
+  const [t] = await tx`SELECT status, cancel_requested, current_job_id FROM muse_tasks WHERE id = ${String(payload.facadeTaskId)}::uuid FOR UPDATE`;
+  return facadeCloneRefusal(
+    t ? { status: String(t.status), cancelRequested: t.cancel_requested === true, currentJobId: (t.current_job_id as string | null) ?? null } : null,
+    { id: String(j.id), cancelRequested: j.cancel_requested === true },
+  );
 }
 
 /**
@@ -169,6 +196,12 @@ async function cloneOnFail(jobId: string, workerId: string, error: string): Prom
   const done = await db().begin(async (tx) => {
     const [j] = await tx`SELECT * FROM jobs WHERE id = ${jobId} AND worker_id = ${workerId} AND status = 'running' FOR UPDATE`;
     if (!j || !clonesOnRetry({ type: j.type, payload: j.payload }) || !requeueWouldApply({ retryable: true, attempts: j.attempts, maxAttempts: j.max_attempts, cancelRequested: j.cancel_requested })) return null;
+    // A facade job whose task was cancelled (or moved on) gets no clone. Marked cancel_requested so the plain path
+    // below closes it as cancelled instead of requeueing it for nobody, as the reaper does.
+    if (await facadeCloneBlock(tx, j)) {
+      await tx`UPDATE jobs SET cancel_requested = true WHERE id = ${jobId}`;
+      return null;
+    }
     const newId = await supersedeWithClone(tx, toCloneSource(j), { closeOld: true, runAfterSec: 60 * j.attempts });
     await tx`UPDATE jobs SET error = ${error.slice(0, 4000)} WHERE id = ${jobId}`;
     return newId;
@@ -179,11 +212,20 @@ async function cloneOnFail(jobId: string, workerId: string, error: string): Prom
   return true;
 }
 
-/** Replaces a job the reaper just requeued by a clone. Skipped when a worker already claimed it: then it runs as it was. */
-async function cloneRequeued(jobId: string): Promise<string | null> {
+/**
+ * Replaces a job the reaper just requeued by a clone. Skipped when a worker already claimed it: then it runs as it was.
+ * A facade job whose task was cancelled (or moved on) is cancelled instead: a clone or a requeue would run for nobody.
+ */
+async function cloneRequeued(jobId: string): Promise<{ cloned: string } | { cancelled: string } | null> {
   return db().begin(async (tx) => {
     const [j] = await tx`SELECT * FROM jobs WHERE id = ${jobId} AND status = 'queued' FOR UPDATE`;
-    return j ? supersedeWithClone(tx, toCloneSource(j), { closeOld: true, runAfterSec: 0 }) : null;
+    if (!j) return null;
+    const refusal = await facadeCloneBlock(tx, j);
+    if (refusal) {
+      await tx`UPDATE jobs SET status = 'cancelled', finished_at = now(), cancel_requested = true WHERE id = ${jobId}`;
+      return { cancelled: refusal };
+    }
+    return { cloned: await supersedeWithClone(tx, toCloneSource(j), { closeOld: true, runAfterSec: 0 }) };
   });
 }
 
@@ -218,7 +260,11 @@ export async function reapExpiredLeases() {
     // A Muse task that went back to the queue is cloned (studio/muse-retry.ts); the clone is the one a worker takes.
     try {
       const cloned = await cloneRequeued(r.id);
-      await addJobEvent(r.id, "warn", cloned ? `Lease expired; superseded by ${cloned}` : "Lease expired; requeued");
+      await addJobEvent(
+        r.id,
+        "warn",
+        cloned && "cloned" in cloned ? `Lease expired; superseded by ${cloned.cloned}` : cloned ? `Lease expired; cancelled, not retried: ${cloned.cancelled}` : "Lease expired; requeued",
+      );
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       console.error("reaper could not clone job", r.id, reason);
@@ -374,13 +420,21 @@ export async function cancelJob(jobId: string) {
 
 export async function retryJob(jobId: string) {
   // A Muse task is retried as a new job; the old one keeps its failed or cancelled record and points at the new one.
-  const cloned = await db().begin(async (tx) => {
+  const cloned = await db().begin(async (tx): Promise<string | { refused: string } | null> => {
     const [j] = await tx`SELECT * FROM jobs WHERE id = ${jobId} AND status IN ('failed', 'cancelled') FOR UPDATE`;
     if (!j || !clonesOnRetry({ type: j.type, payload: j.payload })) return null;
     // Already retried: the retry exists, a second one would run the task twice.
     if (supersededBy(j.result)) return "";
+    // A facade job of a cancelled task (or an attempt the task moved on from) is not retried at all: neither cloned
+    // nor requeued, so a Retry click cannot bring back work the agent cancelled.
+    const refused = await facadeCloneBlock(tx, j);
+    if (refused) return { refused };
     return supersedeWithClone(tx, toCloneSource(j), { closeOld: false, runAfterSec: 0 });
   });
+  if (cloned !== null && typeof cloned === "object") {
+    await addJobEvent(jobId, "info", `Not retried: ${cloned.refused}`);
+    return;
+  }
   if (cloned === "") return;
   if (cloned) {
     await addJobEvent(jobId, "info", `Retried manually as ${cloned}`);

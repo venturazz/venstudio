@@ -32,8 +32,19 @@ Muse as DIRECTION.md), and optionally later with `steer_run` while the video wai
 of Hermes teaching only through `venstudio-styles`; it does not replace it.
 
 Production stays parallel on the Muse workers: Hermes starts runs, it does not render or wait on one. An agent key
-(Settings > Agent keys) is the actor, with three tiers (read, generate, staff), and there is no approve or publish tool,
+(Settings > Agent keys) is the actor, with five tiers (read, generate, review, repair, staff), and there is no approve or publish tool,
 so a person still decides what goes out. How Hermes should use it: [hermes-skill-venstudio-director.md](../hermes-skill-venstudio-director.md).
+
+## Phase 2: Hermes to Muse facade
+
+Shipped: Hermes can give Muse thinking work as tasks (`MU-0042`) through the same MCP door and agent keys: research, a
+review of a run, a proposal or a question. Ten `muse_*` tools ([docs/agent-mcp.md](../agent-mcp.md#muse-tasks)),
+two new tiers (`review`, and `repair` reserved), threads that carry decisions and VEN's replies between attempts, and
+worker 0.23.0, which lets Muse ask VEN back with `out/QUESTIONS.json`. A task never changes a run. How Hermes should
+use it: [hermes-skill-muse-facade.md](../hermes-skill-muse-facade.md).
+
+Next: a Muse task block in the CI e2e, `muse_repair_job` for the `repair` tier, then Muse to Hermes (Phase 3) and
+closing the loop with thread affinity and routing (Phase 4).
 
 ## Parked (do not build until the above has proven itself)
 

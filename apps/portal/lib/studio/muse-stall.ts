@@ -20,6 +20,7 @@ export function stallThresholdMin(payload: Record<string, unknown>, override?: n
   if (payload.stage === "render" || payload.museRender === true) return STALL_MINUTES.render;
   if (payload.produce === true) return STALL_MINUTES.produce;
   if (payload.stage === "html-design") return STALL_MINUTES.page;
+  // A Muse facade task (stage "facade") is thinking work like a stage, so it gets the thinking threshold too.
   return STALL_MINUTES.default;
 }
 

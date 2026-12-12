@@ -152,8 +152,10 @@ export function AgentKeyForm() {
         <Field label="Tier" htmlFor="k-tier">
           <Select id="k-tier" name="tier" defaultValue="read">
             <option value="read">Read (look at runs and status)</option>
-            <option value="generate">Generate (also start videos)</option>
-            <option value="staff">Staff (also approve and decide)</option>
+            <option value="generate">Generate (also start videos and Muse tasks)</option>
+            <option value="review">Review (generate, plus Muse reviews of a run)</option>
+            <option value="repair">Repair (reserved; same as review today)</option>
+            <option value="staff">Staff (everything: also approve and decide)</option>
           </Select>
         </Field>
       </div>

@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { MAX_SUCCESSOR_HOPS, cloneFailureOutcome, clonePayload, clonesOnRetry, requeueWouldApply, resolveSuccessor, supersededBy } from "./muse-retry.ts";
 import { museProducePayload, museStagePoll } from "./muse-stage.ts";
+import { facadePayload } from "./muse-facade.ts";
 
 test("only the Muse tasks a run waits on are cloned on retry", () => {
   const measure = { width: 1080, height: 1920, fps: 30, durationSec: 30 } as never;
@@ -11,6 +12,18 @@ test("only the Muse tasks a run waits on are cloned on retry", () => {
   assert.equal(clonesOnRetry({ type: "agent-task", payload: { museRender: true, museStage: "render" } }), false);
   assert.equal(clonesOnRetry({ type: "agent-task", payload: { prompt: "a picture" } }), false);
   assert.equal(clonesOnRetry({ type: "render-video", payload: { museStage: "idea" } }), false);
+});
+
+test("a Muse facade attempt is cloned on retry; renders and the owner's test task still are not", () => {
+  const files = [{ name: "OBJECTIVE.md", text: "o" }];
+  const facade = facadePayload({ taskId: "0b0e6c55-3a4f-4d55-9a57-9d1d2f9f0a11", code: "MU-0001", type: "general", runId: null, files });
+  assert.equal(clonesOnRetry({ type: "agent-task", payload: facade }), true);
+  // The marker without a real task id is not a facade task.
+  assert.equal(clonesOnRetry({ type: "agent-task", payload: { ...facade, facadeTaskId: "nope" } }), false);
+  assert.equal(clonesOnRetry({ type: "render-video", payload: facade }), false);
+  assert.equal(clonesOnRetry({ type: "agent-task", payload: { ...facade, museRender: true } }), false);
+  assert.equal(clonesOnRetry({ type: "agent-task", payload: { museTest: "json", prompt: "test" } }), false);
+  assert.equal(cloneFailureOutcome({ type: "agent-task", payload: facade }, "db down").action, "fail");
 });
 
 test("a clone happens exactly when the job would have been requeued", () => {

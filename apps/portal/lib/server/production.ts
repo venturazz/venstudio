@@ -6,6 +6,8 @@ import { env } from "./env.ts";
 import { MUSE_POLL_SEC, isMuseThinkStage, renderExecutor, renderRoute } from "../studio/muse-stage.ts";
 import { frozenRender } from "../studio/freeze.ts";
 import { museRenderReadiness, pollMuseRender, startMuseRender } from "./muse-stages.ts";
+import { facadeJobFinished } from "./muse-facade.ts";
+import { isFacadePayload } from "../studio/muse-facade.ts";
 import { createJob, URGENT_PRIORITY } from "./jobs.ts";
 import { evaluateQcJob } from "./pipeline.ts";
 import { getTemplate } from "./templates.ts";
@@ -2680,6 +2682,12 @@ export async function onJobFinished(jobId: string): Promise<string | null> {
   try {
     const job = await loadJob(jobId);
     if (!job || (job.status !== "succeeded" && job.status !== "failed" && job.status !== "cancelled")) return null;
+    // A Muse facade task (server/muse-facade.ts) belongs to an agent's task, not to a pipeline stage or a work order,
+    // even when it names a run: its task row is brought up to date and no run moves.
+    if (job.type === "agent-task" && isFacadePayload(job.payload)) {
+      await facadeJobFinished(job.id);
+      return null;
+    }
     const runId = asUuid(job.payload.runId);
     if (!runId) return null;
     // A render waiting on Muse: the run picks it up now instead of at the next look.
@@ -2707,7 +2715,10 @@ export async function onJobFinished(jobId: string): Promise<string | null> {
 // ---------------------------------------------------------------------------------------------------------------
 // Owner decisions and cancellation (called inside the caller's transaction)
 
-/** Cancels pending and running work orders of a run and the queued or running jobs it started. Idempotent. */
+/**
+ * Cancels pending and running work orders of a run and the queued or running jobs it started. Idempotent. A Muse
+ * facade task that only reads the run is not the run's work and keeps going (its agent cancels it with muse_task_cancel).
+ */
 export async function cancelRunWork(tx: Q, runId: string): Promise<void> {
   await tx`UPDATE work_orders SET state = 'cancelled', updated_at = now() WHERE run_id = ${runId} AND state IN ('pending', 'running')`;
   await tx`
@@ -2716,6 +2727,7 @@ export async function cancelRunWork(tx: Q, runId: string): Promise<void> {
       status = CASE WHEN status = 'queued' THEN 'cancelled' ELSE status END,
       finished_at = CASE WHEN status = 'queued' THEN now() ELSE finished_at END
     WHERE status IN ('queued', 'running') AND payload->>'runId' = ${runId}
+      AND COALESCE(payload->>'museStage', '') <> 'facade'
   `;
 }
 
