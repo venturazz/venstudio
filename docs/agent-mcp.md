@@ -305,10 +305,11 @@ for the run's work order.
 Any ready worker may take a task. `agent` is `"any"` (default) or a worker name from `muse_capabilities`; a name is a
 soft preference, not a pin, and an unknown name is a 404. `capabilities` lists capabilities a ready worker must report,
 or the call is a 503. `priority` `low`, `normal` (default) or `high` maps to job priority -2, -1 and 0. A run's thinking
-stages queue at 0 on the same Muse worker, so a facade task never goes ahead of them: `high` ties with a stage (the
-older job first), `normal` and `low` wait behind every stage. The claim order puts a job's preferred worker before its
-priority, so `agent` naming the worker that claims still moves the task up on that worker. Keeping a thread on the same
-Muse is Phase 4.
+stages queue at 0 on the same Muse worker. Without `agent`, a facade task stays at or behind them: `high` ties with a
+stage (the older job first), `normal` and `low` wait behind every stage. Naming a worker with `agent` sets the job's
+preferred worker, and the claim order sorts preferred-worker jobs before priority, so on that worker a facade task at
+any priority can run before waiting pipeline stages. This is a known trade-off. Keeping a thread on the same Muse is
+Phase 4.
 
 The claim is not version gated. When no ready worker at 0.23.0 or later exists, creating a task (and replying) is
 refused with 503 "Update the Muse worker to 0.23.0 or later". When an older worker is also online, it may still claim a

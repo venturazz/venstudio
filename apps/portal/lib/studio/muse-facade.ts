@@ -97,9 +97,11 @@ export const FACADE_LIMITS = {
 } as const;
 
 /**
- * Job priority per facade priority. Pipeline thinking stages queue at 0 on the same Muse worker, so even a high facade
- * task never goes ahead of a run's stage: high ties with it (oldest first), normal and low wait behind it. An outside
- * agent's preference must not delay the owner's videos.
+ * Job priority per facade priority. Pipeline thinking stages queue at 0 on the same Muse worker. Without `agent`, a
+ * facade task stays at or behind a run's stage: high ties with it (oldest first), normal and low wait behind it.
+ * Naming a worker with `agent` sets the job's preferred worker, and the claim sorts preferred-worker jobs before
+ * priority, so on that worker a facade task at any priority can run before waiting pipeline stages. Known trade-off
+ * (docs/agent-mcp.md, "Routing and priority").
  */
 export const FACADE_JOB_PRIORITY: Record<FacadePriority, number> = { low: -2, normal: -1, high: 0 };
 

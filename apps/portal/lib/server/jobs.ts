@@ -196,6 +196,12 @@ async function cloneOnFail(jobId: string, workerId: string, error: string): Prom
   const done = await db().begin(async (tx) => {
     const [j] = await tx`SELECT * FROM jobs WHERE id = ${jobId} AND worker_id = ${workerId} AND status = 'running' FOR UPDATE`;
     if (!j || !clonesOnRetry({ type: j.type, payload: j.payload }) || !requeueWouldApply({ retryable: true, attempts: j.attempts, maxAttempts: j.max_attempts, cancelRequested: j.cancel_requested })) return null;
+    // A facade job whose task was cancelled (or moved on) gets no clone. Marked cancel_requested so the plain path
+    // below closes it as cancelled instead of requeueing it for nobody, as the reaper does.
+    if (await facadeCloneBlock(tx, j)) {
+      await tx`UPDATE jobs SET cancel_requested = true WHERE id = ${jobId}`;
+      return null;
+    }
     const newId = await supersedeWithClone(tx, toCloneSource(j), { closeOld: true, runAfterSec: 60 * j.attempts });
     await tx`UPDATE jobs SET error = ${error.slice(0, 4000)} WHERE id = ${jobId}`;
     return newId;
