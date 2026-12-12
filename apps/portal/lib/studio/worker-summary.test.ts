@@ -2,13 +2,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { summarizeWorker, type WorkerSummaryInput } from "./worker-summary.ts";
 
-const base: WorkerSummaryInput = { presence: "online", status: "active", version: "0.22.0", latest: "0.22.0", currentTask: null, runningCount: 0, environments: [], hasRenderer: true };
+const base: WorkerSummaryInput = { presence: "online", status: "active", version: "0.23.0", latest: "0.23.0", currentTask: null, runningCount: 0, environments: [], hasRenderer: true };
 
 test("an online, current worker is fine and needs nothing", () => {
   const s = summarizeWorker(base);
   assert.equal(s.tone, "ok");
   assert.match(s.state, /Online and free/);
-  assert.deepEqual(s.facts, ["v0.22.0, up to date"]);
+  assert.deepEqual(s.facts, ["v0.23.0, up to date"]);
   assert.equal(s.action, "");
 });
 
@@ -27,7 +27,7 @@ test("sleeping is normal; offline and never-seen say what to do", () => {
 });
 
 test("version: behind, unknown, unparseable", () => {
-  assert.deepEqual(summarizeWorker({ ...base, version: "0.20.0" }).facts, ["v0.20.0, behind v0.22.0"]);
+  assert.deepEqual(summarizeWorker({ ...base, version: "0.20.0" }).facts, ["v0.20.0, behind v0.23.0"]);
   assert.deepEqual(summarizeWorker({ ...base, version: null }).facts, ["version not reported yet"]);
   assert.deepEqual(summarizeWorker({ ...base, version: "weird" }).facts, ["vweird"]);
 });
