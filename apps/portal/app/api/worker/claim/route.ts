@@ -6,6 +6,8 @@ import { claimJob } from "@/lib/server/jobs.ts";
 import { sanitizeCapabilities } from "@/lib/server/workers.ts";
 import { parseJson, withWorker } from "@/lib/server/worker-api.ts";
 import { nudgeRecovery } from "@/lib/server/director.ts";
+import { issueBridgeToken } from "@/lib/server/muse-bridge.ts";
+import { shouldIssueBridge } from "@/lib/studio/muse-bridge.ts";
 
 export const dynamic = "force-dynamic";
 // Long-poll requests stay open up to MAX_WAIT_SECONDS.
@@ -66,7 +68,17 @@ export async function POST(req: Request) {
     let touched = Date.now();
     for (;;) {
       const job = await claimJob(worker.id, capabilities, jobTypes);
-      if (job) return Response.json({ job } satisfies ClaimResponse, { headers: { "cache-control": "no-store" } });
+      if (job) {
+        // An agent-task handed to a worker that has the studio bridge (0.22.0+) gets a token for this one task.
+        if (shouldIssueBridge(job, input.version)) {
+          const token = await issueBridgeToken(job.id, job.payload).catch((err: unknown) => {
+            console.error("could not issue a bridge token", err instanceof Error ? err.message : String(err));
+            return null;
+          });
+          if (token) job.bridgeToken = token;
+        }
+        return Response.json({ job } satisfies ClaimResponse, { headers: { "cache-control": "no-store" } });
+      }
       if (Date.now() + POLL_MS > until || req.signal.aborted) break;
       await sleep(POLL_MS);
       // Stop waiting if the worker was drained or revoked meanwhile.

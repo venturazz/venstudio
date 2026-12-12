@@ -51,7 +51,7 @@ A recurring hourly task runs:
 /home/hatch/venstudio/run.sh hold
 ```
 
-in the foreground. It stays online for up to about 55 minutes so new jobs start within seconds, finishes any render it
+in the foreground. It stays online for up to about 59 minutes so new jobs start within seconds, finishes any render it
 started, and exits. If the previous run is still rendering, it prints `already running` and exits at once. The log is
 `/home/hatch/venstudio/logs/worker.log`; a line containing `fatal` means something needs the owner.
 

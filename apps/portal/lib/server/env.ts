@@ -35,6 +35,8 @@ const schema = z.object({
   HERMES_VIDEO_MEDIA_ORIGIN: optional(z.string()),
   MUSE_AGENT_TASKS: z.preprocess((v) => (v === "" ? undefined : v), z.enum(["1", "0"]).default("0")),
   /** 1 (default): when Hermes is busy or its gate is full, idea, research and script go to a ready Muse worker instead of waiting. 0: always wait for Hermes. Needs MUSE_AGENT_TASKS=1. */
+  /** Minutes of silence before a running Muse task is flagged on its page. Unset: 15 (30 for a page, 60 for a produce task, 90 for a render). */
+  MUSE_STALL_MINUTES: z.preprocess((v) => (v === "" ? undefined : v), z.coerce.number().int().min(1).max(1440).optional()),
   MUSE_OVERFLOW: z.preprocess((v) => (v === "" ? undefined : v), z.enum(["1", "0"]).default("1")),
 });
 

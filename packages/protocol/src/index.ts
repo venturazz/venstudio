@@ -132,7 +132,7 @@ export interface EnrollResponse {
 }
 
 /** Latest worker release. Workers older than this are shown as out of date in the portal. */
-export const WORKER_VERSION = "0.21.0";
+export const WORKER_VERSION = "0.22.0";
 
 export interface ClaimRequest {
   capabilities: Capability[];
@@ -168,6 +168,12 @@ export interface ClaimedJob {
   /** ISO timestamp. Send a heartbeat well before this or the job returns to the queue. */
   leaseExpiresAt: string;
   heartbeatIntervalSeconds: number;
+  /**
+   * Worker 0.22.0+, agent-task only: the secret for this one task's studio bridge (docs/muse-bridge.md). It goes into
+   * a 0600 file in the task folder and nowhere else, and it stops working when the task ends. Absent for other jobs
+   * and for workers that do not know the bridge.
+   */
+  bridgeToken?: string;
 }
 
 export interface ClaimResponse {

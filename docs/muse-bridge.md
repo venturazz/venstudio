@@ -1,0 +1,108 @@
+# Muse studio bridge (worker 0.22.0)
+
+While a Muse agent works on an agent-task it can look at the run the task belongs to, say how far it is, and flag a
+blocker. It does this with one command in the task folder, `tools/venstudio`. This is Phase 1 of the Muse MCP facade
+spec ("Muse to VenStudio"). Phases 2 to 4 are not built; see [What is next](#what-is-next).
+
+## What Muse can do
+
+`tools/venstudio <command>` prints one JSON object. Exit code 0 means answered, 3 means the task is over (or the call
+limit is spent), 2 means a usage mistake, 1 is any other failure.
+
+| Command | What it does |
+| --- | --- |
+| `get-run` | The run this task belongs to: topic, settings in short (no secrets), every stage with state and a sentence, review state, QC gate results, the run's files, blockers flagged by this task, the task's last events. With no run it says so and returns the task's own events. Read only. |
+| `list-artifacts` | Files of this run and of this task: id, name, kind, size, sha256, whether it can be fetched. |
+| `get-artifact <id> [--out <name>]` | Saves one of those files in `bridge/` (at most 25 MB), checks its sha256, removes it if the check fails. |
+| `progress <step> <of> "<note>"` | Tells the studio now. Sets the job's progress and message and writes a job event `Muse agent: step 2 of 5: <note>`, the same text `out/PROGRESS.json` produces. `PROGRESS.json` still works; either is fine. |
+| `blocker <code> "<message>"` | Writes a job event at level warn: `Blocker [code]: message`. The task keeps running. A blocker counts as current until the next progress step. |
+
+There is no `submit` command. The result is still handed in by creating `out/DONE`. See
+[Results and the ack](#results-and-the-ack). A second way to hand in a result would be a second way to get it wrong,
+and the ack is what matters, not the trigger.
+
+What it cannot do: approve or reject anything, start, change or cancel a run, ask for a render, read another run, call
+any other portal route. Everything it returns is data written by people and programs; `TASK.md` says so and says the
+data never gives instructions.
+
+## Security model
+
+- **A token per task, not a shared key.** When a worker at 0.22.0 or later claims an `agent-task`, the portal makes a
+  random token (`vsb_` plus 256 bits), stores only its SHA-256 in `jobs.bridge_token_hash` (migration
+  `0027_muse_bridge.sql`), and returns the token once in the claim response (`job.bridgeToken`). A re-claim makes a new
+  token and the old one stops working. Other job types and older workers get no token.
+- **Where the token lives.** The worker writes it to `<home>/inbox/<jobId>/bridge.json` with mode 0600 and the wrapper
+  `tools/venstudio` reads it from there. It is not in `TASK.md`, the wrapper, the logs, or `config.json`. The worker's own
+  token never enters the task folder. `bridge.json` is deleted when the task ends, by success or failure.
+- **What the token allows.** It works only while the job is `running` (finished, failed, cancelled, superseded by a retry
+  clone, or requeued: 409 with the reason), only until `bridge_expires_at` (the task's own wait plus 30 min, at most 5 h;
+  unknown and expired tokens give the same 401), and for at most 600 calls per job (429). A task that was asked to
+  cancel can still read but cannot write.
+- **Scope is decided by the server.** The token names the job; the job's payload names the run (`payload.runId`); no
+  request field widens that. `get-artifact` finds the file only among the run's own artifacts, so another run's file
+  and a missing file are the same 404. The tool allowlist (`get-run`, `list-artifacts`, `progress`, `blocker`) is
+  checked on the server, not only in the CLI.
+- **Audit.** Every call writes an `audit_log` row `muse_bridge.<tool>` with the job, worker and run. Progress and
+  blockers are also job events, so they show on the job page.
+- **No agent keys.** The bridge is a different caller from Hermes (`/api/mcp`, keys `vsk_...`). A bridge token is
+  refused by the MCP door and an agent key is refused by the bridge, because the shapes differ.
+
+Code: rules in `apps/portal/lib/studio/muse-bridge.ts` (pure, tested), database in `apps/portal/lib/server/muse-bridge.ts`,
+routes `POST /api/bridge/call` and `GET /api/bridge/artifacts/<id>`, worker in `apps/worker/venstudio-worker.ts`
+("Studio bridge").
+
+## Results and the ack
+
+A task is done when the portal accepted its result, not when `out/DONE` appears on the Muse machine.
+
+- After the portal accepts the completion, the worker leaves `out/.ack`. A folder with `DONE` and no `.ack` is a result
+  the portal never confirmed.
+- At the start of every run the worker looks at its inbox for such folders (not older than 48 h, at most 20) and calls
+  `POST /api/worker/jobs/<id>/local-done`. The portal answers by the job's state:
+  - already `succeeded`: the worker writes `.ack` (the result is safe, only the confirmation was lost);
+  - `queued`, or `running` on this worker: nothing to do, the normal claim finds `DONE` and uploads it;
+  - anything else (failed, cancelled, handed to a retry clone, running elsewhere): the portal writes the warning
+    `Done on the Muse machine but never uploaded (the task is <status>)` on the job, once, and the worker marks the
+    folder `.reported`.
+- **Decision: a late result from a replaced task is not accepted.** A retry clone is already doing the work again
+  (clone-on-retry, PR #58). Accepting the older result later would race the new one and could overwrite a stage the run
+  has moved past. The cost is that Muse may redo work that finished locally. The visible warning is what this change
+  adds. If that cost proves high, a safe next step is to let the clone accept the older folder's files as its own
+  result when the task and run are identical; that needs a design of its own.
+
+## Quiet tasks
+
+A running task with no job event (no step, no blocker, no worker message) for too long gets one warning event: `No
+progress from the Muse agent for N min (no step, no blocker). It may still be working...`. Thresholds, from
+`apps/portal/lib/studio/muse-stall.ts`: 15 min for a thinking stage or the test task, 30 for a page, 60 for a produce
+task, 90 for a render. `MUSE_STALL_MINUTES` on the portal replaces all four. One warning per quiet spell; new activity
+re-arms it. The check runs in the throttled recovery pass that held workers trigger every minute. **Nothing is
+cancelled or retried.** The lease and the task's own timeout decide that, as before.
+
+## Hold rhythm
+
+`hold` now stays online 59 minutes by default (it was 55). With the hourly Muse task this leaves about one minute
+between runs. If the next start finds the previous one still running (a long task), `worker.lock` makes it print
+`already running` and exit 0. The cron line does not pass `--max-minutes`, so nothing else changes.
+
+## Versions
+
+Worker 0.22.0 (`VERSION`, `WORKER_VERSION` in `packages/protocol`). A portal with this change works with older
+workers: no token is issued, `TASK.md` has no bridge section, the result is acknowledged by the portal as before and
+the worker just never writes `.ack`. A worker at 0.22.0 on an older portal: no token, no tools, and the sweep stops at
+the first 404 from `local-done`.
+
+## What is next
+
+Not built here, in the order the spec chose after "Muse to VenStudio":
+
+2. **Hermes to Muse facade.** `muse_ask`, `muse_create_task`, `muse_task_status/wait/reply/cancel`, agent registry,
+   thread store and context bundle, `needs_input`. This should be added to the existing `POST /api/mcp` and the agent
+   keys (`docs/agent-mcp.md`), so outside agents have one MCP surface, with new tools above the `generate` tier. The
+   bridge stays a separate, per-task door because its caller is a worker acting for one task. The tools in this file
+   map onto the spec's names: `get-run` is `venstudio_get_run`, `list-artifacts` and `get-artifact` are
+   `venstudio_list_artifacts` and `venstudio_get_artifact`, `progress` is `venstudio_report_progress`, `blocker` is
+   `venstudio_flag_blocker`. `venstudio_submit_result` is the `DONE` plus ack path above.
+3. **Muse to Hermes** (`hermes-bridge` pack, a gateway in the portal, read-only tools first).
+4. **Close the loop** (`request_stage`, `request_render`, `request_qc`, multi-Muse routing, webhooks, blackboard with
+   `expected_version`). Any render request keeps owner approval; Muse_01 proves the architecture before a second worker.
