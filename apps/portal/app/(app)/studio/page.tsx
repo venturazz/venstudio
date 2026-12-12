@@ -14,7 +14,7 @@ export const dynamic = "force-dynamic";
 
 const GROUPS: Array<{ id: RunGroup; title: string; description: string }> = [
   { id: "waiting", title: "Waiting for you", description: "Open Review to pick an idea, approve or ask for changes." },
-  { id: "working", title: "Working", description: "Hermes and the workers are on it." },
+  { id: "working", title: "Working", description: "Hermes, Muse and the workers are on it. Nothing for you to do yet." },
   { id: "finished", title: "Finished", description: "Done, cancelled or failed." },
 ];
 
@@ -54,6 +54,7 @@ export default async function StudioPage() {
           <EmptyState
             title="No videos yet"
             description={canEdit ? "Press New video, choose a channel, and Hermes proposes ideas for you to pick from." : "An editor starts videos here."}
+            action={canEdit ? <LinkButton href="/studio/new" variant="primary">New video</LinkButton> : undefined}
           />
         </Card>
       ) : (
@@ -81,7 +82,7 @@ export default async function StudioPage() {
                         <span className="min-w-0">
                           <span className="block break-words text-sm font-medium">{r.topic || "Waiting for an idea"}</span>
                           <span className="block break-words text-xs text-muted">
-                            {r.channelName || "No channel"} · {r.currentStage ? stageLabel(r.currentStage) : "Starting"} · {timeAgo(r.createdAt)}
+                            {r.code ? `${r.code} · ` : ""}{r.channelName || "No channel"} · {r.currentStage ? stageLabel(r.currentStage) : "Starting"} · {timeAgo(r.createdAt)}
                           </span>
                         </span>
                         <RunStateBadge state={r.state} />

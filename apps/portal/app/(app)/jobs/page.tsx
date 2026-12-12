@@ -47,7 +47,7 @@ export default async function JobsPage({ searchParams }: { searchParams: Promise
   return (
     <>
       <AutoRefresh active={anyActive} />
-      <PageHeader title="Jobs" description="Every render and test, newest first." />
+      <PageHeader title="Jobs" description="The worker queue: every render, check and test, newest first. To follow a video, open it in Studio." />
       <div className="grid gap-6 lg:grid-cols-[1fr_320px]">
         <Card>
           <div className="flex gap-1 overflow-x-auto border-b border-border px-2 py-2">
@@ -65,7 +65,7 @@ export default async function JobsPage({ searchParams }: { searchParams: Promise
             ))}
           </div>
           {jobs.length === 0 ? (
-            <EmptyState icon={<ListVideo className="size-8" />} title="Nothing here" />
+            <EmptyState icon={<ListVideo className="size-8" />} title="No jobs match" description="Try another filter above. Videos you start from Studio show their jobs here." />
           ) : (
             <ul className="divide-y divide-border">
               {jobs.map((j) => (
@@ -88,7 +88,7 @@ export default async function JobsPage({ searchParams }: { searchParams: Promise
 
         {hasRole(user.role, "editor") && (
           <Card className="h-fit">
-            <CardHeader title="New job" description="Production pipelines arrive in the next phase. These test the fleet." />
+            <CardHeader title="New job" description="Test jobs for checking that a worker is reachable and can render. Videos start from New video in Studio." />
             <CardBody>
               <JobForm
                 types={Object.entries(JOB_TYPES)

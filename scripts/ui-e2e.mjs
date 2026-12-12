@@ -657,6 +657,14 @@ const errors = [];
 page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
 page.on("console", (m) => m.type() === "error" && errors.push(`console: ${m.text()}`));
 
+// New video keeps Sound, Purpose, Narration language and Subtitles inside a closed <details>. Open it only if it is
+// closed (idempotent), before touching any of those fields. Each navigation to New video closes it again.
+async function openMoreOptions(p = page) {
+  const details = p.getByTestId("more-options");
+  if (!(await details.evaluate((el) => el.open))) await details.locator("summary").click();
+  await p.locator('[data-testid="sound"]').waitFor({ state: "visible" });
+}
+
 async function shot(name, p = page) {
   await p.screenshot({ path: path.join(SHOTS, `${name}.png`), fullPage: true });
 }
@@ -1247,6 +1255,8 @@ try {
   const engineInfo = await page.getByTestId("engine-info").innerText();
   if (!engineInfo.includes("Muse: runs well") || !engineInfo.includes("A worker reports remotion-2d")) throw new Error(`the engine line is wrong: ${engineInfo.replace(/\s+/g, " ")}`);
   await page.selectOption("#themeId", "myth");
+  // Purpose, narration language and subtitles sit in "More options", closed until opened.
+  await openMoreOptions(page);
   await page.getByRole("checkbox", { name: /^Affiliate links/ }).check();
   await page.getByRole("checkbox", { name: /^Series \(recurring episodes\)/ }).check();
   await page.selectOption("#language", "en");
@@ -2738,6 +2748,7 @@ async function scoreAndDecide(runId, stars, shown) {
   await page.selectOption("#channelId", { label: "Myth Stories" });
   await page.selectOption("#templateId", "tpl-explainer-flat-vector");
   await page.fill("#brief", "BREAK-JSON please");
+  await openMoreOptions(page);
   await page.selectOption("#language", "id");
   await page.getByTestId("kokoro-flag").getByText("Not in Kokoro", { exact: true }).waitFor();
   await page.getByRole("button", { name: "Ask Hermes for ideas" }).click();

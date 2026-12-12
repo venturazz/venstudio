@@ -11,7 +11,7 @@ import { advisoryFor, presentationFor } from "@/lib/server/presentation.ts";
 import { listWaitingRuns, type WaitingRun } from "@/lib/server/runs.ts";
 import { isRenderingWait, stageWaitText } from "@/lib/studio/pacing.ts";
 import { AutoRefresh } from "@/components/auto-refresh.tsx";
-import { Alert, Card, EmptyState, PageHeader, timeAgo } from "@/components/ui.tsx";
+import { Alert, Card, EmptyState, LinkButton, PageHeader, timeAgo } from "@/components/ui.tsx";
 import { describeGateIssues, sortReviews, stageLabel } from "@/lib/studio/review.ts";
 import { ReviewCard, type ReviewCardView } from "./review-card.tsx";
 
@@ -126,7 +126,7 @@ export default async function ReviewPage() {
       )}
       {views.length === 0 && !loadError ? (
         <Card>
-          <EmptyState icon={<Inbox className="size-8" aria-hidden />} title="Nothing waiting for you." description="New ideas and approvals show up here." />
+          <EmptyState icon={<Inbox className="size-8" aria-hidden />} title="Nothing waiting for you." description="New ideas and approvals show up here. To get one, start a video." action={<LinkButton href="/studio/new" variant="primary">New video</LinkButton>} />
         </Card>
       ) : (
         <div className="mx-auto flex max-w-2xl flex-col gap-4">

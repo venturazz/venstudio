@@ -93,6 +93,9 @@ export function RunForm({ channels, templates: listed, trialTemplates = [], wait
   const [review, setReview] = useState<ReviewMode>(museThinking?.ready ? "final" : "steps");
   const [reviewTouched, setReviewTouched] = useState(false);
   const [why, setWhy] = useState("");
+  // "More options" starts open only when the form was filled in with something that is not the default (a saved plan).
+  const [moreOpen] = useState(() => prefill.purposes.length > 0 || prefill.subtitles.length > 0 || prefill.language !== "en");
+  const moreChanged = bedChoice !== "auto" || sfxMode !== "sparse" || !ambience || purposes.length > 0 || subtitles.length > 0 || language !== "en";
   const [suggested, setSuggested] = useState<Array<{ templateId: string; label: string; matched: string[] }> | null>(null);
 
   const template = templates.find((t) => t.id === templateId);
@@ -432,116 +435,8 @@ export function RunForm({ channels, templates: listed, trialTemplates = [], wait
         )}
       </div>
 
-      <fieldset className="space-y-3" data-testid="sound">
-        <legend className="text-sm font-medium">Sound</legend>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Music bed" htmlFor="bedChoice" hint="Ducked 4:1 under the voice, so both are heard. Mastered to −14 LUFS.">
-            <Select id="bedChoice" name="bedChoice" value={bedChoice} onChange={(e) => setBedChoice(e.target.value)}>
-              <option value="auto">Auto from the library</option>
-              <option value="none">No music</option>
-              {beds.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.title}
-                </option>
-              ))}
-            </Select>
-          </Field>
-          <Field label="Sound effects" htmlFor="sfxMode" hint="Accents sit on shot changes, never closer than three seconds.">
-            <Select id="sfxMode" name="sfxMode" value={sfxMode} onChange={(e) => setSfxMode(e.target.value)}>
-              {SFX_MODES.map((m) => (
-                <option key={m} value={m}>
-                  {SFX_MODE_LABEL[m]}
-                </option>
-              ))}
-            </Select>
-          </Field>
-        </div>
-        <label className="flex min-h-11 items-start gap-2 rounded-lg border border-border p-2.5 text-sm">
-          <input
-            type="checkbox"
-            name="ambience"
-            checked={ambience}
-            onChange={(e) => setAmbience(e.target.checked)}
-            className="mt-1 size-4 shrink-0 accent-[var(--vs-accent)]"
-          />
-          <span className="min-w-0">
-            <span className="font-medium">Ambience between beats</span>
-            <span className="block text-xs text-muted">Brown noise, 90–3200 Hz, 26 dB under the voice. Fills the gaps the narration leaves.</span>
-          </span>
-        </label>
-        {beds.length === 0 && (
-          <p className="text-xs text-muted" data-testid="no-music-yet">
-            The library has no music track yet, so &ldquo;Auto&rdquo; will produce no bed and the run will say why. Add a track on Assets, or let an agent
-            find one.
-          </p>
-        )}
-      </fieldset>
-
-      <fieldset className="space-y-2">
-        <legend className="text-sm font-medium">Purpose (optional)</legend>
-        <div className="grid gap-2 sm:grid-cols-2">
-          {PURPOSES.map((p) => (
-            <label key={p.id} className="flex min-h-11 items-start gap-2 rounded-lg border border-border p-2.5 text-sm">
-              <input
-                type="checkbox"
-                name="purposes"
-                value={p.id}
-                checked={purposes.includes(p.id)}
-                onChange={(e) => toggle(purposes, setPurposes, p.id, e.target.checked)}
-                className="mt-1 size-4 shrink-0 accent-[var(--vs-accent)]"
-              />
-              <span className="min-w-0">
-                <span className="font-medium">{p.label}</span>
-                <span className="block text-xs text-muted">{p.description}</span>
-              </span>
-            </label>
-          ))}
-        </div>
-      </fieldset>
-
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="Narration language" htmlFor="language" hint={lang?.ttsNote}>
-          <Select
-            id="language"
-            name="language"
-            value={language}
-            onChange={(e) => {
-              setLanguage(e.target.value);
-              setSubtitles((s) => s.filter((c) => c !== e.target.value));
-            }}
-          >
-            {LANGUAGES.map((l) => (
-              <option key={l.code} value={l.code}>
-                {l.label}
-              </option>
-            ))}
-          </Select>
-          {kokoro && (
-            <span className="mt-1.5 inline-block" data-testid="kokoro-flag">
-              <Badge tone={kokoro.tone}>{kokoro.label}</Badge>
-            </span>
-          )}
-        </Field>
-        <fieldset className="min-w-0 space-y-2">
-          <legend className="text-sm font-medium">Subtitles in (optional)</legend>
-          <div className="grid max-h-40 grid-cols-2 gap-1.5 overflow-y-auto rounded-lg border border-border p-2 text-sm">
-            {LANGUAGES.filter((l) => l.code !== language).map((l) => (
-              <label key={l.code} className="flex min-w-0 items-center gap-2">
-                <input
-                  type="checkbox"
-                  name="subtitles"
-                  value={l.code}
-                  checked={subtitles.includes(l.code)}
-                  onChange={(e) => toggle(subtitles, setSubtitles, l.code, e.target.checked)}
-                  className="size-4 shrink-0 accent-[var(--vs-accent)]"
-                />
-                <span className="truncate">{l.label}</span>
-              </label>
-            ))}
-          </div>
-        </fieldset>
-      </div>
-
+      {/* The two choices that change who does the work and what you must look at come first. Everything below them has a
+          sensible default, so it sits in one closed section. Closed content is still in the form: it is submitted as usual. */}
       <fieldset className="space-y-2 rounded-lg border border-border p-3 text-sm" data-testid="maker">
         <legend className="px-1 font-medium">Who makes the video</legend>
         {(
@@ -606,6 +501,128 @@ export function RunForm({ channels, templates: listed, trialTemplates = [], wait
         ))}
         <p className="text-xs text-muted">In every mode a step that fails its checks is redone automatically, and you are asked only if it keeps failing.</p>
       </fieldset>
+
+      <details className="rounded-lg border border-border" data-testid="more-options" open={moreOpen}>
+        <summary className="flex min-h-11 cursor-pointer items-center justify-between gap-2 px-3 py-2 text-sm font-medium">
+          <span>
+            More options
+            <span className="block text-xs font-normal text-muted">Sound, purpose, narration language, subtitles. The defaults suit most videos.</span>
+          </span>
+          {moreChanged && <Badge tone="info">Changed</Badge>}
+        </summary>
+        <div className="space-y-5 border-t border-border p-3">
+        <fieldset className="space-y-3" data-testid="sound">
+          <legend className="text-sm font-medium">Sound</legend>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Music bed" htmlFor="bedChoice" hint="Ducked 4:1 under the voice, so both are heard. Mastered to −14 LUFS.">
+              <Select id="bedChoice" name="bedChoice" value={bedChoice} onChange={(e) => setBedChoice(e.target.value)}>
+                <option value="auto">Auto from the library</option>
+                <option value="none">No music</option>
+                {beds.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.title}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            <Field label="Sound effects" htmlFor="sfxMode" hint="Accents sit on shot changes, never closer than three seconds.">
+              <Select id="sfxMode" name="sfxMode" value={sfxMode} onChange={(e) => setSfxMode(e.target.value)}>
+                {SFX_MODES.map((m) => (
+                  <option key={m} value={m}>
+                    {SFX_MODE_LABEL[m]}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          </div>
+          <label className="flex min-h-11 items-start gap-2 rounded-lg border border-border p-2.5 text-sm">
+            <input
+              type="checkbox"
+              name="ambience"
+              checked={ambience}
+              onChange={(e) => setAmbience(e.target.checked)}
+              className="mt-1 size-4 shrink-0 accent-[var(--vs-accent)]"
+            />
+            <span className="min-w-0">
+              <span className="font-medium">Ambience between beats</span>
+              <span className="block text-xs text-muted">Brown noise, 90–3200 Hz, 26 dB under the voice. Fills the gaps the narration leaves.</span>
+            </span>
+          </label>
+          {beds.length === 0 && (
+            <p className="text-xs text-muted" data-testid="no-music-yet">
+              The library has no music track yet, so &ldquo;Auto&rdquo; will produce no bed and the run will say why. Add a track on Assets, or let an agent
+              find one.
+            </p>
+          )}
+        </fieldset>
+
+        <fieldset className="space-y-2">
+          <legend className="text-sm font-medium">Purpose (optional)</legend>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {PURPOSES.map((p) => (
+              <label key={p.id} className="flex min-h-11 items-start gap-2 rounded-lg border border-border p-2.5 text-sm">
+                <input
+                  type="checkbox"
+                  name="purposes"
+                  value={p.id}
+                  checked={purposes.includes(p.id)}
+                  onChange={(e) => toggle(purposes, setPurposes, p.id, e.target.checked)}
+                  className="mt-1 size-4 shrink-0 accent-[var(--vs-accent)]"
+                />
+                <span className="min-w-0">
+                  <span className="font-medium">{p.label}</span>
+                  <span className="block text-xs text-muted">{p.description}</span>
+                </span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Narration language" htmlFor="language" hint={lang?.ttsNote}>
+            <Select
+              id="language"
+              name="language"
+              value={language}
+              onChange={(e) => {
+                setLanguage(e.target.value);
+                setSubtitles((s) => s.filter((c) => c !== e.target.value));
+              }}
+            >
+              {LANGUAGES.map((l) => (
+                <option key={l.code} value={l.code}>
+                  {l.label}
+                </option>
+              ))}
+            </Select>
+            {kokoro && (
+              <span className="mt-1.5 inline-block" data-testid="kokoro-flag">
+                <Badge tone={kokoro.tone}>{kokoro.label}</Badge>
+              </span>
+            )}
+          </Field>
+          <fieldset className="min-w-0 space-y-2">
+            <legend className="text-sm font-medium">Subtitles in (optional)</legend>
+            <div className="grid max-h-40 grid-cols-2 gap-1.5 overflow-y-auto rounded-lg border border-border p-2 text-sm">
+              {LANGUAGES.filter((l) => l.code !== language).map((l) => (
+                <label key={l.code} className="flex min-w-0 items-center gap-2">
+                  <input
+                    type="checkbox"
+                    name="subtitles"
+                    value={l.code}
+                    checked={subtitles.includes(l.code)}
+                    onChange={(e) => toggle(subtitles, setSubtitles, l.code, e.target.checked)}
+                    className="size-4 shrink-0 accent-[var(--vs-accent)]"
+                  />
+                  <span className="truncate">{l.label}</span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+        </div>
+
+        </div>
+      </details>
 
       <Button type="submit" variant="primary" className="min-h-12 w-full sm:w-auto" disabled={isPending} aria-busy={isPending}>
         {isPending ? "Starting…" : maker === "muse-produce" && museThinking?.ready ? "Start: Muse produces the video" : maker === "muse-steps" && museThinking?.ready ? "Start: Muse, step by step" : "Ask Hermes for ideas"}
