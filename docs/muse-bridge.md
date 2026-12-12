@@ -2,7 +2,8 @@
 
 While a Muse agent works on an agent-task it can look at the run the task belongs to, say how far it is, and flag a
 blocker. It does this with one command in the task folder, `tools/venstudio`. This is Phase 1 of the Muse MCP facade
-spec ("Muse to VenStudio"). Phases 2 to 4 are not built; see [What is next](#what-is-next).
+spec ("Muse to VenStudio"). Phase 2 ("Hermes to Muse", worker 0.23.0) is built too: see
+[Phase 2](#phase-2-hermes-to-muse). Phases 3 and 4 are not built; see [What is next](#what-is-next).
 
 ## What Muse can do
 
@@ -92,17 +93,48 @@ workers: no token is issued, `TASK.md` has no bridge section, the result is ackn
 the worker just never writes `.ack`. A worker at 0.22.0 on an older portal: no token, no tools, and the sweep stops at
 the first 404 from `local-done`.
 
+## Phase 2: Hermes to Muse
+
+Built. The ten `muse_*` tools (`muse_capabilities`, `muse_ask`, `muse_create_task`, `muse_task_status`,
+`muse_task_wait`, `muse_task_reply`, `muse_task_cancel`, `muse_list_tasks`, `muse_review_run`, `muse_propose`) are on
+the existing `POST /api/mcp` and REST door with the agent keys, so outside agents have one MCP surface. The tiers grew
+to `read` < `generate` < `review` < `repair` < `staff`. Details, states, errors and examples:
+[agent-mcp.md, Muse tasks](agent-mcp.md#muse-tasks). Client rules for Hermes:
+[hermes-skill-muse-facade.md](hermes-skill-muse-facade.md).
+
+A Muse task runs as an `agent-task` job with `stage: "facade"`, so it gets a bridge token like any agent-task on a
+0.22.0 or later worker. With `read_run` true the job names the task's run and `tools/venstudio get-run` reads it; with
+`read_run` false, or no run, the bridge has no run to read. `tools/venstudio blocker` is how a task becomes `blocked`.
+
+Worker 0.23.0 adds, for facade tasks only:
+
+- a "Muse task (from an outside agent)" section in `TASK.md`: where `OBJECTIVE.md`, `THREAD.md` and `CONTEXT.json`
+  are, the shape of `out/result.json` (plus `verdict` and `risks` for a review), how to ask back, how to flag a
+  blocker or fail, and the permissions;
+- `out/QUESTIONS.json` (`{"questions": [{"question", "why", "options"?}]}`, at most 10 questions of 500 characters, up
+  to 6 options, 32 KB). With at least one question and `out/DONE`, the job completes with the questions in its result
+  and `result.json` is not needed. The file is never uploaded. A file that does not parse fails the job without a
+  retry. On any other task the file is refused as before.
+
+The claim is not version gated. A worker older than 0.23.0 that claims a facade job treats it as a plain thinking task
+(no facade section, no `QUESTIONS.json`). The portal refuses to create a task with 503 when no ready worker is at 0.23.0
+or later.
+
 ## What is next
 
-Not built here, in the order the spec chose after "Muse to VenStudio":
+Not built here, in the order the spec chose:
 
-2. **Hermes to Muse facade.** `muse_ask`, `muse_create_task`, `muse_task_status/wait/reply/cancel`, agent registry,
-   thread store and context bundle, `needs_input`. This should be added to the existing `POST /api/mcp` and the agent
-   keys (`docs/agent-mcp.md`), so outside agents have one MCP surface, with new tools above the `generate` tier. The
-   bridge stays a separate, per-task door because its caller is a worker acting for one task. The tools in this file
-   map onto the spec's names: `get-run` is `venstudio_get_run`, `list-artifacts` and `get-artifact` are
-   `venstudio_list_artifacts` and `venstudio_get_artifact`, `progress` is `venstudio_report_progress`, `blocker` is
-   `venstudio_flag_blocker`. `venstudio_submit_result` is the `DONE` plus ack path above.
+- **`muse_repair_job`**, for the `repair` tier that Phase 2 reserved.
+- **A Muse task block in `scripts/e2e.sh`**, so CI runs one task against Postgres.
+
+Then the spec's last two phases, below. Thread affinity (keeping a thread on the same Muse; today any ready worker
+takes the next attempt) belongs to Phase 4.
+
+The bridge stays a separate, per-task door because its caller is a worker acting for one task. The tools in this file
+map onto the spec's names: `get-run` is `venstudio_get_run`, `list-artifacts` and `get-artifact` are
+`venstudio_list_artifacts` and `venstudio_get_artifact`, `progress` is `venstudio_report_progress`, `blocker` is
+`venstudio_flag_blocker`. `venstudio_submit_result` is the `DONE` plus ack path above.
+
 3. **Muse to Hermes** (`hermes-bridge` pack, a gateway in the portal, read-only tools first).
 4. **Close the loop** (`request_stage`, `request_render`, `request_qc`, multi-Muse routing, webhooks, blackboard with
    `expected_version`). Any render request keeps owner approval; Muse_01 proves the architecture before a second worker.

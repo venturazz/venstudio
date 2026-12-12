@@ -207,6 +207,15 @@ per folder. The manifest names it only for a worker that reports it. The worker 
 `<home>/agent-skills/`, keeps what a kit's setup added next to its files, and where `VENSTUDIO_AGENT_TASKS=1` reports
 `skill:<id>@<version>`. A render task names its skill; a worker without that exact version refuses it at once.
 
+## Worker 0.23.0
+
+0.23.0 (Muse tasks from an outside agent, `docs/agent-mcp.md` "Muse tasks" and `docs/muse-bridge.md` "Phase 2") is
+delivered by this mechanism like any release; no manifest file is added. On an `agent-task` with `stage: "facade"`,
+`TASK.md` gets a "Muse task" section, and the handler accepts `out/QUESTIONS.json`: with at least one question the job
+completes with the questions in its result and needs no `result.json`; the file is never uploaded. Other tasks are
+unchanged. The claim is not version gated: an older worker that takes a facade job treats it as a plain thinking task,
+and the portal refuses new Muse tasks with 503 while no ready worker is at 0.23.0 or later.
+
 ## Tests
 
 - `apps/portal/lib/update-manifest.test.ts`: canonical JSON, signing and verification, expiry, pin, key encryption,
