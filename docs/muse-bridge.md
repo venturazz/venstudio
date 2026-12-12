@@ -106,6 +106,11 @@ A Muse task runs as an `agent-task` job with `stage: "facade"`, so it gets a bri
 0.22.0 or later worker. With `read_run` true the job names the task's run and `tools/venstudio get-run` reads it; with
 `read_run` false, or no run, the bridge has no run to read. `tools/venstudio blocker` is how a task becomes `blocked`.
 
+A facade task's files are its own, not the run's. `list-artifacts`, `get-run` and `get-artifact` for any job of a run
+(a pipeline stage, or another facade task on the same run) leave out the files of facade jobs; a facade job still sees
+its own files and the run's. A review an outside agent asked for therefore never shows up as input to the run's later
+stages.
+
 Worker 0.23.0 adds, for facade tasks only:
 
 - a "Muse task (from an outside agent)" section in `TASK.md`: where `OBJECTIVE.md`, `THREAD.md` and `CONTEXT.json`

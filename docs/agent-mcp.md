@@ -31,7 +31,7 @@ below it may call.
 | --- | --- |
 | `read` | `list_channels`, `list_styles`, `run_status`, `run_result` (only runs this key started), `muse_capabilities`, `muse_task_status`, `muse_task_wait`, `muse_list_tasks` (only tasks this key made) |
 | `generate` | everything in `read`, plus `produce_video`, `steer_run`, `muse_ask`, `muse_create_task`, `muse_propose`, `muse_task_reply`, `muse_task_cancel` |
-| `review` | everything in `generate`, plus `muse_review_run` |
+| `review` | everything in `generate`, plus `muse_review_run`, and a `review` task on a run through `muse_create_task` or `muse_ask` (`type: "review"` with a `run_id`) |
 | `repair` | the same as `review` for now. It is reserved for `muse_repair_job`, which is not built yet. |
 | `staff` | everything; `run_status`, `run_result`, `steer_run` and the `muse_task_*` tools work on any run and any task |
 
@@ -39,6 +39,9 @@ Existing keys keep their tier and their meaning. Migration `0028_muse_facade.sql
 so a `generate` key made before it still calls what it called before, plus the new `generate` Muse tools.
 
 `tools/list` only lists what the key's tier can call. A call above the tier is refused (403 on REST, `isError` on MCP).
+A review of a named run needs the `review` tier whichever tool asks for it: `muse_create_task` and `muse_ask` with
+`type: "review"` and a `run_id` are refused with 403 for a `generate` key. A `generate` key may still ask for a review
+without a run (of a note or an earlier task) and any other task type on its own run.
 A key that asks for a run it did not make gets "No such run for this key", the same answer as for a run that does not
 exist.
 
@@ -284,7 +287,9 @@ references, the run summary when allowed, `context_version` and a sha256). Muse'
 machine; it is not shared through the thread.
 
 Context goes as references, not copies: `run:VS-0042` (or `run:<run id>`), `task:MU-0001`, `artifact:<id>`, or a short
-note. Each reference must be something this key may see; otherwise the call is refused with 422 naming it.
+note. Each reference must be something this key may see; otherwise the call is refused with 422 naming it. An artifact
+is visible when it belongs to a task of this key, or to a run of this key: a stage's file, or a render or picture made
+for the run's work order.
 
 ### Permissions
 
@@ -299,8 +304,11 @@ note. Each reference must be something this key may see; otherwise the call is r
 
 Any ready worker may take a task. `agent` is `"any"` (default) or a worker name from `muse_capabilities`; a name is a
 soft preference, not a pin, and an unknown name is a 404. `capabilities` lists capabilities a ready worker must report,
-or the call is a 503. `priority` `low`, `normal` (default) or `high` maps to job priority -1, 0 and 5. High stays below
-the urgent priority (10), so the preferred worker still counts. Keeping a thread on the same Muse is Phase 4.
+or the call is a 503. `priority` `low`, `normal` (default) or `high` maps to job priority -2, -1 and 0. A run's thinking
+stages queue at 0 on the same Muse worker, so a facade task never goes ahead of them: `high` ties with a stage (the
+older job first), `normal` and `low` wait behind every stage. The claim order puts a job's preferred worker before its
+priority, so `agent` naming the worker that claims still moves the task up on that worker. Keeping a thread on the same
+Muse is Phase 4.
 
 The claim is not version gated. When no ready worker at 0.23.0 or later exists, creating a task (and replying) is
 refused with 503 "Update the Muse worker to 0.23.0 or later". When an older worker is also online, it may still claim a
@@ -309,7 +317,9 @@ ask back with `QUESTIONS.json`. Update every Muse worker to 0.23.0.
 
 A facade job has the 15 minute quiet threshold of a thinking stage, is retried as a new job like a stage task when it
 fails or its lease expires (the task follows the new attempt), and is not cancelled when a person cancels a run: a
-review task an agent asked for keeps going.
+review task an agent asked for keeps going. A facade job is not retried (neither by Retry on the Jobs page nor by the
+lease reaper) once its task was cancelled or asked to cancel, or when the task has moved on to another attempt; the
+Jobs page shows "Not retried" with the reason, and a requeued job of a cancelled task is cancelled.
 
 ### The school-data guard
 
@@ -327,7 +337,8 @@ per key.
   returns the same task with `replayed: true`, even when Muse is not ready now. The same `request_id` with different
   arguments is 409. `wait_s` is not part of the comparison.
 - `muse_task_reply`: the same `request_id` on the same task with the same `message` and `answers` returns the task with
-  `replayed: true` and sends nothing again. Different content is 409.
+  `replayed: true` and sends nothing again. Different content is 409. Two identical replies sent at the same moment
+  also end as one reply and one replay.
 
 After a timeout or a dropped connection, repeat the exact call. Never make a new `request_id` for the same intent.
 
@@ -397,7 +408,9 @@ questions and error are cleared, and the next attempt gets the reply in `THREAD.
 - a running job: `cancel_requested`; the worker stops at its next check and the task becomes `cancelled`;
 - a task that is already `done`, `failed`, `timed_out` or `cancelled`: `already_final`, nothing changes.
 
-It cancels the task only, never a run.
+It cancels the task only, never a run. A cancel wins over a reply or a new attempt that is being queued at the same
+moment: the decision is taken under the task row's lock, a reply is refused once a cancel was asked for (409), and a
+job queued for a task that was cancelled meanwhile is cancelled at once.
 
 ### muse_list_tasks (read)
 
@@ -409,7 +422,7 @@ status. Each item is the handle without `result`, plus `has_result`. Read a resu
 | Code | When |
 | --- | --- |
 | 401 | No usable key, as for every tool. |
-| 403 | The key's tier is too low (for example `muse_review_run` with a `generate` key). |
+| 403 | The key's tier is too low (for example `muse_review_run`, or a `review` task with a `run_id`, with a `generate` key). |
 | 404 | `task_id` is not a task of this key (and not visible to staff), `thread_id` is not a thread of this key, `run_id` is a run this key cannot see, or `agent` names no worker. "Not yours" and "does not exist" give the same answer. |
 | 409 | A `request_id` reused with different arguments; a reply while an attempt is queued or running; a reply on a cancelled task; the task changed during the reply (read it and try again). |
 | 422 | Bad arguments (each problem listed), an unknown argument, a deferred type, `request_render` or `external_actions` true, a context reference this key may not see, a past `deadline_at`, or school data. |
@@ -490,9 +503,10 @@ Then wait again with `muse_task_wait`.
   a new id is needed, is **unverified**. Watch the first failed run.
 - The SQL paths, the routes and the MCP exchange were typechecked and the pure parts tested, but not run against a
   live database or a live Hermes from the build sandbox. Do a first run by hand (see the checklist below).
-- The Muse task tools are in the same position: the pure rules and the worker side are tested, the SQL and handlers are
-  typechecked, but the CI Postgres e2e (`scripts/e2e.sh`) has no Muse task block yet, so nothing has run a task
-  end to end against a real database. Try one `muse_ask` by hand first.
+- The Muse task tools: the pure rules and the worker side are tested, and the CI Postgres e2e (`scripts/e2e.sh`, "Muse
+  facade") runs one task through the REST door with a pretend Muse agent: create, replay and 409, needs_input, reply,
+  done, then a cancel of a queued task and a refused reply. The races between cancel, reply and a new attempt are
+  handled by row locks and guarded updates but are not exercised by a test. Try one `muse_ask` by hand first.
 - Muse task status is seen when someone reads it or the job finishes, so event times in `muse_task_events` are when
   the portal noticed, not when the worker acted.
 

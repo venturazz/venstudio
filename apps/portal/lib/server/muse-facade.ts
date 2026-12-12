@@ -24,11 +24,14 @@ import {
   decideReplyIdempotency,
   decideTaskIdempotency,
   deriveFacadeStatus,
+  FACADE_EVENT_PREFIXES,
   FACADE_JOB_PRIORITY,
   FACADE_TASK_TYPES,
+  facadeTaskTier,
   facadePayload,
   facadeRunScope,
   isFacadePayload,
+  likePrefix,
   MAX_FACADE_WAIT_SECONDS,
   mergeDecisions,
   museFacadeRefusals,
@@ -43,6 +46,7 @@ import {
   reviewRunToTask,
   SETTLED_STATES,
   shapeCapabilities,
+  TASK_WRITTEN_PREFIX,
   TERMINAL_STATES,
   taskView,
   transitionEvents,
@@ -95,6 +99,9 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err)).replace(/\s+/g, " ").slice(0, 300);
 const FINAL_JOB = new Set(["succeeded", "failed", "cancelled"]);
 const NOT_FOUND = "No such Muse task for this key";
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** How many of a job's newest status events (blockers, progress steps, DONE seen) a status read looks at. */
+const STATUS_EVENTS = 500;
 
 // ---------------------------------------------------------------------------------------------------------------
 // Rows
@@ -255,23 +262,30 @@ async function runSummary(runId: string): Promise<FacadeRunSummary | null> {
   return { id: String(r.id), code: (r.code as string | null) ?? null, topic: String(r.topic ?? ""), state: String(r.state ?? ""), stages };
 }
 
-/** Whether a key may see an artifact: one of a facade task it owns, or one of a run it may see. Staff sees all. */
+/**
+ * Whether a key may see an artifact: one of a facade task it owns, or one of a run it may see. A run's files are found
+ * the way the bridge finds them: by the job's payload runId, or by the work order (renders, pictures) the job belongs
+ * to. Staff sees all.
+ */
 async function artifactVisible(artifactId: string, who: { tier: AgentTier; keyId: string }): Promise<Record<string, unknown> | null> {
   const sql = db();
   const [a] = await sql`
     SELECT a.id, a.name, a.content_type, a.bytes, a.sha256, a.storage_path,
-      j.payload->>'museStage' AS muse_stage, j.payload->>'facadeTaskId' AS facade_task_id, j.payload->>'runId' AS run_id
+      j.payload->>'museStage' AS muse_stage, j.payload->>'facadeTaskId' AS facade_task_id, j.payload->>'runId' AS run_id,
+      (SELECT w.run_id::text FROM work_orders w WHERE w.job_id = a.job_id AND w.run_id IS NOT NULL LIMIT 1) AS order_run_id
     FROM artifacts a LEFT JOIN jobs j ON j.id = a.job_id
-    WHERE a.id = ${artifactId}
+    WHERE a.id = ${artifactId}::uuid
   `;
   if (!a) return null;
   if (can(who.tier, "staff")) return a;
-  if (a.muse_stage === "facade" && typeof a.facade_task_id === "string") {
-    const [t] = await sql`SELECT agent_key_id FROM muse_tasks WHERE id::text = ${a.facade_task_id}`;
+  if (a.muse_stage === "facade" && typeof a.facade_task_id === "string" && UUID_RE.test(a.facade_task_id)) {
+    const [t] = await sql`SELECT agent_key_id FROM muse_tasks WHERE id = ${a.facade_task_id}::uuid`;
     if (t && canSeeRun(who.tier, who.keyId, (t.agent_key_id as string | null) ?? null)) return a;
   }
-  if (typeof a.run_id === "string") {
-    const [r] = await sql`SELECT agent_key_id FROM pipeline_runs WHERE id::text = ${a.run_id}`;
+  for (const runId of [a.run_id, a.order_run_id]) {
+    // A payload runId is not always a run (the owner's test task says "test"): only a uuid is looked up.
+    if (typeof runId !== "string" || !UUID_RE.test(runId)) continue;
+    const [r] = await sql`SELECT agent_key_id FROM pipeline_runs WHERE id = ${runId}::uuid`;
     if (r && canSeeRun(who.tier, who.keyId, (r.agent_key_id as string | null) ?? null)) return a;
   }
   return null;
@@ -368,13 +382,19 @@ async function startAttempt(task: TaskRecord, preferredWorkerId: string | null):
     });
     const jobId = await createJob({ type: "agent-task", payload, priority: FACADE_JOB_PRIORITY[req.priority], preferredWorkerId, createdBy: null });
     const attached = await sql.begin(async (tx) => {
-      const rows = await tx`UPDATE muse_tasks SET current_job_id = ${jobId}, updated_at = now() WHERE id = ${task.id} AND status <> 'cancelled' RETURNING id`;
+      // Under the row lock this UPDATE takes, a cancel either landed first (no attach) or sees this job and stops it.
+      const rows = await tx`
+        UPDATE muse_tasks SET current_job_id = ${jobId}, updated_at = now()
+        WHERE id = ${task.id} AND status <> 'cancelled' AND NOT cancel_requested RETURNING id
+      `;
       await tx`UPDATE muse_threads SET context_version = ${bundle.version}, context_hash = ${bundle.hash}, updated_at = now() WHERE id = ${thread.id}`;
       return rows.length > 0;
     });
     // Cancelled while the job was being made: the job must not run for a task nobody waits on.
     if (!attached) {
       await cancelJob(jobId);
+      const rows = await sql`UPDATE muse_tasks SET status = 'cancelled', updated_at = now() WHERE id = ${task.id} AND status <> 'cancelled' RETURNING id`;
+      if (rows.length > 0) await appendEvent(task.id, "task.cancelled", null, { from: task.status, reason: "cancelled while the attempt was queued" });
       return null;
     }
     await addJobEvent(jobId, "info", `Muse task ${task.code}, attempt ${task.attempt}`);
@@ -442,7 +462,19 @@ export async function syncTask(taskId: string): Promise<{ task: TaskRecord; view
 
   const [j] = await sql`SELECT status, progress, message, error, cancel_requested, result FROM jobs WHERE id = ${jobId}`;
   if (!j) return { task, view: plain() };
-  const events = (await sql`SELECT level, message FROM job_events WHERE job_id = ${jobId} ORDER BY id LIMIT 500`).map((e) => ({ level: String(e.level), message: String(e.message) }));
+  // Only the events the status needs, newest first then put back in order: blockers and progress steps can come late in
+  // a long job, after hundreds of other events. "TASK.md written" comes early, so it is checked on its own.
+  const patterns = FACADE_EVENT_PREFIXES.map(likePrefix);
+  const events = (
+    await sql`
+      SELECT level, message FROM (
+        SELECT id, level, message FROM job_events WHERE job_id = ${jobId} AND message LIKE ANY(${patterns}::text[])
+        ORDER BY id DESC LIMIT ${STATUS_EVENTS}
+      ) t ORDER BY id
+    `
+  ).map((e) => ({ level: String(e.level), message: String(e.message) }));
+  const [w] = await sql`SELECT EXISTS (SELECT 1 FROM job_events WHERE job_id = ${jobId} AND message LIKE ${likePrefix(TASK_WRITTEN_PREFIX)}) AS written`;
+  const taskWritten = w?.written === true;
   const facts: FacadeJobFacts = {
     status: String(j.status),
     progress: j.progress === null || j.progress === undefined ? null : Number(j.progress),
@@ -452,7 +484,7 @@ export async function syncTask(taskId: string): Promise<{ task: TaskRecord; view
     supersededBy: null,
     result: j.result ?? null,
   };
-  const view = deriveFacadeStatus({ task: { status: task.status, cancelRequested: task.cancelRequested }, job: facts, events });
+  const view = deriveFacadeStatus({ task: { status: task.status, cancelRequested: task.cancelRequested }, job: facts, events, taskWritten });
   if (view.status === task.status || view.status === "superseded") return { task, view };
 
   const next = view.status;
@@ -558,6 +590,9 @@ async function priorTask(keyId: string, requestId: string): Promise<TaskRecord |
  * is written.
  */
 async function createFacadeTask(tool: string, req: FacadeTaskRequest, requestId: string, canonical: Record<string, unknown>, ctx: ToolContext): Promise<{ task: TaskRecord; replayed: boolean }> {
+  // A review of a named run is the review tier's, through any tool; the toolbox only checked the tool's own tier.
+  const needed = facadeTaskTier(req);
+  if (!can(ctx.tier, needed)) throw new ToolError(403, `A review task on a run needs a ${needed} key; this key is ${ctx.tier}. Leave out run_id, or use a ${needed} key.`);
   const hash = requestHash(canonical);
   const prior = await priorTask(ctx.keyId, requestId);
   if (prior) return replayOrConflict(prior, hash);
@@ -660,18 +695,25 @@ async function taskWait(args: WaitArgs, ctx: ToolContext): Promise<ToolOutput> {
   return { value: settled ? value : { ...value, wait_ended: true, note: "The wait ended before the task settled. This is not a failure: call muse_task_wait again." } };
 }
 
+/** A reply request_id seen before on this task: the same reply replays (null: not seen), a different one is a 409. */
+async function priorReply(taskId: string, requestId: string, hash: string): Promise<ToolOutput | null> {
+  const prior = await db()`SELECT detail FROM muse_task_events WHERE task_id = ${taskId} AND kind = 'task.replied' AND detail->>'request_id' = ${requestId}`;
+  const decision = decideReplyIdempotency(
+    prior.map((p) => ({ requestId, hash: isRecord(p.detail) && typeof p.detail.hash === "string" ? p.detail.hash : "" })),
+    requestId,
+    hash,
+  );
+  if (decision.kind === "conflict") throw new ToolError(409, decision.message);
+  if (decision.kind === "replay") return { value: { ...viewOf(await syncTask(taskId)), replayed: true, note: "This request_id already sent this reply; it was not sent again." } };
+  return null;
+}
+
 async function taskReply(args: ReplyArgs, ctx: ToolContext): Promise<ToolOutput> {
   const sql = db();
   const found = await findTask(args, ctx);
   const hash = replyHash(args);
-  const prior = await sql`SELECT detail FROM muse_task_events WHERE task_id = ${found.id} AND kind = 'task.replied' AND detail->>'request_id' = ${args.requestId}`;
-  const decision = decideReplyIdempotency(
-    prior.map((p) => ({ requestId: args.requestId, hash: isRecord(p.detail) && typeof p.detail.hash === "string" ? p.detail.hash : "" })),
-    args.requestId,
-    hash,
-  );
-  if (decision.kind === "conflict") throw new ToolError(409, decision.message);
-  if (decision.kind === "replay") return { value: { ...viewOf(await syncTask(found.id)), replayed: true, note: "This request_id already sent this reply; it was not sent again." } };
+  const replay = await priorReply(found.id, args.requestId, hash);
+  if (replay) return replay;
 
   const { task, view } = await syncTask(found.id);
   let jobFinished = true;
@@ -679,7 +721,7 @@ async function taskReply(args: ReplyArgs, ctx: ToolContext): Promise<ToolOutput>
     const [j] = await sql`SELECT status FROM jobs WHERE id = ${task.currentJobId}`;
     jobFinished = !j || FINAL_JOB.has(String(j.status));
   }
-  const allowed = replyDecision(view.status, jobFinished);
+  const allowed = replyDecision(view.status, jobFinished, task.cancelRequested);
   if (!allowed.ok) throw new ToolError(allowed.status, allowed.message);
   if (view.status !== task.status) throw new ToolError(409, "The task changed while replying; read it with muse_task_status and try again.");
   await refuseUnlessReady(task.request.capabilities);
@@ -687,10 +729,10 @@ async function taskReply(args: ReplyArgs, ctx: ToolContext): Promise<ToolOutput>
   const at = new Date().toISOString();
   const oldJobId = task.currentJobId;
   const claimed = await sql.begin(async (tx) => {
+    // A cancel asked for in the meantime wins: the claim never clears it.
     const rows = await tx`
-      UPDATE muse_tasks SET status = 'queued', attempt = attempt + 1, current_job_id = NULL, result = NULL, questions = NULL, error = NULL,
-        cancel_requested = false, updated_at = now()
-      WHERE id = ${task.id} AND status = ${task.status} AND attempt = ${task.attempt}
+      UPDATE muse_tasks SET status = 'queued', attempt = attempt + 1, current_job_id = NULL, result = NULL, questions = NULL, error = NULL, updated_at = now()
+      WHERE id = ${task.id} AND status = ${task.status} AND attempt = ${task.attempt} AND NOT cancel_requested
       RETURNING *
     `;
     if (rows.length === 0) return null;
@@ -701,7 +743,12 @@ async function taskReply(args: ReplyArgs, ctx: ToolContext): Promise<ToolOutput>
     await tx`UPDATE muse_threads SET decisions = ${JSON.stringify(decisions)}::text::jsonb, open_questions = '[]'::jsonb, updated_at = now() WHERE id = ${task.threadId}`;
     return rows[0] ? toTask(rows[0]) : null;
   });
-  if (!claimed) throw new ToolError(409, "The task changed while replying; read it with muse_task_status and try again.");
+  if (!claimed) {
+    // Lost to a concurrent call. The same reply sent twice at once: the winner's reply is this one, so replay it.
+    const again = await priorReply(task.id, args.requestId, hash);
+    if (again) return again;
+    throw new ToolError(409, "The task changed while replying; read it with muse_task_status and try again.");
+  }
 
   const preferred = await workerIdByName(claimed.request.agent, false);
   const jobId = await startAttempt(claimed, preferred);
@@ -712,30 +759,44 @@ async function taskReply(args: ReplyArgs, ctx: ToolContext): Promise<ToolOutput>
   return { value: { ...viewOf(await syncTask(task.id)), replayed: false } };
 }
 
+/**
+ * Cancels a task. The decision is made under the task row's lock, so it cannot interleave with a reply's claim or an
+ * attempt being attached (both update the same row): whichever comes second sees what the first wrote. A task with no
+ * job left to stop is cancelled in that same statement; a queued or running job is cancelled after it (cancelJob: a
+ * queued job at once, a running one at its next heartbeat), and a job attached later is refused by the attach guard.
+ */
 async function taskCancel(args: CancelArgs, ctx: ToolContext): Promise<ToolOutput> {
   const sql = db();
   const found = await findTask(args, ctx);
-  const { task, view } = await syncTask(found.id);
-  let jobStatus: string | null = null;
-  if (task.currentJobId) {
-    const [j] = await sql`SELECT status FROM jobs WHERE id = ${task.currentJobId}`;
-    jobStatus = j ? String(j.status) : null;
-  }
-  const outcome = cancelOutcome(view.status, jobStatus);
-  if (outcome === "final") {
-    return { value: { ...viewOf({ task, view }), cancel: { outcome: "already_final", message: `This task is already ${view.status}; nothing was cancelled.` } } };
-  }
+  const before = await syncTask(found.id);
   const reason = args.reason ? args.reason.slice(0, 500) : null;
-  await sql`UPDATE muse_tasks SET cancel_requested = true, updated_at = now() WHERE id = ${task.id}`;
-  // cancelJob: a queued job is cancelled now, a running one is told at its next heartbeat (asked once only).
-  if (task.currentJobId && (jobStatus === "queued" || jobStatus === "running") && view.status !== "cancel_requested") await cancelJob(task.currentJobId);
-  if (outcome === "now" && jobStatus !== "queued") {
-    // No job left to stop (none yet, or the attempt ended and waits on VEN): the task is cancelled here.
-    const rows = await sql`UPDATE muse_tasks SET status = 'cancelled', updated_at = now() WHERE id = ${task.id} AND status = ${task.status} RETURNING id`;
-    if (rows.length > 0) await appendEvent(task.id, "task.cancelled", task.currentJobId, { from: task.status, reason });
+  const plan = await sql.begin(async (tx) => {
+    const [r] = await tx`SELECT status, current_job_id FROM muse_tasks WHERE id = ${found.id} FOR UPDATE`;
+    if (!r) return null;
+    const status = asFacadeState(r.status);
+    const jobId = (r.current_job_id as string | null) ?? null;
+    const [j] = jobId ? await tx`SELECT status, cancel_requested FROM jobs WHERE id = ${jobId}` : [];
+    const jobStatus = j ? String(j.status) : null;
+    const outcome = cancelOutcome(status, jobStatus);
+    if (outcome === "final") return { outcome, status, jobId: null, stopJob: false };
+    const live = jobStatus === "queued" || jobStatus === "running";
+    if (!live) {
+      // No job left to stop (none yet, or the attempt ended and waits on VEN): the task is cancelled here.
+      await tx`UPDATE muse_tasks SET cancel_requested = true, status = 'cancelled', updated_at = now() WHERE id = ${found.id}`;
+      await tx`INSERT INTO muse_task_events (task_id, kind, job_id, detail) VALUES (${found.id}, 'task.cancelled', ${jobId}, ${JSON.stringify({ from: status, reason })}::text::jsonb)`;
+    } else {
+      await tx`UPDATE muse_tasks SET cancel_requested = true, updated_at = now() WHERE id = ${found.id}`;
+    }
+    // A job already asked to cancel is not asked again (one "Cancel requested" event on its timeline).
+    return { outcome, status, jobId, stopJob: live && j?.cancel_requested !== true };
+  });
+  if (!plan) throw new ToolError(404, NOT_FOUND);
+  if (plan.outcome === "final") {
+    return { value: { ...viewOf(before), cancel: { outcome: "already_final", message: `This task is already ${plan.status}; nothing was cancelled.` } } };
   }
-  const after = await syncTask(task.id);
-  await audit({ userId: null, action: "agent.muse_task_cancel", target: task.id, detail: { agentKeyId: ctx.keyId, keyName: ctx.keyName, code: task.code, outcome: after.view.status, reason } }).catch((err) =>
+  if (plan.stopJob && plan.jobId) await cancelJob(plan.jobId);
+  const after = await syncTask(found.id);
+  await audit({ userId: null, action: "agent.muse_task_cancel", target: found.id, detail: { agentKeyId: ctx.keyId, keyName: ctx.keyName, code: found.code, outcome: after.view.status, reason } }).catch((err) =>
     console.error("audit failed", errorText(err)),
   );
   const cancelled = after.view.status === "cancelled";
@@ -797,8 +858,8 @@ export async function facadeArtifactForAgent(artifactId: string, who: { tier: Ag
     FROM artifacts a JOIN jobs j ON j.id = a.job_id
     WHERE a.id = ${artifactId} AND j.type = 'agent-task' AND j.payload->>'museStage' = 'facade'
   `;
-  if (!a || typeof a.facade_task_id !== "string") return null;
-  const [t] = await sql`SELECT agent_key_id FROM muse_tasks WHERE id::text = ${a.facade_task_id}`;
+  if (!a || typeof a.facade_task_id !== "string" || !UUID_RE.test(a.facade_task_id)) return null;
+  const [t] = await sql`SELECT agent_key_id FROM muse_tasks WHERE id = ${a.facade_task_id}::uuid`;
   if (!t || !canSeeRun(who.tier, who.keyId, (t.agent_key_id as string | null) ?? null)) return null;
   return {
     content_type: contentTypeFor(a.name as string, (a.content_type as string | null) ?? null),

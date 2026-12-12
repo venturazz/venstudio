@@ -17,8 +17,8 @@
  * the caller and VEN read.
  */
 import { createHash } from "node:crypto";
-import { cleanIdempotencyKey, parseRunCode } from "./agent-keys.ts";
-import { currentBlockers, PROGRESS_EVENT_PREFIX } from "./muse-bridge.ts";
+import { cleanIdempotencyKey, parseRunCode, type AgentTier } from "./agent-keys.ts";
+import { BLOCKER_EVENT_PREFIX, currentBlockers, PROGRESS_EVENT_PREFIX } from "./muse-bridge.ts";
 import { museStageRefusals } from "./muse-stage.ts";
 import { clipText, MUSE_CONTEXT_LIMITS, MUSE_TIMEOUT_SEC, versionBefore, type ContextFile, type MuseWorkerFacts } from "./muse-task.ts";
 
@@ -96,8 +96,12 @@ export const FACADE_LIMITS = {
   listLimit: 50,
 } as const;
 
-/** Job priority per facade priority. High stays below the urgent priority (10), so a preferred worker still counts. */
-export const FACADE_JOB_PRIORITY: Record<FacadePriority, number> = { low: -1, normal: 0, high: 5 };
+/**
+ * Job priority per facade priority. Pipeline thinking stages queue at 0 on the same Muse worker, so even a high facade
+ * task never goes ahead of a run's stage: high ties with it (oldest first), normal and low wait behind it. An outside
+ * agent's preference must not delay the owner's videos.
+ */
+export const FACADE_JOB_PRIORITY: Record<FacadePriority, number> = { low: -2, normal: -1, high: 0 };
 
 // ---------------------------------------------------------------------------------------------------------------
 // Task codes
@@ -753,8 +757,10 @@ export interface FacadeStatusInput {
   task: { status: FacadeState; cancelRequested: boolean; hasQuestions?: boolean };
   /** The task's current job, after the server followed any supersededBy link; null when it has none. */
   job: FacadeJobFacts | null;
-  /** The job's events, oldest first. */
+  /** The job's events, oldest first. The server may pass only the newest ones that matter (FACADE_EVENT_PREFIXES). */
   events: ReadonlyArray<{ level?: string; message: string }>;
+  /** Whether the worker wrote TASK.md, when the server checked it apart from `events`; otherwise read from `events`. */
+  taskWritten?: boolean;
 }
 export interface FacadeStatusView {
   status: FacadeState;
@@ -765,6 +771,19 @@ const line = (t: string, max = 240) => {
   const s = t.replace(/\s+/g, " ").trim();
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;
 };
+
+/**
+ * The starts of the job event messages deriveFacadeStatus reads besides "TASK.md written": blockers, progress steps and
+ * "DONE seen". A job can have many more events than these (heartbeat notes, up to 600 bridge calls), so the server reads
+ * the newest of these only, and checks "TASK.md written" on its own.
+ */
+export const FACADE_EVENT_PREFIXES = [`${BLOCKER_EVENT_PREFIX} [`, PROGRESS_EVENT_PREFIX, "DONE seen"] as const;
+export const TASK_WRITTEN_PREFIX = "TASK.md written";
+
+/** A message prefix as a SQL LIKE pattern: % and _ and the backslash escaped, then any rest. Pure. */
+export function likePrefix(prefix: string): string {
+  return `${prefix.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+}
 
 /** The worker's error when Muse never wrote out/DONE (apps/worker agentTaskHandler). */
 export const TIMED_OUT_RE = /did not create out\/DONE within/;
@@ -790,7 +809,7 @@ export function deriveFacadeStatus(i: FacadeStatusInput): FacadeStatusView {
       const blockers = currentBlockers(i.events);
       if (blockers.length > 0) return { status: "blocked", message: line(`Muse flagged a blocker [${blockers[0]!.code}]: ${blockers[0]!.message}`) };
       const seen = (re: RegExp) => i.events.some((e) => re.test(e.message));
-      if (!seen(/^TASK\.md written/)) return { status: "claimed", message: messageFor("claimed") };
+      if (!(i.taskWritten ?? seen(/^TASK\.md written/))) return { status: "claimed", message: messageFor("claimed") };
       if (seen(/^DONE seen/) || (j.message ?? "").startsWith("DONE seen") || (j.progress ?? 0) >= 0.8) return { status: "verifying", message: messageFor("verifying") };
       const last = [...i.events].reverse().find((e) => e.message.startsWith(PROGRESS_EVENT_PREFIX));
       return { status: "working", message: line(last?.message ?? j.message ?? messageFor("working")) };
@@ -1316,6 +1335,14 @@ export function facadeRunScope(runId: string | null, permissions: Pick<FacadePer
   return runId && permissions.readRun ? runId : null;
 }
 
+/**
+ * The tier a new task needs beyond the tool's own. A review of a named run is what the review tier adds, whichever tool
+ * asks for it (muse_review_run, or muse_create_task / muse_ask with type review and a run_id). Pure.
+ */
+export function facadeTaskTier(req: Pick<FacadeTaskRequest, "type" | "run">): AgentTier {
+  return req.type === "review" && req.run ? "review" : "generate";
+}
+
 export type ReplyDecision = { ok: true } | { ok: false; status: 409; message: string };
 
 const REPLY_STATES: ReadonlySet<FacadeState> = new Set<FacadeState>(["needs_input", "done", "failed", "timed_out"]);
@@ -1324,7 +1351,8 @@ const REPLY_STATES: ReadonlySet<FacadeState> = new Set<FacadeState>(["needs_inpu
  * Whether VEN's reply may start a new attempt now. Only when no attempt runs: the task needs input, ended, or is
  * blocked on a job that already finished. A queued or running attempt would race the new one, so that is a 409. Pure.
  */
-export function replyDecision(status: FacadeState, jobFinished: boolean): ReplyDecision {
+export function replyDecision(status: FacadeState, jobFinished: boolean, cancelRequested = false): ReplyDecision {
+  if (cancelRequested) return { ok: false, status: 409, message: "This task was cancelled. Create a new task for new work." };
   if (REPLY_STATES.has(status) || (status === "blocked" && jobFinished)) return { ok: true };
   if (status === "cancelled" || status === "cancel_requested") return { ok: false, status: 409, message: "This task was cancelled. Create a new task for new work." };
   return { ok: false, status: 409, message: "An attempt is running on this task. Wait for it with muse_task_wait and reply when it is needs_input, done or failed." };
@@ -1350,6 +1378,18 @@ export function cancelOutcome(status: FacadeState, jobStatus: string | null): "f
   if (TERMINAL_STATES.has(status)) return "final";
   if (status === "cancel_requested" || jobStatus === "running") return "requested";
   return "now";
+}
+
+/**
+ * Why a facade job must not be cloned into a new attempt (a manual retry, or the reaper's clone of a job that lost its
+ * lease), or null when it may. A clone of a cancelled task, of a job asked to cancel, or of an attempt the task no
+ * longer follows would run for nobody. Pure.
+ */
+export function facadeCloneRefusal(task: { status: string; cancelRequested: boolean; currentJobId: string | null } | null, job: { id: string; cancelRequested: boolean }): string | null {
+  if (!task) return "Its Muse task no longer exists.";
+  if (task.status === "cancelled" || task.cancelRequested || job.cancelRequested) return "Its Muse task was cancelled; create a new task for new work.";
+  if (task.currentJobId !== job.id) return "Its Muse task no longer follows this attempt.";
+  return null;
 }
 
 /** The thread decisions VEN's answers become. Pure. */

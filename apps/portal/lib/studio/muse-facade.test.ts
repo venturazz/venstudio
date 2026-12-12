@@ -47,8 +47,13 @@ import {
   asFacadeType,
   cancelOutcome,
   decideReplyIdempotency,
+  FACADE_EVENT_PREFIXES,
   FACADE_JOB_PRIORITY,
+  facadeCloneRefusal,
   facadeRunScope,
+  facadeTaskTier,
+  likePrefix,
+  TASK_WRITTEN_PREFIX,
   mergeDecisions,
   readDecisions,
   readTaskRequest,
@@ -63,7 +68,8 @@ import {
 } from "./muse-facade.ts";
 import { contextIssues, MUSE_CONTEXT_LIMITS, MUSE_TIMEOUT_SEC } from "./muse-task.ts";
 import { isMuseThinkStage } from "./muse-stage.ts";
-import { runScope } from "./muse-bridge.ts";
+import { blockerEventMessage, progressEvent, runScope } from "./muse-bridge.ts";
+import { can } from "./agent-keys.ts";
 
 const RUN = "223e4567-e89b-42d3-a456-426614174001";
 const TASK = "323e4567-e89b-42d3-a456-426614174002";
@@ -558,6 +564,11 @@ test("reply decision by task status and whether the job finished", () => {
   }
   const running = replyDecision("working", false);
   assert.ok(!running.ok && /attempt is running/.test(running.message));
+  // A cancel asked for on the task wins over any reply, whatever the status says.
+  for (const status of ["needs_input", "done", "failed", "timed_out", "blocked"] as FacadeState[]) {
+    const d = replyDecision(status, true, true);
+    assert.ok(!d.ok && d.status === 409 && /cancelled/.test(d.message), status);
+  }
 });
 
 test("reply idempotency: same request_id and words replay, different words conflict, new request_id starts", () => {
@@ -589,9 +600,74 @@ test("cancel outcome by task status and job status", () => {
   for (const [status, job, want] of table) assert.equal(cancelOutcome(status, job), want, `${status}/${job}`);
 });
 
-test("priority mapping stays below the urgent priority", () => {
-  assert.deepEqual(FACADE_JOB_PRIORITY, { low: -1, normal: 0, high: 5 });
-  assert.ok(FACADE_JOB_PRIORITY.high < 10);
+test("priority mapping never goes ahead of a pipeline stage (priority 0) or the urgent priority", () => {
+  assert.deepEqual(FACADE_JOB_PRIORITY, { low: -2, normal: -1, high: 0 });
+  for (const p of Object.values(FACADE_JOB_PRIORITY)) assert.ok(p <= 0);
+  assert.ok(FACADE_JOB_PRIORITY.low < FACADE_JOB_PRIORITY.normal && FACADE_JOB_PRIORITY.normal < FACADE_JOB_PRIORITY.high);
+});
+
+test("a review of a named run needs the review tier, whichever tool asks for it", () => {
+  const run = { runCode: "VS-0042" };
+  const table: Array<[string, { type: "research" | "review" | "proposal" | "general"; run?: { runCode: string } }, string]> = [
+    ["review with a run", { type: "review", run }, "review"],
+    ["review without a run", { type: "review" }, "generate"],
+    ["research with a run", { type: "research", run }, "generate"],
+    ["general with a run", { type: "general", run }, "generate"],
+    ["proposal with a run", { type: "proposal", run }, "generate"],
+  ];
+  for (const [name, req, want] of table) assert.equal(facadeTaskTier(req), want, name);
+  // The same request through each tool: muse_review_run, muse_create_task and muse_ask all land on review.
+  const viaReview = reviewRunToTask({ requestId: "r", run, acceptanceCriteria: [], waitSeconds: 0 });
+  const created = validateCreateTaskArgs({ ...GOOD, type: "review", run_id: "VS-0042" }, NOW);
+  const asked = validateAskArgs({ request_id: "a", question: "Is it good?", type: "review", run_id: "VS-0042" });
+  assert.ok(created.ok && asked.ok);
+  for (const req of [viaReview, createArgsToTask(created.value), askToTask(asked.value)]) {
+    assert.equal(facadeTaskTier(req), "review");
+    assert.equal(can("generate", facadeTaskTier(req)), false);
+    assert.equal(can("review", facadeTaskTier(req)), true);
+    assert.equal(can("staff", facadeTaskTier(req)), true);
+  }
+});
+
+test("event prefixes match what the bridge and the worker write, as LIKE patterns", () => {
+  const like = (pattern: string, text: string) => {
+    // A LIKE evaluator for the patterns likePrefix makes: escaped literal, then a trailing %.
+    assert.ok(pattern.endsWith("%"));
+    const lit = pattern.slice(0, -1).replace(/\\(.)/g, "$1");
+    return text.startsWith(lit);
+  };
+  const samples = [blockerEventMessage({ code: "asset-missing", message: "no logo" }), progressEvent({ step: 2, of: 4, note: "reading" }).message, "DONE seen after 12.5 s; checking and uploading out/"];
+  for (const m of samples) assert.ok(FACADE_EVENT_PREFIXES.some((p) => like(likePrefix(p), m)), m);
+  assert.ok(like(likePrefix(TASK_WRITTEN_PREFIX), "TASK.md written (3 context files, 0 inputs)"));
+  assert.ok(!FACADE_EVENT_PREFIXES.some((p) => like(likePrefix(p), "Claimed by muse (attempt 1)")));
+  assert.equal(likePrefix("a%b_c\\d"), "a\\%b\\_c\\\\d%");
+});
+
+test("status: TASK.md written can come apart from the events, so a long event list still reads as working", () => {
+  const job: FacadeJobFacts = { status: "running", progress: 0.3, message: "x", error: null, cancelRequested: false, supersededBy: null, result: null };
+  const task = { status: "claimed" as FacadeState, cancelRequested: false };
+  assert.equal(deriveFacadeStatus({ task, job, events: [] }).status, "claimed");
+  assert.equal(deriveFacadeStatus({ task, job, events: [], taskWritten: true }).status, "working");
+  assert.equal(deriveFacadeStatus({ task, job, events: [{ message: "TASK.md written (3 context files)" }] }).status, "working");
+  assert.equal(deriveFacadeStatus({ task, job, events: [{ message: "TASK.md written (3 context files)" }], taskWritten: false }).status, "claimed");
+  const blocked = deriveFacadeStatus({ task, job, events: [{ message: blockerEventMessage({ code: "brief-unclear", message: "which run?" }) }], taskWritten: true });
+  assert.equal(blocked.status, "blocked");
+});
+
+test("a facade job is cloned only for the attempt a live task follows", () => {
+  const J = "job-1";
+  const live = { status: "failed", cancelRequested: false, currentJobId: J };
+  assert.equal(facadeCloneRefusal(live, { id: J, cancelRequested: false }), null);
+  assert.equal(facadeCloneRefusal({ ...live, status: "working" }, { id: J, cancelRequested: false }), null);
+  const refused: Array<[string, Parameters<typeof facadeCloneRefusal>[0], boolean, RegExp]> = [
+    ["no task", null, false, /no longer exists/],
+    ["task cancelled", { ...live, status: "cancelled" }, false, /cancelled/],
+    ["cancel requested on the task", { ...live, cancelRequested: true }, false, /cancelled/],
+    ["cancel requested on the job", live, true, /cancelled/],
+    ["another attempt", { ...live, currentJobId: "job-2" }, false, /no longer follows/],
+    ["no attempt", { ...live, currentJobId: null }, false, /no longer follows/],
+  ];
+  for (const [name, task, jobCancel, re] of refused) assert.match(facadeCloneRefusal(task, { id: J, cancelRequested: jobCancel }) ?? "", re, name);
 });
 
 test("thread helpers: answers become decisions by VEN, decisions and the summary stay small", () => {
