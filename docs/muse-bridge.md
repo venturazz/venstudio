@@ -156,7 +156,9 @@ bytes, sha256, skipped}`, or `workspace: {skipped: "<reason>"}` when nothing cou
 Only a finished attempt is kept: one that writes `out/DONE` without `FAILED.json`. An attempt that fails, times out or
 loses its machine keeps nothing, and the next attempt starts from the last finished version. That is deliberate: a
 failed attempt is not a version VEN or the owner saw, so it is not a safe base for "change only what the note asks".
-The html-design page task does not keep a workspace, because nothing revises it from its files.
+The classic html-design page task (a run that is not a produce run) does not keep a workspace. Its revision gets the
+owner's note as a hint and writes the page again; only produce revisions and facade replies edit the previous version.
+A workspace for html-design is listed under "What is next".
 
 **Where it goes.** The portal records the artifact in `run_workspaces` (migration 0030) when the worker completes the
 job, before the run or the facade task moves on: one row per workspace with the run, the facade task, its thread, the
@@ -203,6 +205,7 @@ time.
 Not built here, in the order the spec chose:
 
 - **Phase 4**: `request_stage`, render and QC from Muse, routing, webhooks.
+- **A workspace for the classic html-design stage**, if that flow stays in use, and per-scene re-render.
 - **`muse_repair_job`**, for the `repair` tier that Phase 2 reserved.
 - **A Muse task block in `scripts/e2e.sh`**, so CI runs one task against Postgres.
 
