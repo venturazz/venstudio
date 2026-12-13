@@ -3,7 +3,8 @@
 While a Muse agent works on an agent-task it can look at the run the task belongs to, say how far it is, and flag a
 blocker. It does this with one command in the task folder, `tools/venstudio`. This is Phase 1 of the Muse MCP facade
 spec ("Muse to VenStudio"). Phase 2 ("Hermes to Muse", worker 0.23.0) is built too: see
-[Phase 2](#phase-2-hermes-to-muse). Phases 3 and 4 are not built; see [What is next](#what-is-next).
+[Phase 2](#phase-2-hermes-to-muse). Phase 3 (skills, worker 0.24.0) and [asking Hermes](#asking-hermes-worker-0260)
+(worker 0.26.0) are built too. Phase 4 is not; see [What is next](#what-is-next).
 
 ## What Muse can do
 
@@ -200,12 +201,54 @@ the payload without `workspace.restore` and without the workspace input (the job
 last version when `in/workspace/` is not there. An old worker does not keep a workspace, so nothing is restored next
 time.
 
+## Asking Hermes (worker 0.26.0)
+
+A Muse task can ask Hermes, the studio's director, a question while it works, and get the answer back as data.
+Muse still never talks to Hermes: the portal relays the question.
+
+| Command | What it does |
+| --- | --- |
+| `hermes-ask "<question>" [--context-file <path>]` | Stores the question and prints `{ticket, status: "queued"}` at once. The portal asks Hermes in the background. `--context-file` adds one text file from the task folder (at most 16 KB, UTF-8, no symlinks, not `bridge.json`, nothing outside the folder). |
+| `hermes-answer <ticket> [--wait <sec>]` | Prints `{ticket, status, answer?, error?, waiting_reason?, asked_at, answered_at}`. Without `--wait` it asks once; with it, the CLI asks every 5 s until the answer is final or the wait (at most 120 s) is over. Exit 0 answered or still waiting, 1 failed, 3 the task is over. |
+
+**Limits.** 3 questions per task, 20 per worker per hour (429 past either), a question of at most 4000 characters.
+The answer is capped at 16 KB. The best-effort school-data guard (belajar.id) refuses a question or context that has it.
+
+**How it flows.** The ticket is a row in `hermes_asks` (migration 0032), statuses `queued`, `asking`, `answered`,
+`failed`. The portal asks Hermes through `lib/server/hermes-json.ts` `hermesText`, the same path as the director's
+stages: the shared gate (`HERMES_MAX_CONCURRENCY`) and busy reporting, kind `idea` (4 minute timeout), one retry. The
+relayed prompt says who asks (run code, task code, stage, job), that the answer is advice passed to the worker as data
+and not instructions with permissions, and that Hermes must not call tools on its behalf. The question and the context
+go between BEGIN and END markers.
+
+**Busy Hermes.** A rate limit or a slow answer puts the ticket back to `queued` with `busy_until`. `hermes-answer` then
+says "Hermes is busy until HH:MM UTC, your question is queued." The next poll after that time starts it again, as it
+does for a ticket a portal restart left behind (queued for more than 30 s, or asking for more than 20 minutes). After 6
+busy tries the ticket fails with that reason. Nothing fails silently.
+
+**Where it shows.** Every ask is a job event (`Asked Hermes HA-...: <first 120 characters>`) and so is the outcome
+(`Hermes answered HA-... (N characters)`, a busy wait, or the failure). A Muse facade task also gets the events
+`task.hermes_asked` and `task.hermes_answered` on its thread. The audit log has `muse_bridge.hermes-ask` (lengths, not
+the text), `muse_bridge.hermes-ask.answered` and `muse_bridge.hermes-ask.failed`.
+
+**Security.** HERMES_API_KEY stays in the portal: no new code reads it, and a worker never sees it. The worker must
+report the capability `hermes-ask` (0.26.0, `VENSTUDIO_AGENT_TASKS=1` and the bridge self-check), else 403 with "Update
+the worker to 0.26.0"; a revoked worker gets 401. A task asked to cancel cannot ask (409) but can still read an
+answer. A ticket is only readable by the job that made it (another job's ticket is 404). Failure text is the portal's
+own words, never Hermes's address or key. Hermes running tools on Muse's behalf is not built; asking cannot make
+Hermes approve, render, publish or run anything.
+
+Code: `apps/portal/lib/studio/hermes-ask.ts` (pure, tested), `apps/portal/lib/server/hermes-ask.ts`, dispatched from
+`runBridgeTool` in `apps/portal/lib/server/muse-bridge.ts` as a third list (`BRIDGE_TOOLS` and the skill tools are
+unchanged). Why the portal is in the middle: [the direction](plans/2026-12-08-direction.md#muse-and-hermes-through-the-portal-december-2026).
+
 ## What is next
 
 Not built here, in the order the spec chose:
 
-- **Phase 4**: `request_stage`, render and QC from Muse, routing, webhooks.
-- **A workspace for the classic html-design stage**, if that flow stays in use, and per-scene re-render.
+- **Phase 4**: `request_stage`, render and QC from Muse with approval gates, routing, webhooks, per-scene partial
+  re-render, and Hermes acting on Muse's behalf.
+- **A workspace for the classic html-design stage**, if that flow stays in use.
 - **`muse_repair_job`**, for the `repair` tier that Phase 2 reserved.
 - **A Muse task block in `scripts/e2e.sh`**, so CI runs one task against Postgres.
 

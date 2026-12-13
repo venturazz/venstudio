@@ -17,6 +17,10 @@ Hermes -> MCP skills_publish (agent key with "May publish skills") -> portal -> 
 The portal answers. The worker only shapes the request, so `HERMES_API_KEY` stays in the portal and no Hermes key is
 ever on a worker.
 
+Skills are the reference Muse reads. To ask Hermes a question about the task instead, a 0.26.0 worker has
+`hermes-ask` and `hermes-answer`, relayed by the portal the same way: [muse-bridge.md](muse-bridge.md#asking-hermes-worker-0260).
+Why the portal stays in the middle: [the direction](plans/2026-12-08-direction.md#muse-and-hermes-through-the-portal-december-2026).
+
 ## Where skills come from: three sources, in order
 
 1. **Hermes-published** (source `hermes-published`). Hermes uploads a skill folder from `/opt/data/skills/<id>/` with
@@ -97,7 +101,7 @@ not report `hermes-skills`, and the portal gives them no skill access.
 
 ## Out of scope
 
-- A direct worker to Hermes connection.
+- A direct worker to Hermes connection (questions go through the portal, see the link above).
 - A separate `hermes-bridge` pack format.
 - Canary percentages.
 - Phase 4: `request_stage`, render and QC from Muse, routing, webhooks, and `muse_repair_job`.

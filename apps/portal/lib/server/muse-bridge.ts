@@ -3,6 +3,7 @@ import { db } from "./db.ts";
 import { audit } from "./audit.ts";
 import { addJobEvent } from "./jobs.ts";
 import { runHermesSkillTool } from "./hermes-skills-gateway.ts";
+import { runHermesAskTool } from "./hermes-ask.ts";
 import { STAGE_ORDER } from "./runs.ts";
 import { contentTypeFor } from "./storage.ts";
 import {
@@ -27,6 +28,7 @@ import {
   type BridgeTool,
 } from "../studio/muse-bridge.ts";
 import { isHermesSkillTool } from "../studio/hermes-skills-gateway.ts";
+import { isHermesAskTool } from "../studio/hermes-ask.ts";
 
 /**
  * The database side of the Muse studio bridge (the rules and their tests are in studio/muse-bridge.ts, the whole
@@ -194,7 +196,9 @@ export async function bridgeBlocker(job: BridgeJob, args: unknown): Promise<{ st
 export async function runBridgeTool(job: BridgeJob, tool: unknown, args: unknown): Promise<{ status: number; body: Record<string, unknown> }> {
   // The skill tools (Phase 3) are a separate list: BRIDGE_TOOLS stays the four of Phase 1. They answer for their own access, rate and cancel rules.
   if (isHermesSkillTool(tool)) return runHermesSkillTool(job, tool, args);
-  if (!isBridgeTool(tool)) return { status: 404, body: { ok: false, error: "Unknown tool. Use get-run, list-artifacts, progress or blocker here (files come from GET /api/bridge/artifacts/<id>). The skill tools are hermes-search-skills, hermes-get-skill, hermes-list-skill-versions and hermes-report-skill-issue." } };
+  // Asking Hermes (worker 0.26.0) is a third list with its own access, rate and cancel rules (server/hermes-ask.ts).
+  if (isHermesAskTool(tool)) return runHermesAskTool(job, tool, args);
+  if (!isBridgeTool(tool)) return { status: 404, body: { ok: false, error: "Unknown tool. Use get-run, list-artifacts, progress or blocker here (files come from GET /api/bridge/artifacts/<id>). The skill tools are hermes-search-skills, hermes-get-skill, hermes-list-skill-versions and hermes-report-skill-issue. Asking Hermes is hermes-ask and hermes-answer." } };
   const name: BridgeTool = tool;
   if ((BRIDGE_WRITE_TOOLS as readonly string[]).includes(name) && !canWrite({ cancelRequested: job.cancelRequested })) {
     return { status: 409, body: { ok: false, error: "This task was asked to cancel. Stop work and leave out/ as it is." } };

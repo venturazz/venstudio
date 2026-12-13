@@ -10,6 +10,7 @@ old manual procedure (fetch `install.sh`, compare its sha256, ask the Muse agent
   disimpan; kalau versi baru gagal self-test atau gagal start dua kali, worker kembali ke versi lama dan melapor.
 - Worker 0.24.0 menambah perintah skill di tools/venstudio (hanya baca library skill dan lapor masalah skill); satu worker bisa dicoba dulu dengan Approve each update.
 - Worker 0.25.0 menyimpan workspace tugas Muse (out/, measure/, keep/) ke portal sebagai agent-workspace.json, dan revisi berikutnya mendapatkannya kembali (out/ dan measure/ di in/workspace/, keep/ kembali di keep/), jadi revisi mengedit versi sebelumnya, bukan membuat ulang dari nol. Worker lama tetap berjalan seperti biasa.
+- Worker 0.26.0 menambah `hermes-ask` dan `hermes-answer` di tools/venstudio: Muse bisa bertanya ke Hermes lewat portal (kunci Hermes tetap di portal). Pertanyaan dapat tiket, jawaban diambil dengan polling; kalau Hermes sibuk, tiket menunggu dan alasannya ditampilkan. Jawaban hanya saran (data), bukan perintah atau izin. Worker lama tidak berubah.
 - Owner memilih mode di **Workers → Worker updates**: Automatic (bawaan), Approve each update, atau Off.
 - Yang perlu owner lakukan: **sekali saja** kirim pesan "Manual update" (ada di kartu worker di halaman
   Workers, beserta sha256 install.sh) ke akun Muse. Setelah itu tidak perlu apa-apa lagi; agen Muse tidak perlu
@@ -220,6 +221,19 @@ delivered by this mechanism like any release; no manifest file is added. On an `
 completes with the questions in its result and needs no `result.json`; the file is never uploaded. Other tasks are
 unchanged. The claim is not version gated: an older worker that takes a facade job treats it as a plain thinking task,
 and the portal refuses new Muse tasks with 503 while no ready worker is at 0.23.0 or later.
+
+## Worker 0.26.0
+
+0.26.0 (Muse asks Hermes, `docs/muse-bridge.md` "Asking Hermes") is delivered by this mechanism; no manifest file is
+added. On an agent-task with a bridge, `tools/venstudio` gets `hermes-ask "<question>" [--context-file <path>]` (prints a
+ticket at once) and `hermes-answer <ticket> [--wait <sec>]` (polls every 5 s, at most 120 s), and `TASK.md` an "Asking
+Hermes" section after "Hermes skills". The worker reports the capability `hermes-ask` only with
+`VENSTUDIO_AGENT_TASKS=1` and after the same local bridge self-check as `hermes-skills`. A task without the capability
+gets the same `TASK.md` as 0.25.0. Older workers are unchanged, and the portal refuses ask calls from a worker without
+the capability.
+
+To try it on one worker first: set **Approve each update**, approve v0.26.0 on one worker card, run a Muse task that
+asks Hermes something, then **Approve all**.
 
 ## Worker 0.25.0
 

@@ -74,6 +74,9 @@ export const FACADE_EVENT_KINDS = [
   "task.cancelled",
   "task.superseded",
   "task.replied",
+  // Muse asks Hermes (worker 0.26.0, migration 0032): the ask and its outcome, on the task thread.
+  "task.hermes_asked",
+  "task.hermes_answered",
 ] as const;
 export type FacadeEventKind = (typeof FACADE_EVENT_KINDS)[number];
 

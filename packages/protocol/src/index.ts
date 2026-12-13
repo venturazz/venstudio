@@ -75,6 +75,11 @@ export type Capability =
    */
   | "run-workspace"
   /**
+   * The worker's studio bridge has hermes-ask and hermes-answer: a Muse task asks Hermes a question through the portal,
+   * which relays it server-side and stores the answer for the task to poll. Worker 0.26.0+.
+   */
+  | "hermes-ask"
+  /**
    * A style pack this worker installed (style-packs.json) and whose renderer probe passed here, at exactly this
    * version: `pack:<id>@<version>`. Worker 0.9.0+. The portal queues a render of a pack under this capability.
    */
@@ -108,6 +113,7 @@ export const CAPABILITIES: readonly Capability[] = [
   "manim",
   "hermes-skills",
   "run-workspace",
+  "hermes-ask",
 ];
 
 /**
@@ -144,7 +150,7 @@ export interface EnrollResponse {
 }
 
 /** Latest worker release. Workers older than this are shown as out of date in the portal. */
-export const WORKER_VERSION = "0.25.0";
+export const WORKER_VERSION = "0.26.0";
 
 export interface ClaimRequest {
   capabilities: Capability[];
