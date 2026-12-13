@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -23,7 +23,7 @@ after(() => {
   for (const d of dirs) rmSync(d, { recursive: true, force: true });
 });
 
-function sandbox(opts: { noUser?: boolean; owner?: string } = {}) {
+function sandbox(opts: { noUser?: boolean; owner?: string; noChown?: boolean } = {}) {
   const root = mkdtempSync(path.join(tmpdir(), "vs-install-"));
   dirs.push(root);
   const stubs = path.join(root, "stubs");
@@ -43,9 +43,23 @@ function sandbox(opts: { noUser?: boolean; owner?: string } = {}) {
   stub(stubs, "id", 'if [ "$1" = "-u" ]; then\n  if [ -n "${2:-}" ]; then [ -n "${STUB_NO_USER:-}" ] && exit 1; exit 0; fi\n  echo 0; exit 0\nfi\necho root\n');
   stub(stubs, "getent", 'echo "vstest:x:4242:4242::${VSHOME}:/bin/bash"\n');
   stub(stubs, "useradd", 'echo "useradd $*" >> "$ACTIONS"\n');
-  stub(stubs, "chown", 'echo "chown $*" >> "$ACTIONS"\n');
-  stub(stubs, "npx", "exit 0\n");
-  stub(stubs, "stat", 'if [ "$1" = "-c" ] && [ "$2" = "%U" ]; then echo "${STUB_OWNER:-root}"; exit 0; fi\nexec /usr/bin/stat "$@"\n');
+  // The ownership check (0.23.1) chowns a scratch file and reads its uid back: it works unless STUB_NO_CHOWN is set
+  // (an overlay home, where chown says "Operation not permitted").
+  stub(
+    stubs,
+    "chown",
+    'case "$*" in *venstudio-chown-probe*) echo "chown-probe" >> "$ACTIONS"; [ -n "${STUB_NO_CHOWN:-}" ] && { echo "chown: Operation not permitted" >&2; exit 1; }; exit 0 ;; esac\necho "chown $*" >> "$ACTIONS"\n',
+  );
+  stub(stubs, "npx", 'echo "npx $*" >> "$ACTIONS"\nexit 0\n');
+  stub(
+    stubs,
+    "stat",
+    'if [ "$1" = "-c" ] && [ "$2" = "%U" ]; then echo "${STUB_OWNER:-root}"; exit 0; fi\n' +
+      'if [ "$1" = "-c" ] && [ "$2" = "%u" ]; then case "$3" in *venstudio-chown-probe*) [ -n "${STUB_NO_CHOWN:-}" ] && echo 0 || echo 65534; exit 0 ;; esac; fi\n' +
+      'exec /usr/bin/stat "$@"\n',
+  );
+  // Not every test machine has hostname(1) (the installer's default --name).
+  stub(stubs, "hostname", "echo vs-test-host\n");
   // The hand-off itself: log it, then run the command with a PATH whose id reports an ordinary account, so a script that
   // hands off again would loop here instead of passing silently.
   stub(
@@ -76,6 +90,7 @@ function sandbox(opts: { noUser?: boolean; owner?: string } = {}) {
     VSHOME: home,
     ...(opts.noUser ? { STUB_NO_USER: "1" } : {}),
     ...(opts.owner ? { STUB_OWNER: opts.owner } : {}),
+    ...(opts.noChown ? { STUB_NO_CHOWN: "1" } : {}),
   };
   return {
     root,
@@ -98,6 +113,15 @@ function sandbox(opts: { noUser?: boolean; owner?: string } = {}) {
         server.close();
       }
     },
+    /** Like install, but resolves with the exit code instead of rejecting on a non-zero one. */
+    async installStatus(args: string[]) {
+      try {
+        return { code: 0, ...(await this.install(args)) };
+      } catch (err) {
+        const e = err as { code?: number; stdout?: string; stderr?: string };
+        return { code: e.code ?? -1, stdout: e.stdout ?? "", stderr: e.stderr ?? "", actions: readFileSync(actions, "utf8") };
+      }
+    },
   };
 }
 
@@ -109,6 +133,7 @@ test("started as root: creates the account, hands over the worker directory and 
   assert.match(r.stdout, /chromium system libraries: installed/);
   // the account, then both the worker directory and the fetched copy of the script
   assert.match(r.actions, /useradd -m -s \/bin\/bash vstest/);
+  assert.ok(r.actions.indexOf("chown-probe") >= 0 && r.actions.indexOf("chown-probe") < r.actions.indexOf("useradd"), "ownership is checked before the account is made");
   assert.match(r.actions, new RegExp(`chown -R vstest: ${box.home}`));
   // the fetched copy of the script is handed over too, so the account can run it
   assert.equal((r.actions.match(/chown -R vstest:/g) ?? []).length, 2, r.actions);
@@ -171,4 +196,59 @@ test("the generated run.sh hands a root start off to the service account", () =>
   // the hand-off happened once, and the worker then ran as the account (run.sh sends its output to the log)
   assert.equal((actions.match(/runuser -u/g) ?? []).length, 1, actions);
   assert.match(readFileSync(path.join(box.home, "logs", "worker.log"), "utf8"), /NODE-RAN .*venstudio-worker\.ts hold/);
+});
+test("started as root where ownership cannot change (overlay home): stops before the account, apt or chown", async () => {
+  const box = sandbox({ noUser: true, noChown: true });
+  writeFileSync(path.join(box.root, "install.sh"), SCRIPT);
+  mkdirSync(box.home, { recursive: true });
+  const r = await box.installStatus(["--user", "vstest", "--with-remotion", "--mode", "hold", "--code", "C3"]);
+  assert.equal(r.code, 3, r.stderr);
+  assert.match(r.stderr, /this filesystem does not allow handing the worker directory to another account \(overlay home\)/);
+  assert.match(r.stderr, /Nothing was changed on this machine/);
+  assert.match(r.stderr, /--stay-root \(root-worker mode: no account and no chown; enrollment and config are kept/);
+  assert.match(r.actions, /chown-probe/);
+  for (const never of [/useradd/, /chown -R/, /runuser/, /npx/]) assert.doesNotMatch(r.actions, never, r.actions);
+  assert.deepEqual(readdirSync(box.home), [], "the scratch file is removed");
+});
+
+test("an enrolled install with the update key pinned says self-update is its update path", async () => {
+  const box = sandbox({ noChown: true });
+  writeFileSync(path.join(box.root, "install.sh"), SCRIPT);
+  mkdirSync(box.home, { recursive: true });
+  const config = JSON.stringify({ portalUrl: "http://x", token: "t", workerId: "w", name: "Muse_01", updateKey: "k" });
+  writeFileSync(path.join(box.home, "config.json"), config);
+  const r = await box.installStatus(["--mode", "hold"]);
+  assert.match(r.stdout, /enrolled and has the update key pinned: signed self-update is its update path .*manual reinstall is not needed/);
+  assert.equal(r.code, 3);
+  assert.match(r.stderr, /already enrolled with the update key pinned: keep the existing install\. Self-update keeps working; no reinstall is needed\./);
+  assert.equal(readFileSync(path.join(box.home, "config.json"), "utf8"), config, "config.json is untouched");
+});
+
+test("a root-worker run.sh (--stay-root) runs the worker as root without a hand-off", () => {
+  const box = sandbox();
+  const start = SCRIPT.indexOf('cat > "$HOME_DIR/run.sh" <<EOF\n') + 'cat > "$HOME_DIR/run.sh" <<EOF\n'.length;
+  const end = SCRIPT.indexOf("\nEOF\n", start);
+  const body = SCRIPT.slice(start, end)
+    .replaceAll("$HOME_DIR", box.home)
+    .replaceAll("$NODE_BIN", path.join(box.home, "bin", "node"))
+    .replaceAll("$FFMPEG_BIN", path.join(box.home, "bin", "ffmpeg"))
+    .replaceAll("$MODE", "hold")
+    .replaceAll("$SERVICE_USER", "root")
+    .replaceAll("${NO_PROVISION}", "0")
+    .replaceAll("$NO_PROVISION", "0")
+    .replaceAll("\\$", "$");
+  mkdirSync(path.join(box.home, "logs"), { recursive: true });
+  mkdirSync(path.join(box.home, "bin"), { recursive: true });
+  writeFileSync(path.join(box.home, "bin", "node"), '#!/bin/sh\necho NODE-RAN "$@"\n');
+  chmodSync(path.join(box.home, "bin", "node"), 0o755);
+  const runsh = path.join(box.home, "run.sh");
+  writeFileSync(runsh, body);
+  const env: NodeJS.ProcessEnv = { ...box.env };
+  delete env.VENSTUDIO_SERVICE_USER;
+  const r = spawnSync("bash", [runsh, "hold"], { env, encoding: "utf8", timeout: 20_000 });
+  assert.equal(r.status, 0, r.stderr);
+  assert.doesNotMatch(readFileSync(box.actions, "utf8"), /runuser/, "no hand-off to root itself (it would loop)");
+  const log = readFileSync(path.join(box.home, "logs", "worker.log"), "utf8");
+  assert.match(log, /NODE-RAN .*venstudio-worker\.ts hold/);
+  assert.doesNotMatch(log, /no service account/);
 });

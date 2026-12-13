@@ -41,6 +41,13 @@ test("environments are counted and a failing one turns the worker to a warning",
   assert.equal(summarizeWorker({ ...base, presence: "offline", environments: [{ status: "failed" }] }).tone, "danger");
 });
 
+test("worker 0.23.1: skipped (unsupported) environments are shown but never count as failing", () => {
+  const s = summarizeWorker({ ...base, environments: [{ status: "ready" }, { status: "unsupported" }, { status: "unsupported" }] });
+  assert.ok(s.facts.includes("environments: 1 ready, 2 skipped on this worker"), JSON.stringify(s.facts));
+  assert.equal(s.tone, "ok");
+  assert.equal(s.action, "");
+});
+
 test("a missing renderer is stated; draining and revoked are explicit", () => {
   assert.ok(summarizeWorker({ ...base, hasRenderer: false }).facts.includes("no Remotion renderer"));
   const d = summarizeWorker({ ...base, status: "draining" });

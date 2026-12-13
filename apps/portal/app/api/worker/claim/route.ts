@@ -28,7 +28,8 @@ const schema = z.object({
       z.object({
         id: z.string().regex(/^[a-z0-9][a-z0-9-]{1,62}$/),
         version: z.string().regex(/^\d{1,6}\.\d{1,6}\.\d{1,6}$/),
-        status: z.enum(["installing", "ready", "failed"]),
+        // "unsupported" (worker 0.23.1+): skipped on this worker (it runs as root), not retried.
+        status: z.enum(["installing", "ready", "failed", "unsupported"]),
         detail: z.string().max(500),
         packs: z.array(z.string().max(80)).max(20),
         at: z.string().max(40),

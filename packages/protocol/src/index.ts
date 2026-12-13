@@ -132,7 +132,7 @@ export interface EnrollResponse {
 }
 
 /** Latest worker release. Workers older than this are shown as out of date in the portal. */
-export const WORKER_VERSION = "0.23.0";
+export const WORKER_VERSION = "0.23.1";
 
 export interface ClaimRequest {
   capabilities: Capability[];
@@ -146,11 +146,14 @@ export interface ClaimRequest {
   environments?: EnvironmentReport[];
 }
 
-/** One environment on a worker: installing, ready (its probe passed; also reported as env:<id>@<version>) or failed. */
+/**
+ * One environment on a worker: installing, ready (its probe passed; also reported as env:<id>@<version>), failed, or
+ * unsupported (worker 0.23.1+: this worker cannot install it, e.g. it runs as root, so it is skipped and not retried).
+ */
 export interface EnvironmentReport {
   id: string;
   version: string;
-  status: "installing" | "ready" | "failed";
+  status: "installing" | "ready" | "failed" | "unsupported";
   /** Why it failed, or what it is doing. */
   detail: string;
   /** The packs that use it, as <id>@<version>. */

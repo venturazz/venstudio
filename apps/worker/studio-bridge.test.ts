@@ -46,8 +46,8 @@ async function home(t: { after: (fn: () => Promise<void> | void) => void }) {
   return h;
 }
 
-test("the worker is 0.23.0", () => {
-  assert.equal(VERSION, "0.23.0");
+test("the worker is 0.23.1", () => {
+  assert.equal(VERSION, "0.23.1");
 });
 
 test("hold stays online 59 minutes by default (and the help says so)", async () => {

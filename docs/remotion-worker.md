@@ -72,6 +72,13 @@ packs while its twin has `remotion-2d` and the html packs.
 running the worker, so an older root crontab keeps its capabilities after the installer has created the account. If the
 account is missing, it says so in `logs/worker.log` instead of silently dropping them.
 
+Some machines cannot hand the directory over at all: on an overlay home (Muse_01's `/home/hatch`), `chown` fails with
+"Operation not permitted" even as root. From worker 0.23.1 `install.sh`, started as root, checks that on a scratch file
+first and stops before it creates an account, installs system libraries or changes ownership. Such a worker stays root
+(`--stay-root`, root-worker mode: no account, no `chown`, enrollment and config kept); its environments are recorded as
+`unsupported` and skipped, not retried, and the looks that need them render on another worker. Self-update keeps
+working there; no reinstall is needed to update it.
+
 Check which account actually runs the worker:
 
 ```bash

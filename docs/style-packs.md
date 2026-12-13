@@ -94,7 +94,13 @@ render argv. The guide written for Hermes is [docs/hermes-handover.md in venstud
    jobs, in the background, it installs each environment into `<home>/envs/<id>@<version>/` (never as root; a disk
    check first; downloads verified; archives checked against traversal and symlinks; a manifest of installed files),
    runs the probe, and only then reports `env:<id>@<version>` and the pack's `pack:<id>@<version>`. A failure is
-   recorded with its reason and tried again after 5 min, doubling up to 6 h; it never blocks other jobs. An older
+   recorded with its reason and tried again after 5 min, doubling up to 6 h; it never blocks other jobs. A worker that
+   runs as root refuses every install; from 0.23.1 that is recorded as `unsupported` ("refused to install as root;
+   skipped for this worker", `nextAttemptAt: 0`) with the uid and worker id it was decided for, and it is not tried
+   again until the uid, the worker or the recipe changes. Older `failed` root refusals migrate to `unsupported` on the
+   first run of 0.23.1. An unsupported environment is never ready, so its packs are not advertised and the portal
+   routes their jobs to other workers; the Workers page shows it as "skipped on this worker (runs as root)", not as a
+   failure. An older
    version of an environment is removed once a newer one passed and no installed pack uses it. Each claim carries the
    environments' statuses (`environments`, stored in `workers.environments`, migration 0021).
 5. A render of a command pack runs the pack's argv with substitutions from a closed set, cwd its scratch folder, a

@@ -44,8 +44,12 @@ export function summarizeWorker(w: WorkerSummaryInput): WorkerSummary {
   const failed = w.environments.filter((e) => e.status === "failed").length;
   const installing = w.environments.filter((e) => e.status === "installing").length;
   const ready = w.environments.filter((e) => e.status === "ready").length;
+  // "unsupported" (worker 0.23.1+): skipped on this worker on purpose (it runs as root). Shown, never counted as failing.
+  const skipped = w.environments.filter((e) => e.status === "unsupported").length;
   if (w.environments.length > 0) {
-    facts.push(`environments: ${[ready ? `${ready} ready` : "", installing ? `${installing} installing` : "", failed ? `${failed} failing` : ""].filter(Boolean).join(", ")}`);
+    facts.push(
+      `environments: ${[ready ? `${ready} ready` : "", installing ? `${installing} installing` : "", failed ? `${failed} failing` : "", skipped ? `${skipped} skipped on this worker` : ""].filter(Boolean).join(", ")}`,
+    );
   }
   if (!w.hasRenderer) facts.push("no Remotion renderer");
   let state: string;

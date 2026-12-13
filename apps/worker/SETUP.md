@@ -70,7 +70,12 @@ runs every queued job and exits when the queue is empty.
   switches back by itself if the new version fails. The owner chooses Automatic, Approve each update or Off under
   **Workers**. Details: `docs/worker-updates.md` in the repository.
 - Manual (fallback, and once for workers older than 0.8.0): run the install commands again without `--code`; the
-  enrollment is kept and the update key is pinned.
+  enrollment is kept and the update key is pinned. A worker that is enrolled with the update key pinned does not need
+  this to update: `install.sh` says so when it finds such a `config.json`.
+- Root and overlay homes (0.23.1): started as root, `install.sh` hands the worker folder to an ordinary account. Where
+  the filesystem cannot change ownership (an overlay home), it stops before changing anything and says so. Keep the
+  existing install, or run it with `--stay-root` (root-worker mode: no account, no `chown`, enrollment and config
+  kept). A root worker skips the environments (shown as skipped on the Workers page) and does not retry them.
 - Remove: revoke the worker in the portal, delete the scheduled task, then `rm -rf /home/hatch/venstudio`.
 
 ## Job types and optional environment (worker 0.8.0)

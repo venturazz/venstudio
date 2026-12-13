@@ -469,11 +469,14 @@ export function envCapability(env: Pick<PackEnvironment, "id" | "version">): str
 export const SKILL_CAPABILITY_RE = /^skill:[a-z0-9][a-z0-9-]{1,62}@\d{1,6}\.\d{1,6}\.\d{1,6}$/;
 export const ENV_CAPABILITY_RE = /^env:[a-z0-9][a-z0-9-]{1,62}@\d{1,6}\.\d{1,6}\.\d{1,6}$/;
 
-/** One environment as a worker reported it in its last claim (workers.environments). */
+/**
+ * One environment as a worker reported it in its last claim (workers.environments). "unsupported" (worker 0.23.1+): the
+ * worker cannot install it (it runs as root), skips it and does not retry; its packs are never advertised there.
+ */
 export interface WorkerEnvironment {
   id: string;
   version: string;
-  status: "installing" | "ready" | "failed";
+  status: "installing" | "ready" | "failed" | "unsupported";
   detail: string;
   packs: string[];
   at: string;
@@ -493,7 +496,7 @@ export function parseWorkerEnvironments(input: unknown): WorkerEnvironment[] {
   if (!Array.isArray(raw)) return [];
   return raw
     .filter(isRecord)
-    .filter((e) => ID_RE.test(str(e.id)) && SEMVER_RE.test(str(e.version)) && ["installing", "ready", "failed"].includes(str(e.status)))
+    .filter((e) => ID_RE.test(str(e.id)) && SEMVER_RE.test(str(e.version)) && ["installing", "ready", "failed", "unsupported"].includes(str(e.status)))
     .slice(0, 50)
     .map((e) => ({
       id: str(e.id),
@@ -506,12 +509,22 @@ export function parseWorkerEnvironments(input: unknown): WorkerEnvironment[] {
 }
 
 /** One line per environment on the Workers page: its capability, its status and why, and the packs that use it. Pure. */
-export function workerEnvironmentLabel(e: WorkerEnvironment): { tone: "ok" | "warn" | "danger"; text: string } {
+export function workerEnvironmentLabel(e: WorkerEnvironment): { tone: "ok" | "warn" | "danger" | "neutral"; badge: string; text: string } {
   const cap = `env:${e.id}@${e.version}`;
   const packs = e.packs.length > 0 ? ` (for ${e.packs.join(", ")})` : "";
-  if (e.status === "ready") return { tone: "ok", text: `${cap}: ready, probe passed${packs}` };
-  if (e.status === "installing") return { tone: "warn", text: `${cap}: installing…${packs}` };
-  return { tone: "danger", text: `${cap}: failed: ${e.detail || "no reason given"}${packs}` };
+  if (e.status === "ready") return { tone: "ok", badge: "ready", text: `${cap}: ready, probe passed${packs}` };
+  if (e.status === "installing") return { tone: "warn", badge: "installing", text: `${cap}: installing…${packs}` };
+  // Not a failure: the worker cannot install it at all, so it skips it and its packs go to other workers.
+  if (e.status === "unsupported") {
+    const why = isRootRefusalDetail(e.detail) ? "runs as root" : e.detail || "not supported here";
+    return { tone: "neutral", badge: "skipped", text: `${cap}: skipped on this worker (${why})${packs}` };
+  }
+  return { tone: "danger", badge: "failed", text: `${cap}: failed: ${e.detail || "no reason given"}${packs}` };
+}
+
+/** The detail a worker gives an environment it refuses to install as root (any version). Pure. */
+export function isRootRefusalDetail(detail: string): boolean {
+  return detail.startsWith("refused to install as root");
 }
 
 /**
@@ -535,6 +548,9 @@ export function environmentLine(pack: Pick<StylePack, "environment"> | null | un
   if (installing) return { state: "installing", text: `${cap}: installing… on ${installing.w.name}` };
   const failed = of("failed");
   if (failed) return { state: "failed", text: `${cap}: failed on ${failed.w.name}: ${failed.e.detail || "no reason given"}` };
+  // Skipped on purpose (worker 0.23.1+, e.g. a root worker): not a failure, and no worker has it.
+  const skipped = of("unsupported");
+  if (skipped) return { state: "none", text: `No worker has ${cap}: skipped on ${skipped.w.name} (${isRootRefusalDetail(skipped.e.detail) ? "runs as root" : skipped.e.detail || "not supported there"})` };
   return { state: "none", text: `No worker has ${cap} yet (workers 0.12.0+ install it after their next signed update)` };
 }
 
