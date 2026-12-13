@@ -445,13 +445,47 @@ export function decidePublishRate(publishedLastHour: number): SkillDecision {
   return publishedLastHour >= PUBLISH_LIMITS.perKeyHour ? { ok: false, status: 429, error: `This key published ${PUBLISH_LIMITS.perKeyHour} versions in the last hour. Wait and try again.` } : { ok: true };
 }
 
-/** Versions of one id, newest first. `published` may hold every id; ties keep their order. */
+/**
+ * Semver order of two versions: < 0 when a is lower. major.minor.patch first, then a release above any pre-release of
+ * the same core, then the pre-release identifiers (numbers below words, numbers by value). Two auto versions
+ * (0.0.0-sha.<hex>) have no order of their own, and neither does a version this does not parse: both give 0, so the
+ * caller falls back to publish time. Pure.
+ */
+export function compareSemver(a: string, b: string): number {
+  const parse = (v: string) => {
+    const m = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9a-z.-]+))?$/.exec(v);
+    return m ? { core: [Number(m[1]), Number(m[2]), Number(m[3])], pre: m[4] ? m[4].split(".") : [] } : null;
+  };
+  const x = parse(a);
+  const y = parse(b);
+  if (!x || !y) return 0;
+  for (let i = 0; i < 3; i++) if (x.core[i] !== y.core[i]) return (x.core[i] as number) - (y.core[i] as number);
+  if (x.pre.length === 0 || y.pre.length === 0) return y.pre.length - x.pre.length;
+  if (x.pre[0] === "sha" && y.pre[0] === "sha") return 0;
+  for (let i = 0; i < Math.min(x.pre.length, y.pre.length); i++) {
+    const p = x.pre[i] as string;
+    const q = y.pre[i] as string;
+    if (p === q) continue;
+    const pn = /^\d+$/.test(p);
+    const qn = /^\d+$/.test(q);
+    if (pn && qn) return Number(p) - Number(q);
+    if (pn !== qn) return pn ? -1 : 1;
+    return p < q ? -1 : 1;
+  }
+  return x.pre.length - y.pre.length;
+}
+
+/**
+ * Versions of one id, newest first: the highest semver, so a 1.0.1 hotfix published after 2.0.0 does not become what
+ * an unpinned read serves. Versions semver cannot order (two auto versions) go by publish time, newest first.
+ * `published` may hold every id; ties keep their order.
+ */
 export function publishedVersionsOf(published: readonly PublishedSkill[], id: string): PublishedSkill[] {
   const want = id.toLowerCase();
   return published
     .map((p, i) => ({ p, i }))
     .filter((x) => x.p.id === want)
-    .sort((a, b) => (a.p.createdAt < b.p.createdAt ? 1 : a.p.createdAt > b.p.createdAt ? -1 : a.i - b.i))
+    .sort((a, b) => compareSemver(b.p.version, a.p.version) || (a.p.createdAt < b.p.createdAt ? 1 : a.p.createdAt > b.p.createdAt ? -1 : a.i - b.i))
     .map((x) => x.p);
 }
 
@@ -486,15 +520,32 @@ export function validatePublishedListArgs(raw: unknown): { ok: true; value: Publ
   return issues.length > 0 ? { ok: false, issues } : { ok: true, value: { ...(id ? { id } : {}), limit } };
 }
 
-/** The skills_published_list answer: one entry per id (latest first in id order), or every version of one id. No file text. */
-export function publishedListBody(published: readonly PublishedSkill[], args: PublishedListArgs): Record<string, unknown> {
+/** The note on a published id that the studio library now also has: the library wins, so Muse does not read it. */
+export const SHADOWED_NOTE = "The studio library now has a skill with this id, and Muse reads the library one. Publish yours under another id.";
+
+/**
+ * The skills_published_list answer: one entry per id (latest first in id order), or every version of one id. No file
+ * text. An id the library also has (venstudio-styles added it after the publish) is marked shadowed_by_library, so the
+ * clash is visible from both sides: publishSkill refuses a library id, and this shows a library id that came later.
+ */
+export function publishedListBody(published: readonly PublishedSkill[], args: PublishedListArgs, library: Library = { commit: null, skills: [] }): Record<string, unknown> {
   const meta = (p: PublishedSkill) => ({ version: p.version, sha256: p.sha256, files: p.files.length, bytes: p.bytes, published_at: p.createdAt, changelog: p.changelog.slice(0, 500) });
+  const shadow = (id: string) => (library.skills.some((s) => s.id === id) ? { shadowed_by_library: true, shadow_note: SHADOWED_NOTE } : {});
   if (args.id) {
     const vs = publishedVersionsOf(published, args.id).slice(0, args.limit);
-    return { ok: true, id: args.id, versions: vs.map(meta), count: vs.length, note: vs.length === 0 ? `Nothing is published as ${args.id}.` : "Newest first. Muse reads the newest one unless a task pins another." };
+    return {
+      ok: true,
+      id: args.id,
+      versions: vs.map(meta),
+      count: vs.length,
+      ...shadow(args.id.toLowerCase()),
+      note: vs.length === 0 ? `Nothing is published as ${args.id}.` : "Highest version first. Muse reads that one unless a task pins another.",
+    };
   }
-  const skills = latestPublished(published).slice(0, args.limit).map((x) => ({ id: x.latest.id, description: x.latest.description.slice(0, 300), latest: meta(x.latest), versions: x.versions }));
-  return { ok: true, skills, count: skills.length, note: "What Muse can read from your publishes. Search, get and versions show these first." };
+  const skills = latestPublished(published)
+    .slice(0, args.limit)
+    .map((x) => ({ id: x.latest.id, description: x.latest.description.slice(0, 300), latest: meta(x.latest), versions: x.versions, ...shadow(x.latest.id) }));
+  return { ok: true, skills, count: skills.length, note: "What Muse can read from your publishes. Get and versions read the studio library first, then these; an id in both is shadowed_by_library." };
 }
 
 // ---------------------------------------------------------------------------------------------------------------

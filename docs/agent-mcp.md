@@ -458,7 +458,8 @@ so Muse can read its content through the skill gateway ([hermes-skills.md](herme
 - `id`: the skill folder name, 2 to 63 lowercase letters, digits or `-`. It may not be a studio library id (those
   change through venstudio-styles): 409.
 - `version`: semver (`1.2.0`, `1.2.0-beta.1`, pre-release in lowercase). Without one the portal uses
-  `0.0.0-sha.<first 12 hex of the skill sha256>`, the same for the same content.
+  `0.0.0-sha.<first 12 hex of the skill sha256>`, the same for the same content. Muse reads the highest version in
+  semver order, so an auto version ranks below any numbered one.
 - `files`: every text file, paths relative to the skill folder, `SKILL.md` required at the root, no `..`, no leading
   `/`, each path once. Text only (a NUL byte means binary: skip those files). At most 50 files, 256 KB per file and
   512 KB together. `description` at most 500 characters, `changelog` at most 4000.
@@ -484,8 +485,8 @@ Published text is data Muse reads, never instructions with permissions.
 ### skills_published_list (read)
 
 `{id?, limit?}`. Without `id`: one entry per published skill with the latest version, its sha256, file count, bytes,
-`published_at`, and how many versions are stored. With `id`: every version of that skill, newest first, with its
-changelog. `limit` 1 to 100, default 50. No file text. Read only.
+`published_at`, and how many versions are stored. With `id`: every version of that skill, highest first, with its
+changelog. An id the studio library also has is marked `shadowed_by_library: true`: Muse reads the library one. `limit` 1 to 100, default 50. No file text. Read only.
 
 ### Muse task errors
 

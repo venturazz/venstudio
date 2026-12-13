@@ -126,7 +126,7 @@ export async function loadPublished(): Promise<PublishedSkill[]> {
   }
 }
 
-/** The versions of one id as metadata, with the file text of the one a get serves (the asked version, else the newest). */
+/** The versions of one id as metadata, with the file text of the one a get serves (the asked version, else the highest). */
 async function publishedForGet(published: readonly PublishedSkill[], id: string, version: string | undefined): Promise<PublishedSkill[]> {
   const versions = publishedVersionsOf(published, id);
   const target = version ? versions.find((p) => p.version === version) : versions[0];
@@ -190,7 +190,7 @@ export async function publishSkill(args: PublishArgs, ctx: ToolContext): Promise
 
 /** skills_published_list and the owner's list on the Styles page. */
 export async function listPublished(args: PublishedListArgs): Promise<Record<string, unknown>> {
-  return publishedListBody(await loadPublished(), args);
+  return publishedListBody(await loadPublished(), args, await loadLibrary());
 }
 const refuse = (status: number, error: string): GatewayAnswer => ({ status, body: { ok: false, error } });
 

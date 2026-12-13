@@ -11,6 +11,7 @@ import {
   HERMES_ASK_KIND,
   HERMES_ASK_LIMITS,
   HERMES_ASK_RETRIES,
+  ASK_THREAD_LIMITS,
   answerView,
   askEventLine,
   askFailureText,
@@ -18,6 +19,7 @@ import {
   busyOutcome,
   clockUtc,
   decideAskAccess,
+  earlierAsksForPrompt,
   decideAskRate,
   hermesAskMessages,
   parseAnswerArgs,
@@ -35,10 +37,12 @@ import {
  * picture in docs/muse-bridge.md "Asking Hermes".
  *
  * hermes-ask stores the question as a ticket and returns at once; the question goes to Hermes in the background through
- * hermes-json.ts hermesText, the only place that holds the Hermes key, inside the shared gate. A busy Hermes puts the
- * ticket back to queued with busy_until; the next hermes-answer poll after that time starts it again, as it does for a
- * ticket a portal restart left behind. Every query is scoped by the job the bridge token belongs to, so a task only
- * ever reads its own tickets.
+ * hermes-json.ts hermesText, the only place that holds the Hermes key, inside the shared gate. A busy Hermes (rate
+ * limited, or the gate full) puts the ticket back to queued with busy_until; the next hermes-answer poll after that time
+ * starts it again, as it does for a ticket a portal restart left behind. A slow Hermes (it took the question and did
+ * not finish in time) fails the ticket, so the same question never runs twice. Each ask carries the earlier answered
+ * asks of the same job, facade task or run, so Hermes can follow on. Every query is scoped by the job the bridge token
+ * belongs to, so a task only ever reads its own tickets.
  */
 
 type Answer = { status: number; body: Record<string, unknown> };
@@ -155,7 +159,19 @@ export async function processAsk(id: string): Promise<void> {
   const payload = asRecord(jobRow?.payload);
   const runId = (claimed.run_id as string | null) ?? null;
   const [run] = runId ? await sql`SELECT code FROM pipeline_runs WHERE id = ${runId}` : [];
+  // The same task's earlier answers, newest first; earlierAsksForPrompt keeps what fits and puts them oldest first.
+  const earlierRows = await sql`
+    SELECT question, answer FROM hermes_asks
+    WHERE id <> ${id} AND status = 'answered' AND answer IS NOT NULL
+      AND created_at < (SELECT created_at FROM hermes_asks WHERE id = ${id})
+      AND (job_id = ${jobId}
+        OR (${taskId}::uuid IS NOT NULL AND facade_task_id = ${taskId}::uuid)
+        OR (${runId}::uuid IS NOT NULL AND run_id = ${runId}::uuid))
+    ORDER BY created_at DESC LIMIT ${ASK_THREAD_LIMITS.asks}
+  `;
+  const earlier = earlierAsksForPrompt(earlierRows.map((r) => ({ question: String(r.question), answer: String(r.answer) })));
   const messages = hermesAskMessages({
+    earlier,
     question: String(claimed.question),
     context: String(claimed.context ?? ""),
     job: {
@@ -176,20 +192,21 @@ export async function processAsk(id: string): Promise<void> {
     await sql`UPDATE hermes_asks SET status = 'answered', answer = ${answer}, error = NULL, busy_until = NULL, answered_at = now() WHERE id = ${id} AND status = 'asking'`;
     await addJobEvent(jobId, "info", `Hermes answered ${ticket} (${answer.length} characters)`);
     await taskEvent(taskId, "task.hermes_answered", jobId, { ticket, status: "answered", answer_chars: answer.length });
-    await audit({ workerId, action: "muse_bridge.hermes-ask.answered", target: jobId, detail: { ticket, attempts, answerChars: answer.length } });
+    await audit({ workerId, action: "muse_bridge.hermes-ask.answered", target: jobId, detail: { ticket, attempts, answerChars: answer.length, earlierAsks: earlier.length } });
     return;
   }
-  if (result.cause === "busy" && busyOutcome(attempts) === "queued") {
+  const slow = result.cause === "busy" && "slow" in result && result.slow !== undefined;
+  if (result.cause === "busy" && busyOutcome(attempts, slow) === "queued") {
     const until = result.busyUntil ?? new Date(Date.now() + 60_000);
     await sql`UPDATE hermes_asks SET status = 'queued', busy_until = ${until}, error = NULL WHERE id = ${id} AND status = 'asking'`;
     await addJobEvent(jobId, "warn", `Hermes is busy; ${ticket} waits until ${clockUtc(until)}`);
     return;
   }
-  const error = askFailureText(result.cause);
+  const error = askFailureText(slow ? "slow" : result.cause);
   await sql`UPDATE hermes_asks SET status = 'failed', error = ${error}, busy_until = NULL, answered_at = now() WHERE id = ${id} AND status = 'asking'`;
   await addJobEvent(jobId, "warn", `Hermes could not answer ${ticket}: ${error}`);
   await taskEvent(taskId, "task.hermes_answered", jobId, { ticket, status: "failed", error });
-  await audit({ workerId, action: "muse_bridge.hermes-ask.failed", target: jobId, detail: { ticket, attempts, cause: result.cause } });
+  await audit({ workerId, action: "muse_bridge.hermes-ask.failed", target: jobId, detail: { ticket, attempts, cause: slow ? "slow" : result.cause } });
 }
 
 /** hermes-answer: the ticket's state, for tickets of this job only. Starts a ticket again that nobody is working on. */

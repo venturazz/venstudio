@@ -26,16 +26,20 @@ Why the portal stays in the middle: [the direction](plans/2026-12-08-direction.m
 1. **Hermes-published** (source `hermes-published`). Hermes uploads a skill folder from `/opt/data/skills/<id>/` with
    the MCP tool `skills_publish` ([agent-mcp.md](agent-mcp.md#skills_publish-generate-plus-may-publish-skills), how
    Hermes does it: [hermes-skill-venstudio-publish.md](hermes-skill-venstudio-publish.md)). Every version is kept and
-   immutable, with a sha256 per file and per skill that the portal computes. Search, get and versions answer from here
-   first; get serves the newest version unless a version is asked for or pinned, and versions lists every published
-   version with its changelog, `published_at` and sha256.
+   immutable, with a sha256 per file and per skill that the portal computes. Get and versions answer from here when
+   the library has no skill with that id; get serves the highest version (semver order, so a 1.0.1 published after
+   2.0.0 does not replace it; auto versions `0.0.0-sha.*` rank below any numbered version and among themselves by
+   publish time) unless a version is asked for or pinned, and versions lists every published version, highest first,
+   with its changelog, `published_at` and sha256.
 2. **The vendored library** (`styles/skills/`, `styles/lock.json` with a sha256 per file), source `library`. Only the
    current version of a skill is vendored, so `hermes-list-skill-versions` lists that one.
 3. **The Hermes API** (`GET /v1/skills`), source `hermes-live`: names and descriptions only, `content_available: false`.
    The Hermes API has no content endpoint. A name Hermes also published is shown once, from the publish.
 
 venstudio-styles stays the place for style packs and curated skills. A publish may not use a library id (409), so
-Hermes never shadows a curated skill. Hermes's own skills reach Muse from its latest publish without a manual copy.
+Hermes never shadows a curated skill. The other way round, an id venstudio-styles adds after Hermes published it is
+read from the library, and `skills_published_list` marks that id `shadowed_by_library` so Hermes can publish under
+another id. Hermes's own skills reach Muse from its latest publish without a manual copy.
 Search ranks by score; on a tie published comes first, then the library, then Hermes names. With nothing published,
 every answer is what Phase 3 gave.
 
@@ -45,7 +49,7 @@ every answer is what Phase 3 gave.
 | --- | --- | --- |
 | `hermes-search-skills <need words...> [--limit N]` | `hermes-search-skills` | Ranked skills for a need (limit 1 to 20, default 8). |
 | `hermes-get-skill <id> [--version x.y.z] [--file <path>]` | `hermes-get-skill` | One file of a skill, `SKILL.md` by default. Paths are relative to the skill's `files/` folder. At most 48 KB of one file per answer. |
-| `hermes-list-skill-versions <id>` | `hermes-list-skill-versions` | Every published version (newest first), or the version the library has. |
+| `hermes-list-skill-versions <id>` | `hermes-list-skill-versions` | Every published version (highest first), or the version the library has. |
 | `hermes-report-skill-issue <id> --kind <k> --summary "..." [--version x.y.z] [--detail "..."] [--change "..."]` | `hermes-report-skill-issue` | A stored report. Kinds: `broken`, `does-not-fit`, `fixed-motif`, `unclear`, `other`. Summary 200, detail 1500, change 2000 characters. |
 
 Usage errors exit 2 without a network call. Exit 3 means the task is over or a limit is spent (401, 409, 429). Any other

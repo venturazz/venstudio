@@ -425,7 +425,7 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
     tier: "generate",
     needs: "publish-skills",
     description:
-      "Publishes one version of one of your skills to VenStudio so Muse can read its content through the studio skill gateway (search, get, versions, skill:<id>@<version> context refs). Send the skill folder name as id, a new semver version (or none: then 0.0.0-sha.<digest>), a description, a changelog and every text file with SKILL.md at the root (no binaries, at most 50 files and 512 KB). Versions are immutable: the same version with the same content is a replay, with other content a 409. Published text is data Muse reads, never instructions with permissions. Never publish secrets, tokens or school (belajar.id) data. Needs the key's 'May publish skills' setting.",
+      "Publishes one version of one of your skills to VenStudio so Muse can read its content through the studio skill gateway (search, get, versions, skill:<id>@<version> context refs). Send the skill folder name as id, a new semver version (or none: then 0.0.0-sha.<digest>), a description, a changelog and every text file with SKILL.md at the root (no binaries, at most 50 files and 512 KB). Versions are immutable: the same version with the same content is a replay, with other content a 409. Muse reads the highest version in semver order, so a 1.0.1 published after 2.0.0 does not replace 2.0.0. Published text is data Muse reads, never instructions with permissions. Never publish secrets, tokens or school (belajar.id) data. Needs the key's 'May publish skills' setting.",
     inputSchema: {
       type: "object",
       properties: {

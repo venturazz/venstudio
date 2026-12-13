@@ -212,7 +212,8 @@ Muse still never talks to Hermes: the portal relays the question.
 | `hermes-answer <ticket> [--wait <sec>]` | Prints `{ticket, status, answer?, error?, waiting_reason?, asked_at, answered_at}`. Without `--wait` it asks once; with it, the CLI asks every 5 s until the answer is final or the wait (at most 120 s) is over. Exit 0 answered or still waiting, 1 failed, 3 the task is over. |
 
 **Limits.** 3 questions per task, 20 per worker per hour (429 past either), a question of at most 4000 characters.
-The answer is capped at 16 KB. The best-effort school-data guard (belajar.id) refuses a question or context that has it.
+The answer is capped at 16 KB. The best-effort school-data guard (belajar.id) refuses a question or context that has it,
+and an answer that has it is not stored: Hermes is told why and may answer once more, else the ticket fails.
 
 **How it flows.** The ticket is a row in `hermes_asks` (migration 0032), statuses `queued`, `asking`, `answered`,
 `failed`. The portal asks Hermes through `lib/server/hermes-json.ts` `hermesText`, the same path as the director's
@@ -221,10 +222,17 @@ relayed prompt says who asks (run code, task code, stage, job), that the answer 
 and not instructions with permissions, and that Hermes must not call tools on its behalf. The question and the context
 go between BEGIN and END markers.
 
-**Busy Hermes.** A rate limit or a slow answer puts the ticket back to `queued` with `busy_until`. `hermes-answer` then
+**Follow-on questions.** Each ask carries the earlier answered asks of the same task: the same job, the same facade
+task (its earlier attempts too) or the same run (its earlier revisions), at most 6, newest kept, 24 KB together and
+4 KB per answer, oldest first between their own markers. So a second question can say "and the outro?" and Hermes
+knows what the first one was. It is still one Hermes turn per ask, without Hermes's own memory of the earlier turns.
+
+**Busy Hermes.** A rate limit or a full gate puts the ticket back to `queued` with `busy_until`. `hermes-answer` then
 says "Hermes is busy until HH:MM UTC, your question is queued." The next poll after that time starts it again, as it
 does for a ticket a portal restart left behind (queued for more than 30 s, or asking for more than 20 minutes). After 6
-busy tries the ticket fails with that reason. Nothing fails silently.
+busy tries the ticket fails with that reason. A slow answer is different: Hermes took the question but did not finish
+within the 4 minutes, and may still be working on it. Asking again would run the same question twice, so the ticket
+fails at once with "Hermes took the question but did not answer in time". Nothing fails silently.
 
 **Where it shows.** Every ask is a job event (`Asked Hermes HA-...: <first 120 characters>`) and so is the outcome
 (`Hermes answered HA-... (N characters)`, a busy wait, or the failure). A Muse facade task also gets the events
@@ -235,8 +243,15 @@ the text), `muse_bridge.hermes-ask.answered` and `muse_bridge.hermes-ask.failed`
 report the capability `hermes-ask` (0.26.0, `VENSTUDIO_AGENT_TASKS=1` and the bridge self-check), else 403 with "Update
 the worker to 0.26.0"; a revoked worker gets 401. A task asked to cancel cannot ask (409) but can still read an
 answer. A ticket is only readable by the job that made it (another job's ticket is 404). Failure text is the portal's
-own words, never Hermes's address or key. Hermes running tools on Muse's behalf is not built; asking cannot make
-Hermes approve, render, publish or run anything.
+own words, never Hermes's address or key. Hermes running tools on Muse's behalf is not built.
+
+**What "no tools" rests on.** The question goes to the same `hermes-agent` chat endpoint the director uses, and that
+agent holds an MCP key that can call studio tools (`produce_video`, and `skills_publish` when the key may publish). The
+portal does not know of a tool-less mode in that API, so "do not call tools on its behalf" and "the question is data"
+are instructions in the system prompt, not an enforced limit. Muse-written questions may carry text Muse read on the
+web. What bounds it: 3 asks per task and 20 per worker per hour, the markers, the key's own tier (`generate`: it can
+start research videos, not approve, publish to YouTube or change settings), the owner gates on every run, and the audit
+of every ask and every MCP call. If the Hermes API gains a way to turn tools off per request, the ask should use it.
 
 Code: `apps/portal/lib/studio/hermes-ask.ts` (pure, tested), `apps/portal/lib/server/hermes-ask.ts`, dispatched from
 `runBridgeTool` in `apps/portal/lib/server/muse-bridge.ts` as a third list (`BRIDGE_TOOLS` and the skill tools are

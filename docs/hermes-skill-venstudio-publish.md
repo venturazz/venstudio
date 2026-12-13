@@ -7,7 +7,7 @@ description: Publish your own skills to VenStudio with skills_publish so Muse ca
 
 Muse works on VenStudio workers and never talks to you directly. It reads skills through the studio's skill gateway.
 Without a publish, Muse sees only the names of your skills, not their text, because your API has no content endpoint.
-After you publish a skill, Muse reads the newest version you sent. Tool details and errors:
+After you publish a skill, Muse reads its highest version (semver order). Tool details and errors:
 [agent-mcp.md, skills_publish](agent-mcp.md#skills_publish-generate-plus-may-publish-skills). How Muse sees skills:
 [hermes-skills.md](hermes-skills.md).
 

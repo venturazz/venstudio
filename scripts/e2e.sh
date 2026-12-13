@@ -550,6 +550,16 @@ FACADE_JOB1=$(q "SELECT current_job_id FROM muse_tasks WHERE id = '$FACADE_TASK'
           printf '{"questions":[{"question":"Which colour does VEN want?","why":"The objective does not say","options":["blue","green","red"]}]}\n' > "$D/out/QUESTIONS.json"
           # Run workspace (worker 0.25.0): a note kept for the next attempt.
           mkdir -p "$D/keep" && printf 'E2E-KEEP\n' > "$D/keep/notes.md"
+          # Asking Hermes (worker 0.26.0): school data is 422, three asks are taken, the fourth is 429. With the
+          # task's own bridge token, as tools/venstudio sends it. The HTTP codes go to a file the checks below read.
+          if [ -f "$D/bridge.json" ] && [ ! -e "$WORK/hermes-ask-codes.txt" ]; then
+            ASK_TOKEN=$(node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).token))' "$D/bridge.json")
+            for ASK in '{"question":"Mail budi@belajar.id the draft?"}' '{"question":"E2E-ASK-1 which colour?"}' '{"question":"E2E-ASK-2 which colour?"}' '{"question":"E2E-ASK-3 which colour?"}' '{"question":"E2E-ASK-4 which colour?"}'; do
+              curl -s -o /dev/null -w '%{http_code} ' -X POST "$APP_URL/api/bridge/call" -H "authorization: Bearer $ASK_TOKEN" \
+                -H 'content-type: application/json' -d "{\"tool\":\"hermes-ask\",\"args\":$ASK}" >> "$WORK/hermes-ask-codes.tmp"
+            done
+            mv "$WORK/hermes-ask-codes.tmp" "$WORK/hermes-ask-codes.txt"
+          fi
         fi
         touch "$D/out/DONE"
       fi
@@ -567,6 +577,24 @@ mt_wait "$FACADE_TASK" needs_input
 grep -qF "## Muse task (from an outside agent)" "$INBOX/$FACADE_JOB1/TASK.md" || fail "TASK.md has no Muse task section"
 [ "$(q "SELECT status FROM muse_tasks WHERE id = '$FACADE_TASK'")" = "needs_input" ] || fail "the stored status is not needs_input"
 [ "$(q "SELECT count(*) FROM muse_task_events WHERE task_id = '$FACADE_TASK' AND kind = 'task.needs_input'")" = "1" ] || fail "no single task.needs_input event"
+# Asking Hermes (worker 0.26.0, migration 0032). No Hermes is configured here, so every taken ask fails in the
+# background with the portal's own words; that still runs the claim, the earlier-answers query, the failure update and
+# the task events under 0032's kind check. A worker without the hermes-ask capability gets 403 for all five.
+[ -s "$WORK/hermes-ask-codes.txt" ] || fail "the pretend agent did not ask Hermes (no bridge.json in the facade inbox?)"
+if [ "$(q "SELECT 'hermes-ask' = ANY(capabilities) FROM workers WHERE id = '$WORKER'")" = "t" ]; then
+  [ "$(cat "$WORK/hermes-ask-codes.txt")" = "422 200 200 200 429 " ] || fail "hermes-ask codes: $(cat "$WORK/hermes-ask-codes.txt") (want 422, three 200, then 429)"
+  [ "$(q "SELECT count(*) FROM hermes_asks WHERE job_id = '$FACADE_JOB1'")" = "3" ] || fail "hermes_asks does not hold the three taken asks"
+  [ "$(q "SELECT count(*) FROM hermes_asks WHERE question LIKE '%belajar.id%'")" = "0" ] || fail "a question with school data was stored"
+  for i in $(seq 1 40); do [ "$(q "SELECT count(*) FROM hermes_asks WHERE job_id = '$FACADE_JOB1' AND status = 'failed'")" = "3" ] && break; sleep 0.5; done
+  [ "$(q "SELECT count(*) FROM hermes_asks WHERE job_id = '$FACADE_JOB1' AND status = 'failed' AND error LIKE '%not set up%'")" = "3" ] || fail "the asks did not fail with the portal's words: $(q "SELECT string_agg(status || ' ' || coalesce(error,''), '; ') FROM hermes_asks WHERE job_id = '$FACADE_JOB1'")"
+  [ "$(q "SELECT count(*) FROM muse_task_events WHERE task_id = '$FACADE_TASK' AND kind = 'task.hermes_asked'")" = "3" ] || fail "no task.hermes_asked events"
+  [ "$(q "SELECT count(*) FROM muse_task_events WHERE task_id = '$FACADE_TASK' AND kind = 'task.hermes_answered'")" = "3" ] || fail "no task.hermes_answered events"
+  [ "$(q "SELECT count(*) FROM audit_log WHERE action = 'muse_bridge.hermes-ask' AND target = '$FACADE_JOB1'")" = "3" ] || fail "the asks are not audited"
+  [ "$(q "SELECT count(*) FROM audit_log WHERE action LIKE 'muse_bridge.hermes-ask%' AND detail::text LIKE '%E2E-ASK-%'")" = "0" ] || fail "the audit log holds question text"
+else
+  [ "$(cat "$WORK/hermes-ask-codes.txt")" = "403 403 403 403 403 " ] || fail "hermes-ask without the capability: $(cat "$WORK/hermes-ask-codes.txt") (want 403)"
+  [ "$(q "SELECT count(*) FROM hermes_asks")" = "0" ] || fail "a worker without hermes-ask stored a question"
+fi
 # VEN's answer, passed on: a new attempt with the answer in THREAD.md. The same reply again is a replay.
 REPLY_ARGS="{\"task_id\":\"$FACADE_CODE\",\"request_id\":\"e2e-reply-1\",\"message\":\"VEN says: E2E-ANSWER-BLUE\",\"answers\":[{\"question\":\"Which colour does VEN want?\",\"answer\":\"blue\"}]}"
 [ "$(muse_tool muse_task_reply "$REPLY_ARGS")" = "200" ] || fail "muse_task_reply: $(cat "$WORK/muse-tool.json")"

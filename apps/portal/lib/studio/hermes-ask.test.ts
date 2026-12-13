@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   ANSWER_UNTRUSTED_NOTE,
+  ASK_THREAD_LIMITS,
   HERMES_ASK_CAPABILITY,
   HERMES_ASK_KIND,
   HERMES_ASK_LIMITS,
@@ -21,6 +22,7 @@ import {
   capUtf8,
   decideAskAccess,
   decideAskRate,
+  earlierAsksForPrompt,
   hermesAskMessages,
   isHermesAskTool,
   parseAnswerArgs,
@@ -137,7 +139,7 @@ test("the job event holds the ticket and only the first 120 characters of the qu
 });
 
 test("failures are plain words, never an address or a key; busy waits until the tries run out", () => {
-  for (const c of ["auth", "content", "busy", "unreachable", "server", "client"]) {
+  for (const c of ["auth", "content", "busy", "slow", "unreachable", "server", "client"]) {
     const t = askFailureText(c);
     assert.doesNotMatch(t, /https?:|8642|Bearer|API_KEY/);
     assert.ok(t.length > 10);
@@ -203,4 +205,33 @@ test("the facade task thread knows the two ask events, and they do not change th
   });
   assert.equal(view.status, "working");
   assert.equal(view.message, step);
+});
+
+test("a slow answer fails the ticket at once, so the same question never runs twice (review v1)", () => {
+  assert.equal(busyOutcome(1, true), "failed");
+  assert.equal(busyOutcome(1, false), "queued");
+  assert.match(askFailureText("slow"), /not asked again/);
+});
+
+test("an answer with school data is not stored, and Hermes is told why (review v1)", () => {
+  const r = validateAskAnswer("Ask the student at budi@belajar.id for the draft.");
+  assert.ok(!r.ok && /school data/.test(r.issues.join(" ")));
+  assert.equal(validateAskAnswer("Use the school's public timetable.").ok, true);
+});
+
+test("earlier answers of the same task go with a new ask, oldest first, within the caps", () => {
+  const rows = Array.from({ length: 9 }, (_, i) => ({ question: `q${9 - i}`, answer: `a${9 - i}` }));
+  const kept = earlierAsksForPrompt(rows);
+  assert.equal(kept.length, ASK_THREAD_LIMITS.asks);
+  assert.deepEqual(kept.map((k) => k.question), ["q4", "q5", "q6", "q7", "q8", "q9"]);
+  const long = earlierAsksForPrompt([{ question: "new", answer: "x".repeat(10_000) }, ...Array.from({ length: 5 }, () => ({ question: "old", answer: "y".repeat(4000) }))]);
+  assert.ok(long.every((k) => Buffer.byteLength(k.answer, "utf8") <= ASK_THREAD_LIMITS.answerBytes));
+  assert.ok(long.reduce((n, k) => n + Buffer.byteLength(k.question + k.answer, "utf8"), 0) <= ASK_THREAD_LIMITS.bytes);
+  assert.equal(long.at(-1)!.question, "new", "the newest is kept when they do not all fit");
+  const m = hermesAskMessages({ question: "And the outro?", context: "", job: { id: "j" }, earlier: [{ question: "Which hook?", answer: "A question hook." }] });
+  assert.match(m[0]!.content, /earlier questions and your answers for the same task come first/);
+  assert.match(m[1]!.content, /BEGIN EARLIER QUESTIONS AND ANSWERS OF THIS TASK -----\nQuestion 1:\nWhich hook\?\nYour answer 1:\nA question hook\./);
+  assert.ok(m[1]!.content.indexOf("END EARLIER") < m[1]!.content.indexOf("BEGIN QUESTION"));
+  // Without earlier asks the prompt is exactly what it was.
+  assert.deepEqual(hermesAskMessages({ question: "q", context: "", job: { id: "j" }, earlier: [] }), hermesAskMessages({ question: "q", context: "", job: { id: "j" } }));
 });

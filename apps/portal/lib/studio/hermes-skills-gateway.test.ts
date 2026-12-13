@@ -29,6 +29,7 @@ import {
   validateSkillIssuesArgs,
   PUBLISH_LIMITS,
   autoVersion,
+  compareSemver,
   decidePublishRate,
   fileSha256,
   latestPublished,
@@ -37,6 +38,7 @@ import {
   publishDecision,
   publishIdClash,
   publishedListBody,
+  publishedVersionsOf,
   skillSha256,
   validatePublishedListArgs,
   type PublishedSkill,
@@ -534,4 +536,27 @@ test("skill context refs accept a published pre-release version and carry the pu
   };
   const ctx = JSON.parse(buildFacadeContext(base).files.find((f) => f.name === "CONTEXT.json")!.text);
   assert.deepEqual(ctx.pinned_skills, [pin]);
+});
+
+test("published versions go by semver, not by publish time: a 1.0.1 hotfix after 2.0.0 does not replace it (review v1)", () => {
+  const vs = [pub("web-tool", "2.0.0", "2026-12-01T00:00:00Z"), pub("web-tool", "1.0.1", "2026-12-02T00:00:00Z"), pub("web-tool", "2.1.0-beta.2", "2026-12-03T00:00:00Z"), pub("web-tool", "2.1.0-beta.10", "2026-12-04T00:00:00Z")];
+  assert.deepEqual(publishedVersionsOf(vs, "web-tool").map((p) => p.version), ["2.1.0-beta.10", "2.1.0-beta.2", "2.0.0", "1.0.1"]);
+  assert.ok(compareSemver("2.1.0", "2.1.0-beta.10") > 0, "a release is above its pre-releases");
+  assert.ok(compareSemver("1.10.0", "1.9.0") > 0, "numbers by value");
+  // Auto versions have no semver order of their own: newest publish first, and below any numbered version.
+  const auto = [pub("web-tool", "0.0.0-sha.aaaaaaaaaaaa", "2026-12-05T00:00:00Z"), pub("web-tool", "0.0.0-sha.000000000000", "2026-12-06T00:00:00Z"), pub("web-tool", "1.0.0", "2026-12-01T00:00:00Z")];
+  assert.deepEqual(publishedVersionsOf(auto, "web-tool").map((p) => p.version), ["1.0.0", "0.0.0-sha.000000000000", "0.0.0-sha.aaaaaaaaaaaa"]);
+  assert.equal(compareSemver("not-semver", "1.0.0"), 0);
+});
+
+test("skills_published_list marks an id the studio library added later as shadowed (review v1)", () => {
+  const library = { commit: null, skills: [{ id: "web-research" }] } as unknown as Parameters<typeof publishIdClash>[0];
+  const all = publishedListBody(PUBLISHED, { limit: 50 }, library) as Record<string, any>;
+  const byId = Object.fromEntries(all.skills.map((x: any) => [x.id, x]));
+  assert.equal(byId["web-research"].shadowed_by_library, true);
+  assert.match(byId["web-research"].shadow_note, /library/);
+  assert.equal("shadowed_by_library" in byId["venstudio-render-pipeline"], false);
+  const one = publishedListBody(PUBLISHED, { id: "web-research", limit: 5 }, library) as Record<string, any>;
+  assert.equal(one.shadowed_by_library, true);
+  assert.equal("shadowed_by_library" in (publishedListBody(PUBLISHED, { id: "web-research", limit: 5 }) as Record<string, any>), false);
 });

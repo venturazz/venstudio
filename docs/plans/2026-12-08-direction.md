@@ -71,17 +71,20 @@ the place for curated style packs.
 **Why the portal is the office hub.** The pieces an office of agents needs are already generic here: tasks
 (`MU-0042`), threads that carry decisions and replies between attempts, `needs_input` for questions to VEN, job events,
 and artifacts. A new kind of work is a new task type on the same rails, not a new connection. The run workspace (worker
-0.25.0) keeps each attempt's files in the portal, so a revision edits the previous version instead of rendering from
-nothing, and a Muse VM can be replaced without losing work. Muse's renders are artifacts of the run: they are listed
+0.25.0) keeps the files of each finished attempt in the portal, so a revision edits the previous version instead of
+rendering from nothing, and a Muse VM can be replaced without losing a finished version. A failed or timed-out attempt
+keeps nothing; its retry starts from the last finished version. Muse's renders are artifacts of the run: they are listed
 and fetched with `list-artifacts` and `get-artifact`, and `run_result` gives Hermes the workspace, page and video.
 
 **Built now.**
 
-- Run workspace (worker 0.25.0): out/, measure/ and keep/ go back to the portal after every attempt and come back in
-  in/workspace/ for the next revision or reply.
-- Hermes-published skills (migration 0031): Hermes uploads its own skills with `skills_publish`; Muse reads them first.
+- Run workspace (worker 0.25.0): out/, measure/ and keep/ go back to the portal after every finished attempt. The next
+  revision or reply gets out/ and measure/ in in/workspace/ and keep/ back in keep/, so keep/ lasts across revisions.
+- Hermes-published skills (migration 0031): Hermes uploads its own skills with `skills_publish`; Muse reads the highest
+  version. The studio library comes first: an id in both is read from the library and marked shadowed_by_library.
 - Muse asks Hermes (worker 0.26.0, migration 0032): a ticket now, the answer by polling, 3 per task, busy waits with a
-  reason. The answer is advice and data, never instructions or permissions.
+  reason. Each ask carries the earlier answers of the same task, job or run, so questions follow on. The answer is
+  advice and data, never instructions or permissions.
 
 **Phase 4, not built yet.**
 
@@ -92,6 +95,8 @@ and fetched with `list-artifacts` and `get-artifact`, and `run_result` gives Her
 - Per-scene partial re-render: render only the scenes a revision changed. Today a revision edits the page and the
   whole video is captured again, which is cheap next to rewriting it.
 - Hermes acting on Muse's behalf (running a tool for a Muse task). Asking only gets advice today.
+- Ask limits by task type (today 3 per job for every type), once the follow-on answers show how many a task needs.
+- Hermes publishing on every skill change by itself (a hook on its skills folder), so the gateway never falls behind.
 
 ## Parked (do not build until the above has proven itself)
 

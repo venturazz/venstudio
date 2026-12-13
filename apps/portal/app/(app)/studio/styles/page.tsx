@@ -254,7 +254,7 @@ function PublishedSkills({ published }: { published: PublishedSkill[] }) {
   const rows = latestPublished(published);
   return (
     <Card className="mt-6 min-w-0" data-testid="published-skills">
-      <CardHeader title="Published by Hermes" description="Hermes's own skills, sent with skills_publish. Muse reads the newest version first, before the studio library. Read only." />
+      <CardHeader title="Published by Hermes" description="Hermes's own skills, sent with skills_publish. Muse reads the highest version. The studio library comes first: an id that is in both is read from the library. Read only." />
       <CardBody>
         {rows.length === 0 ? (
           <p className="text-sm text-muted">Nothing published yet.</p>
