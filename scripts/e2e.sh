@@ -585,7 +585,12 @@ if [ "$(q "SELECT 'hermes-ask' = ANY(capabilities) FROM workers WHERE id = '$WOR
   [ "$(cat "$WORK/hermes-ask-codes.txt")" = "422 200 200 200 429 " ] || fail "hermes-ask codes: $(cat "$WORK/hermes-ask-codes.txt") (want 422, three 200, then 429)"
   [ "$(q "SELECT count(*) FROM hermes_asks WHERE job_id = '$FACADE_JOB1'")" = "3" ] || fail "hermes_asks does not hold the three taken asks"
   [ "$(q "SELECT count(*) FROM hermes_asks WHERE question LIKE '%belajar.id%'")" = "0" ] || fail "a question with school data was stored"
-  for i in $(seq 1 40); do [ "$(q "SELECT count(*) FROM hermes_asks WHERE job_id = '$FACADE_JOB1' AND status = 'failed'")" = "3" ] && break; sleep 0.5; done
+  # processAsk marks the row failed before it writes the task event, so wait for both, not only the status.
+  for i in $(seq 1 40); do
+    [ "$(q "SELECT count(*) FROM hermes_asks WHERE job_id = '$FACADE_JOB1' AND status = 'failed'")" = "3" ] \
+      && [ "$(q "SELECT count(*) FROM muse_task_events WHERE task_id = '$FACADE_TASK' AND kind = 'task.hermes_answered'")" = "3" ] && break
+    sleep 0.5
+  done
   [ "$(q "SELECT count(*) FROM hermes_asks WHERE job_id = '$FACADE_JOB1' AND status = 'failed' AND error LIKE '%not set up%'")" = "3" ] || fail "the asks did not fail with the portal's words: $(q "SELECT string_agg(status || ' ' || coalesce(error,''), '; ') FROM hermes_asks WHERE job_id = '$FACADE_JOB1'")"
   [ "$(q "SELECT count(*) FROM muse_task_events WHERE task_id = '$FACADE_TASK' AND kind = 'task.hermes_asked'")" = "3" ] || fail "no task.hermes_asked events"
   [ "$(q "SELECT count(*) FROM muse_task_events WHERE task_id = '$FACADE_TASK' AND kind = 'task.hermes_answered'")" = "3" ] || fail "no task.hermes_answered events"

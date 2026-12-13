@@ -71,10 +71,18 @@ the place for curated style packs.
 **Why the portal is the office hub.** The pieces an office of agents needs are already generic here: tasks
 (`MU-0042`), threads that carry decisions and replies between attempts, `needs_input` for questions to VEN, job events,
 and artifacts. A new kind of work is a new task type on the same rails, not a new connection. The run workspace (worker
-0.25.0) keeps the files of each finished attempt in the portal, so a revision edits the previous version instead of
-rendering from nothing, and a Muse VM can be replaced without losing a finished version. A failed or timed-out attempt
-keeps nothing; its retry starts from the last finished version. Muse's renders are artifacts of the run: they are listed
-and fetched with `list-artifacts` and `get-artifact`, and `run_result` gives Hermes the workspace, page and video.
+0.25.0) keeps the files of each finished attempt in the portal, so a revision of a produce video or a reply to a facade
+task edits the previous version instead of rendering from nothing, and a Muse VM can be replaced without losing a
+finished version. A revision restores the workspace of the exact version it revises (the job that made it); when that
+version kept none, nothing is restored and the revision works from the summary, never from an older version. A failed
+or timed-out attempt keeps nothing; its retry starts from the last finished version. Muse's renders are artifacts of
+the run: only the Muse VM's work folder is deleted when a job ends. They are listed and fetched with `list-artifacts`
+and `get-artifact`, and `run_result` gives Hermes the workspace, page and video.
+
+**Where a revision still starts over.** The classic html-design stage (a run that is not a produce run) keeps no
+workspace. Its revision gets the owner's note as a hint and writes the page again. Produce runs, where Muse makes the
+whole video, are not affected. After any revision the video is captured again in full from the edited page: that costs
+machine time, not authoring work.
 
 **Built now.**
 
@@ -94,6 +102,8 @@ and fetched with `list-artifacts` and `get-artifact`, and `run_result` gives Her
 - `muse_repair_job` for the `repair` tier.
 - Per-scene partial re-render: render only the scenes a revision changed. Today a revision edits the page and the
   whole video is captured again, which is cheap next to rewriting it.
+- A workspace for the classic html-design stage, if that flow stays in use, so its revisions edit the page too. Today
+  only produce runs and facade replies edit the previous version; an html-design revision rewrites the page.
 - Hermes acting on Muse's behalf (running a tool for a Muse task). Asking only gets advice today.
 - Ask limits by task type (today 3 per job for every type), once the follow-on answers show how many a task needs.
 - Hermes publishing on every skill change by itself (a hook on its skills folder), so the gateway never falls behind.
