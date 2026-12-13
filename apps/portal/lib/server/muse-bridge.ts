@@ -2,6 +2,7 @@ import "server-only";
 import { db } from "./db.ts";
 import { audit } from "./audit.ts";
 import { addJobEvent } from "./jobs.ts";
+import { runHermesSkillTool } from "./hermes-skills-gateway.ts";
 import { STAGE_ORDER } from "./runs.ts";
 import { contentTypeFor } from "./storage.ts";
 import {
@@ -24,6 +25,7 @@ import {
   type ArtifactFacts,
   type BridgeTool,
 } from "../studio/muse-bridge.ts";
+import { isHermesSkillTool } from "../studio/hermes-skills-gateway.ts";
 
 /**
  * The database side of the Muse studio bridge (the rules and their tests are in studio/muse-bridge.ts, the whole
@@ -185,7 +187,9 @@ export async function bridgeBlocker(job: BridgeJob, args: unknown): Promise<{ st
 
 /** The one dispatcher behind POST /api/bridge/call. The allowlist is checked here, not only in the CLI. */
 export async function runBridgeTool(job: BridgeJob, tool: unknown, args: unknown): Promise<{ status: number; body: Record<string, unknown> }> {
-  if (!isBridgeTool(tool)) return { status: 404, body: { ok: false, error: "Unknown tool. Use get-run, list-artifacts, progress or blocker here (files come from GET /api/bridge/artifacts/<id>)." } };
+  // The skill tools (Phase 3) are a separate list: BRIDGE_TOOLS stays the four of Phase 1. They answer for their own access, rate and cancel rules.
+  if (isHermesSkillTool(tool)) return runHermesSkillTool(job, tool, args);
+  if (!isBridgeTool(tool)) return { status: 404, body: { ok: false, error: "Unknown tool. Use get-run, list-artifacts, progress or blocker here (files come from GET /api/bridge/artifacts/<id>). The skill tools are hermes-search-skills, hermes-get-skill, hermes-list-skill-versions and hermes-report-skill-issue." } };
   const name: BridgeTool = tool;
   if ((BRIDGE_WRITE_TOOLS as readonly string[]).includes(name) && !canWrite({ cancelRequested: job.cancelRequested })) {
     return { status: 409, body: { ok: false, error: "This task was asked to cancel. Stop work and leave out/ as it is." } };

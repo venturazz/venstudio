@@ -6,6 +6,7 @@ import { z } from "zod";
 import { requireUser } from "@/lib/server/auth.ts";
 import { db } from "@/lib/server/db.ts";
 import { audit } from "@/lib/server/audit.ts";
+import { setSkillIssueStatus } from "@/lib/server/hermes-skills-gateway.ts";
 import { getProduction, insertProduction, setPreviewJob } from "@/lib/server/productions.ts";
 import { createJob, URGENT_PRIORITY } from "@/lib/server/jobs.ts";
 import { previewSpec } from "@/lib/studio/preview.ts";
@@ -84,4 +85,20 @@ export async function queuePreviewAction(productionId: string) {
   if (!jobId) return;
   revalidatePath("/studio/test-render");
   redirect(`/jobs/${jobId}`);
+}
+
+const issueStatuses = z.enum(["acknowledged", "resolved", "dismissed"]);
+
+/**
+ * The owner's decision on a skill report Muse filed (Styles page, "Skill reports from Muse"). It only changes the
+ * report's status and note in VenStudio; the skill itself changes by a pull request in venstudio-styles.
+ */
+export async function setSkillIssueStatusAction(id: string, status: string, fd: FormData) {
+  const user = await requireUser("owner");
+  const parsed = issueStatuses.safeParse(status);
+  if (!z.uuid().safeParse(id).success || !parsed.success) return;
+  const note = str(fd, "note", 500);
+  if (!(await setSkillIssueStatus(id, parsed.data, note))) return;
+  await audit({ userId: user.id, action: "skill_issue.status", target: id, detail: { status: parsed.data, noteChars: note.length }, ip: (await requestMeta()).ip });
+  revalidatePath("/studio/styles");
 }

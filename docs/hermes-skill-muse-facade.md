@@ -30,6 +30,14 @@ ask on VEN's behalf; Muse does the thinking on a worker. Tool details, states an
    - `cancelled`: say so.
 7. **Cancel explicitly.** If VEN no longer wants the answer, call `muse_task_cancel`. Do not just stop waiting.
 
+## Skills
+
+Muse can read the studio's skills while it works and report one that is wrong ([hermes-skills.md](hermes-skills.md)).
+To make a task use a particular skill, add `skill:<id>@<version>` to `context_refs`; Muse fetches exactly that version
+and the result's `skills_used` lists what it read. Muse never edits a skill: a skill problem arrives as a report.
+Read the reports with `muse_skill_issues` (needs a `review` key) and tell VEN about open ones. Fixing a skill is a
+change in `venstudio-styles` by a person, not something you do through a tool.
+
 ## Rules
 
 - **Never create a duplicate after a wait timeout.** Wait again, or check with `muse_task_status`. If you are unsure

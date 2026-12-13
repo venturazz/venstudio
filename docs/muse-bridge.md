@@ -125,10 +125,17 @@ The claim is not version gated. A worker older than 0.23.0 that claims a facade 
 (no facade section, no `QUESTIONS.json`). The portal refuses to create a task with 503 when no ready worker is at 0.23.0
 or later.
 
+## Phase 3: skills
+
+Built (worker 0.24.0). `tools/venstudio` gains `hermes-search-skills`, `hermes-get-skill`, `hermes-list-skill-versions`
+and `hermes-report-skill-issue`, answered by a gateway in the portal. Muse reads the studio skill library and files
+reports; it never talks to Hermes or edits a skill. Details: [hermes-skills.md](hermes-skills.md).
+
 ## What is next
 
 Not built here, in the order the spec chose:
 
+- **Phase 4**: `request_stage`, render and QC from Muse, routing, webhooks.
 - **`muse_repair_job`**, for the `repair` tier that Phase 2 reserved.
 - **A Muse task block in `scripts/e2e.sh`**, so CI runs one task against Postgres.
 

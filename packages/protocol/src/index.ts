@@ -65,6 +65,11 @@ export type Capability =
   | "godot"
   | "manim"
   /**
+   * The worker's studio bridge has the skill tools (hermes-search-skills, hermes-get-skill, hermes-list-skill-versions,
+   * hermes-report-skill-issue): a Muse task reads the studio skill library through the portal's gateway. Worker 0.24.0+.
+   */
+  | "hermes-skills"
+  /**
    * A style pack this worker installed (style-packs.json) and whose renderer probe passed here, at exactly this
    * version: `pack:<id>@<version>`. Worker 0.9.0+. The portal queues a render of a pack under this capability.
    */
@@ -96,6 +101,7 @@ export const CAPABILITIES: readonly Capability[] = [
   "remotion-3d",
   "godot",
   "manim",
+  "hermes-skills",
 ];
 
 /**
@@ -132,7 +138,7 @@ export interface EnrollResponse {
 }
 
 /** Latest worker release. Workers older than this are shown as out of date in the portal. */
-export const WORKER_VERSION = "0.23.1";
+export const WORKER_VERSION = "0.24.0";
 
 export interface ClaimRequest {
   capabilities: Capability[];

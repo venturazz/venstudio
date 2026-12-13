@@ -160,6 +160,7 @@ export type ContextRef =
   | { kind: "run"; runId?: string; runCode?: string }
   | { kind: "task"; taskCode: string }
   | { kind: "artifact"; artifactId: string }
+  | { kind: "skill"; skillId: string; version?: string }
   | { kind: "note"; text: string };
 
 /** A run named by id or by code; at most one of the two is set. */
@@ -336,10 +337,13 @@ function waitOf(v: unknown, issues: string[], dflt: number): number {
   return Math.min(MAX_FACADE_WAIT_SECONDS, Math.floor(v));
 }
 
-/** Reads one context reference: run:<VS-code|uuid>, task:<MU-code>, artifact:<uuid>, or a short free note. Pure. */
+const SKILL_REF_ID_RE = /^[a-z0-9][a-z0-9-]{1,62}$/;
+const SKILL_REF_VERSION_RE = /^\d+\.\d+\.\d+$/;
+
+/** Reads one context reference: run:<VS-code|uuid>, task:<MU-code>, artifact:<uuid>, skill:<id>[@<x.y.z>], or a short free note. Pure. */
 export function parseContextRef(input: string): { ok: true; value: ContextRef } | { ok: false; issue: string } {
   const t = input.trim();
-  const m = /^(run|task|artifact):(.*)$/i.exec(t);
+  const m = /^(run|task|artifact|skill):(.*)$/i.exec(t);
   if (!m) {
     if (!t) return { ok: false, issue: "a context_refs item is empty" };
     if (t.length > FACADE_LIMITS.itemChars) return { ok: false, issue: `a context_refs note is longer than ${FACADE_LIMITS.itemChars} characters` };
@@ -356,6 +360,12 @@ export function parseContextRef(input: string): { ok: true; value: ContextRef } 
     const code = parseTaskCode(ref);
     return code ? { ok: true, value: { kind: "task", taskCode: code } } : { ok: false, issue: `${t.slice(0, 60)}: a task reference is task:MU-0042` };
   }
+  if (kind === "skill") {
+    const [id, version, ...extra] = ref.toLowerCase().split("@");
+    const bad = `${t.slice(0, 60)}: a skill reference is skill:<id> or skill:<id>@<version>, for example skill:breakdown@1.0.0`;
+    if (extra.length > 0 || !id || !SKILL_REF_ID_RE.test(id) || (version !== undefined && !SKILL_REF_VERSION_RE.test(version))) return { ok: false, issue: bad };
+    return { ok: true, value: version === undefined ? { kind: "skill", skillId: id } : { kind: "skill", skillId: id, version } };
+  }
   return UUID_RE.test(ref) ? { ok: true, value: { kind: "artifact", artifactId: ref.toLowerCase() } } : { ok: false, issue: `${t.slice(0, 60)}: an artifact reference is artifact:<artifact id>` };
 }
 
@@ -368,6 +378,8 @@ export function contextRefText(r: ContextRef): string {
       return `task:${r.taskCode}`;
     case "artifact":
       return `artifact:${r.artifactId}`;
+    case "skill":
+      return r.version ? `skill:${r.skillId}@${r.version}` : `skill:${r.skillId}`;
     case "note":
       return r.text;
   }
@@ -376,7 +388,7 @@ export function contextRefText(r: ContextRef): string {
 function contextRefsOf(v: unknown, issues: string[]): ContextRef[] {
   if (v === undefined || v === null) return [];
   if (!Array.isArray(v)) {
-    issues.push("context_refs must be a list of references (run:VS-0042, task:MU-0001, artifact:<id>) or short notes");
+    issues.push("context_refs must be a list of references (run:VS-0042, task:MU-0001, artifact:<id>, skill:<id>@<version>) or short notes");
     return [];
   }
   if (v.length > FACADE_LIMITS.listItems) issues.push(`context_refs has ${v.length} items; at most ${FACADE_LIMITS.listItems}`);
@@ -917,6 +929,15 @@ export interface ResolvedRef {
   ref: string;
   /** A sentence about what it is, or "" when it could not be read. */
   summary?: string;
+  /** Set for a skill:<id>@<version> reference: the exact skill version and digest the task is pinned to. */
+  skill?: PinnedSkill;
+}
+/** A skill version a task used or was pinned to. The digest is the library's (styles/lock.json), never Hermes's. */
+export interface PinnedSkill {
+  id: string;
+  version: string;
+  sha256: string;
+  source: "library";
 }
 export interface FacadeContextInput {
   task: {
@@ -1040,6 +1061,10 @@ function contextCore(i: FacadeContextInput): Record<string, unknown> {
     type: i.task.type,
     run,
     refs: i.refs.slice(0, FACADE_LIMITS.listItems).map((r) => ({ ref: r.ref.slice(0, FACADE_LIMITS.itemChars), ...(r.summary ? { summary: r.summary.slice(0, FACADE_LIMITS.itemChars) } : {}) })),
+    // Only when a skill is referenced, so the context hash of every other task stays what it was.
+    ...(i.refs.some((r) => r.skill)
+      ? { pinned_skills: i.refs.filter((r) => r.skill).slice(0, FACADE_LIMITS.listItems).map((r) => ({ id: r.skill!.id, version: r.skill!.version, sha256: r.skill!.sha256, source: r.skill!.source })) }
+      : {}),
     note: run
       ? "Only a summary of the run is here. Use tools/venstudio get-run and list-artifacts for the rest while this task runs."
       : "This task has no run. References are named, not copied.",
@@ -1147,6 +1172,8 @@ export interface FacadeResult {
   confidence: FacadeConfidence;
   verdict?: FacadeVerdict | null;
   risks?: string[];
+  /** The skill versions the task read or was pinned to. Added by the portal when the task is done, only when there are any. */
+  skills_used?: PinnedSkill[];
 }
 
 export interface UploadedFile {

@@ -1,5 +1,5 @@
 import { requireUser } from "@/lib/server/auth.ts";
-import { Alert, Badge, Card, CardBody, CardHeader, LinkButton, PageHeader } from "@/components/ui.tsx";
+import { Alert, Badge, Button, Card, CardBody, CardHeader, Input, LinkButton, PageHeader, timeAgo } from "@/components/ui.tsx";
 import { CopyButton } from "@/components/client.tsx";
 import { ENGINES, FAMILY_LABELS, THEMES, VIDEO_FORMATS } from "@/lib/studio/catalog.ts";
 import { listTemplates } from "@/lib/server/templates.ts";
@@ -8,6 +8,8 @@ import { env } from "@/lib/server/env.ts";
 import { listTrialOutcomes, styleRegistry, vendoredStyles } from "@/lib/server/style-packs.ts";
 import { creditOf, newVideoOffer, trialQueue, type TrialQueueBatch } from "@/lib/server/trial-queue.ts";
 import { db } from "@/lib/server/db.ts";
+import { listSkillIssues, type SkillIssueRow } from "@/lib/server/hermes-skills-gateway.ts";
+import { setSkillIssueStatusAction } from "../actions.ts";
 import {
   HERMES_RENDER_LABEL,
   LAB_TRIAL_BADGE,
@@ -108,6 +110,15 @@ export default async function StyleLibraryPage() {
   } catch (err) {
     console.error("styles page: could not load", err);
     loadError = "The style registry could not be loaded.";
+  }
+  // Reports Muse filed about skills. Its own query: the page still renders when it fails.
+  let skillIssues: SkillIssueRow[] = [];
+  let skillIssuesError = false;
+  try {
+    skillIssues = await listSkillIssues({ status: "all", limit: 20 });
+  } catch (err) {
+    console.error("styles page: could not load the skill reports", err);
+    skillIssuesError = true;
   }
   const packs = entries.filter((e) => e.pack).sort((a, b) => PACK_ORDER.indexOf(a.status) - PACK_ORDER.indexOf(b.status));
   const planned = entries.filter((e) => !e.pack);
@@ -226,7 +237,60 @@ export default async function StyleLibraryPage() {
       <p className="mt-6 text-xs text-muted">
         Formats: short {VIDEO_FORMATS.short.width}×{VIDEO_FORMATS.short.height}, long {VIDEO_FORMATS.long.width}×{VIDEO_FORMATS.long.height}.
       </p>
+      <SkillReports issues={skillIssues} failed={skillIssuesError} />
     </>
+  );
+}
+
+const ISSUE_TONE: Record<string, "ok" | "warn" | "danger" | "neutral"> = { open: "warn", acknowledged: "neutral", resolved: "ok", dismissed: "neutral" };
+
+/**
+ * What Muse reported about a skill while it worked (the hermes-report-skill-issue bridge tool). A report is a note kept
+ * in VenStudio: nothing was changed in the skill or in Hermes. A fix is a pull request in venstudio-styles.
+ */
+function SkillReports({ issues, failed }: { issues: SkillIssueRow[]; failed: boolean }) {
+  return (
+    <Card className="mt-6 min-w-0" data-testid="skill-issues">
+      <CardHeader title="Skill reports from Muse" description="Problems Muse noticed in a studio skill while working on a task. Reports are notes; the fix is a pull request in venstudio-styles." />
+      <CardBody>
+        {failed ? (
+          <Alert tone="warn">The reports could not be loaded.</Alert>
+        ) : issues.length === 0 ? (
+          <p className="text-sm text-muted">No reports yet.</p>
+        ) : (
+          <ul className="space-y-4 text-sm">
+            {issues.map((r) => (
+              <li key={r.id} className="min-w-0 space-y-1" data-testid={`skill-issue-${r.code}`}>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono text-xs">{r.code}</span>
+                  <span className="break-all font-medium">
+                    {r.skillId}
+                    {r.skillVersion ? `@${r.skillVersion}` : ""}
+                  </span>
+                  <Badge>{r.kind}</Badge>
+                  <Badge tone={ISSUE_TONE[r.status] ?? "neutral"}>{r.status}</Badge>
+                  {r.taskCode && <span className="text-xs text-muted">{r.taskCode}</span>}
+                  <span className="text-xs text-muted">{timeAgo(r.createdAt)}</span>
+                </div>
+                <p className="break-words">{r.summary}</p>
+                {r.detail && <p className="break-words text-xs text-muted">{r.detail.length > 300 ? `${r.detail.slice(0, 300)}…` : r.detail}</p>}
+                {r.statusNote && <p className="break-words text-xs text-muted">Note: {r.statusNote}</p>}
+                <form className="flex flex-wrap items-center gap-2">
+                  <Input name="note" maxLength={500} placeholder="Optional note" aria-label={`Note for ${r.code}`} className="min-w-0 max-w-xs flex-1" />
+                  {(["acknowledged", "resolved", "dismissed"] as const)
+                    .filter((st) => st !== r.status)
+                    .map((st) => (
+                      <Button key={st} type="submit" formAction={setSkillIssueStatusAction.bind(null, r.id, st)}>
+                        {st === "acknowledged" ? "Acknowledge" : st === "resolved" ? "Resolve" : "Dismiss"}
+                      </Button>
+                    ))}
+                </form>
+              </li>
+            ))}
+          </ul>
+        )}
+      </CardBody>
+    </Card>
   );
 }
 

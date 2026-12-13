@@ -54,8 +54,9 @@ async function tmp(t: TestContext, name: string): Promise<string> {
   return dir;
 }
 
-test("the worker is 0.23.1", () => {
-  assert.equal(VERSION, "0.23.1");
+test("the worker is 0.23.1 or newer (0.24.0 added the skill tools; this file is about 0.23.1's fixes)", () => {
+  const [a = 0, b = 0, c = 0] = VERSION.split(".").map(Number);
+  assert.ok(a > 0 || b > 23 || (b === 23 && c >= 1), VERSION);
 });
 
 // --- the self-test reason -------------------------------------------------------------------------------------------
