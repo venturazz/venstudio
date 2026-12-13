@@ -6,7 +6,7 @@ import { advanceRun, decideReview, startRun } from "./director.ts";
 import { unauthenticatedBody, type AgentTier } from "../studio/agent-keys.ts";
 import { authenticateAgent, findRunByCode, findRunByIdempotency } from "./agent-keys.ts";
 import { ensureSeedTemplates, listTemplates } from "./templates.ts";
-import { listSkillIssues } from "./hermes-skills-gateway.ts";
+import { listPublished, listSkillIssues, publishSkill } from "./hermes-skills-gateway.ts";
 import { latestRunWorkspace } from "./run-workspace.ts";
 import { skillForPack, styleRegistry } from "./style-packs.ts";
 import { contentTypeFor, openStored } from "./storage.ts";
@@ -475,6 +475,9 @@ export const agentToolHandlers: ToolHandlers = {
       },
     };
   },
+  // Hermes publishes its own skills (server/hermes-skills-gateway.ts). The right is checked in createToolbox.
+  skills_publish: async (args, ctx) => ({ value: await publishSkill(args, ctx) }),
+  skills_published_list: async (args) => ({ value: await listPublished(args) }),
 };
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -509,7 +512,7 @@ export async function agentToolbox(request: Request, inlineImages: boolean): Pro
   if (!auth.ok) {
     return { ok: false, response: unauthenticatedResponse() };
   }
-  return { ok: true, box: createToolbox(agentToolHandlers, { keyId: auth.keyId, keyName: auth.name, tier: auth.tier, inlineImages }) };
+  return { ok: true, box: createToolbox(agentToolHandlers, { keyId: auth.keyId, keyName: auth.name, tier: auth.tier, inlineImages, canPublishSkills: auth.canPublishSkills }) };
 }
 
 /** Reads a JSON body under the size cap. */

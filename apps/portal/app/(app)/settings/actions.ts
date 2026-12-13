@@ -21,7 +21,7 @@ import { runSkillCheck, scanCapabilities } from "@/lib/server/capabilities.ts";
 import { makerLine, PROVIDER_NAME_MAX, refusedIssue } from "@/lib/studio/asset-plan.ts";
 import { saveProviderTerms } from "@/lib/server/provider-terms.ts";
 import { advanceRun, recheckTermsReviews } from "@/lib/server/director.ts";
-import { createAgentKey, revokeAgentKey } from "@/lib/server/agent-keys.ts";
+import { createAgentKey, revokeAgentKey, setAgentKeyPublishSkills } from "@/lib/server/agent-keys.ts";
 import { AGENT_KEY_NAME_MAX, AGENT_TIERS } from "@/lib/studio/agent-keys.ts";
 import { listProviderTerms } from "@/lib/server/executors/persist.ts";
 
@@ -259,5 +259,13 @@ export async function revokeAgentKeyAction(id: string) {
   const owner = await requireUser("owner");
   if (!z.uuid().safeParse(id).success) return;
   await revokeAgentKey(id, owner.id);
+  revalidatePath("/settings");
+}
+
+/** Owner allows or stops skills_publish for one key (docs/agent-mcp.md). The tier stays as it is. */
+export async function setAgentKeyPublishSkillsAction(id: string, allowed: boolean) {
+  const owner = await requireUser("owner");
+  if (!z.uuid().safeParse(id).success || typeof allowed !== "boolean") return;
+  await setAgentKeyPublishSkills(id, allowed, owner.id);
   revalidatePath("/settings");
 }

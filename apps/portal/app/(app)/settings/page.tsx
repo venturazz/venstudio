@@ -13,7 +13,7 @@ import { Alert, Badge, Card, CardBody, CardHeader, PageHeader, timeAgo } from "@
 import { ConfirmButton, SubmitButton } from "@/components/client.tsx";
 import { listAgentKeys } from "@/lib/server/agent-keys.ts";
 import { AddUserForm, AgentKeyForm, PasswordForm, TotpDisable, TotpSetup } from "./forms.tsx";
-import { removeUser, revokeAgentKeyAction, signOutOtherSessions } from "./actions.ts";
+import { removeUser, revokeAgentKeyAction, setAgentKeyPublishSkillsAction, signOutOtherSessions } from "./actions.ts";
 import { TestImageForm, TestRouterImageForm } from "./media-forms.tsx";
 
 export const metadata = { title: "Settings" };
@@ -174,13 +174,27 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
                     <p className="text-xs text-muted">
                       {k.tier} · {k.lastUsedAt ? `used ${timeAgo(k.lastUsedAt)}` : "never used"} · made {timeAgo(k.createdAt)}
                     </p>
+                    {!k.revokedAt && (k.tier === "staff" || k.canPublishSkills) && (
+                      <p className="text-xs text-muted" data-testid="agent-key-publish-state">
+                        May publish skills{k.tier === "staff" && !k.canPublishSkills ? " (staff)" : ""}
+                      </p>
+                    )}
                   </div>
                   {!k.revokedAt && (
-                    <form action={revokeAgentKeyAction.bind(null, k.id)}>
-                      <ConfirmButton variant="ghost" className="min-h-8 text-xs" message={`Revoke ${k.name}? Agents using it stop working.`}>
-                        Revoke
-                      </ConfirmButton>
-                    </form>
+                    <div className="flex shrink-0 items-center gap-1">
+                      {k.tier !== "staff" && k.tier !== "read" && (
+                        <form action={setAgentKeyPublishSkillsAction.bind(null, k.id, !k.canPublishSkills)} data-testid="agent-key-publish-skills">
+                          <SubmitButton variant="ghost" className="min-h-8 text-xs" pendingLabel="Saving…">
+                            {k.canPublishSkills ? "Stop skill publishing" : "May publish skills"}
+                          </SubmitButton>
+                        </form>
+                      )}
+                      <form action={revokeAgentKeyAction.bind(null, k.id)}>
+                        <ConfirmButton variant="ghost" className="min-h-8 text-xs" message={`Revoke ${k.name}? Agents using it stop working.`}>
+                          Revoke
+                        </ConfirmButton>
+                      </form>
+                    </div>
                   )}
                 </li>
               ))}

@@ -29,10 +29,12 @@ export interface AgentKeyRow {
   createdAt: Date;
   lastUsedAt: Date | null;
   revokedAt: Date | null;
+  /** May call skills_publish (migration 0031). Staff keys may publish whatever this says. */
+  canPublishSkills: boolean;
 }
 
 export type AgentAuth =
-  | { ok: true; keyId: string; name: string; tier: AgentTier }
+  | { ok: true; keyId: string; name: string; tier: AgentTier; canPublishSkills: boolean }
   | { ok: false; reason: string };
 
 function toRow(r: Record<string, unknown>): AgentKeyRow {
@@ -44,6 +46,7 @@ function toRow(r: Record<string, unknown>): AgentKeyRow {
     createdAt: r.created_at as Date,
     lastUsedAt: (r.last_used_at as Date | null) ?? null,
     revokedAt: (r.revoked_at as Date | null) ?? null,
+    canPublishSkills: r.can_publish_skills === true,
   };
 }
 
@@ -63,7 +66,7 @@ export async function createAgentKey(input: { name: string; tier: AgentTier; cre
 
 export async function listAgentKeys(): Promise<AgentKeyRow[]> {
   const rows = await db()`
-    SELECT id, name, tier, prefix, created_at, last_used_at, revoked_at FROM agent_keys
+    SELECT id, name, tier, prefix, created_at, last_used_at, revoked_at, can_publish_skills FROM agent_keys
     ORDER BY revoked_at IS NOT NULL, created_at DESC
   `;
   return rows.map(toRow);
@@ -73,6 +76,16 @@ export async function listAgentKeys(): Promise<AgentKeyRow[]> {
 export async function revokeAgentKey(id: string, userId: string | null): Promise<boolean> {
   const rows = await db()`UPDATE agent_keys SET revoked_at = now() WHERE id = ${id} AND revoked_at IS NULL RETURNING id`;
   if (rows.length > 0) await audit({ userId, action: "agent_key.revoked", target: id });
+  return rows.length > 0;
+}
+
+/**
+ * The owner allows or stops skills_publish for one live key. Not a tier change: the key keeps its tier, and the flag is
+ * one extra right (docs/agent-mcp.md). Returns false for an unknown or revoked key.
+ */
+export async function setAgentKeyPublishSkills(id: string, allowed: boolean, userId: string | null): Promise<boolean> {
+  const rows = await db()`UPDATE agent_keys SET can_publish_skills = ${allowed} WHERE id = ${id} AND revoked_at IS NULL RETURNING id`;
+  if (rows.length > 0) await audit({ userId, action: "agent_key.publish_skills", target: id, detail: { allowed } });
   return rows.length > 0;
 }
 
@@ -88,9 +101,9 @@ export async function authenticateAgent(authorization: string | null | undefined
     const [row] = await sql`
       UPDATE agent_keys SET last_used_at = now()
       WHERE key_hash = ${hashAgentKey(secret)} AND revoked_at IS NULL
-      RETURNING id, name, tier
+      RETURNING id, name, tier, can_publish_skills
     `;
-    if (row) return { ok: true, keyId: row.id as string, name: row.name as string, tier: row.tier as AgentTier };
+    if (row) return { ok: true, keyId: row.id as string, name: row.name as string, tier: row.tier as AgentTier, canPublishSkills: row.can_publish_skills === true };
   }
   return { ok: false, reason: UNAUTHENTICATED_MESSAGE };
 }
