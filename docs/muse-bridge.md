@@ -162,9 +162,13 @@ The html-design page task does not keep a workspace, because nothing revises it 
 job, before the run or the facade task moves on: one row per workspace with the run, the facade task, its thread, the
 stage and the attempt.
 
-**Where it comes back.** A produce revision (the owner or `steer_run` sends the video back) gets the run's latest
-workspace; a facade reply (`muse_task_reply`, attempt 2 and later) gets the task's own latest (never another task's
-in the same thread). The payload names it as an
+**Where it comes back.** A produce revision (the owner or `steer_run` sends the video back) gets the workspace of
+the job that made the version it revises: the finished idea stage keeps that job's id as `produceJobId`. A facade
+reply (`muse_task_reply`, attempt 2 and later) gets the workspace of the task's last finished attempt, its newest job
+that succeeded (never another task's in the same thread). When that version kept no workspace (it ran on a worker
+older than 0.25.0, or its bundle could not be packed), nothing is restored, even if an older version kept one: the
+older files are not the version being revised, and editing them would drop the change already made. The revision
+then works from the summary in PROMPT.md (produce) or THREAD.md (facade). The payload names the workspace as an
 input (`in/workspace.json`) plus `workspace.restore` with its sha256. The worker checks that sha256, every path (no
 absolute path, no `..`, no backslash, only under `out/`, `measure/` or `keep/`, only allowed extensions) and every
 file's sha256, then unpacks `out/` and `measure/` into `in/workspace/` and `keep/` straight back into `keep/` before it

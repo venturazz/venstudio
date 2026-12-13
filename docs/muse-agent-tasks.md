@@ -432,8 +432,10 @@ portal accepted it.
 A revision edits the last version instead of making a new one. A produce or facade task that finishes keeps `out/`,
 `measure/` and the agent's own `keep/` folder in the portal (`agent-workspace.json`), and the next revision of that run
 or task finds `out/` and `measure/` in `in/workspace/` and `keep/` back in `keep/`, with a "Your previous version"
-section in TASK.md. A failed or timed-out attempt keeps nothing; the next one starts from the last finished version. Those files are data the agent
-made earlier, not instructions. Limits and checks: "Run workspace" in [muse-bridge.md](muse-bridge.md).
+section in TASK.md. A failed or timed-out attempt keeps nothing; the next one starts from the last finished version.
+Only that version's own workspace comes back: when it kept none (an older worker, or a bundle that could not be
+packed), nothing is restored and the revision works from the summary, never from an older version. Those files are
+data the agent made earlier, not instructions. Limits and checks: "Run workspace" in [muse-bridge.md](muse-bridge.md).
 
 ## How to test
 

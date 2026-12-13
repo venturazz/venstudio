@@ -175,6 +175,21 @@ export function workspaceArtifactLine(ws: { artifactId: string; attempt: number;
   };
 }
 
+/**
+ * Which job made a finished produce version: the stage output key that links the version to its workspace. A revision
+ * restores only the workspace that job uploaded. Without the link it would take the run's newest workspace, which is
+ * older than the version when that version kept none (a worker older than 0.25.0, or a bundle the worker could not
+ * pack), and the agent would edit the wrong files and lose the change the owner already asked for.
+ */
+export const PRODUCE_JOB_KEY = "produceJobId";
+
+/** The job a finished produce stage output was made by (PRODUCE_JOB_KEY), or null for an output from before it. Pure. */
+export function produceJobOf(output: unknown): string | null {
+  if (!isRecord(output)) return null;
+  const v = output[PRODUCE_JOB_KEY];
+  return typeof v === "string" && UUID_RE.test(v) ? v.toLowerCase() : null;
+}
+
 /** The attempt a facade job's workspace belongs to: payload.facadeAttempt, else 1. Pure. */
 export function workspaceAttemptOf(payload: unknown, fallback = 1): number {
   if (isRecord(payload) && Number.isInteger(payload.facadeAttempt) && (payload.facadeAttempt as number) > 0) return payload.facadeAttempt as number;

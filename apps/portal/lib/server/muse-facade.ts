@@ -12,7 +12,7 @@ import { artifactPath, canSeeRun, POLL_INTERVAL_MS, ToolError, type ToolContext,
 import { mergePins } from "../studio/hermes-skills-gateway.ts";
 import { resolveSuccessor } from "../studio/muse-retry.ts";
 import { artifactRole, withWorkspaceRestore } from "../studio/run-workspace.ts";
-import { latestTaskWorkspace } from "./run-workspace.ts";
+import { taskWorkspaceOfLastFinished } from "./run-workspace.ts";
 import { MUSE_RESULT_MAX_BYTES } from "../studio/muse-task.ts";
 import {
   answerDecisions,
@@ -401,8 +401,9 @@ async function startAttempt(task: TaskRecord, preferredWorkerId: string | null):
       deadline: task.deadlineAt,
       attempt: task.attempt,
     });
-    // A reply (attempt 2 and later) starts from what the last attempt made (run workspace, worker 0.25.0).
-    const previous = task.attempt > 1 ? await latestTaskWorkspace(task.id).catch(() => null) : null;
+    // A reply (attempt 2 and later) starts from what the last finished attempt made (run workspace, worker 0.25.0),
+    // and from nothing when that attempt kept no workspace: an older one is not the version being revised.
+    const previous = task.attempt > 1 ? await taskWorkspaceOfLastFinished(task.id).catch(() => null) : null;
     const jobId = await createJob({ type: "agent-task", payload: withWorkspaceRestore(payload, previous), priority: FACADE_JOB_PRIORITY[req.priority], preferredWorkerId, createdBy: null });
     const attached = await sql.begin(async (tx) => {
       // Under the row lock this UPDATE takes, a cancel either landed first (no attach) or sees this job and stops it.

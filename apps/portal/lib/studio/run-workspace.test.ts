@@ -8,6 +8,8 @@ import {
   artifactRole,
   parseWorkspaceManifest,
   payloadForWorker,
+  PRODUCE_JOB_KEY,
+  produceJobOf,
   restoredWorkspaceOf,
   RUN_WORKSPACE_CAPABILITY,
   RUN_WORKSPACE_WORKER_VERSION,
@@ -116,4 +118,16 @@ test("payloadForWorker: an older worker gets no restore keys, a 0.25.0 worker ge
   // Nothing to take out: the same object back.
   const plain = { inputs: [], workspace: { upload: true } };
   assert.equal(payloadForWorker(plain, []), plain);
+});
+
+test("produceJobOf reads the job that made a produce version, and nothing from an older output", () => {
+  assert.equal(PRODUCE_JOB_KEY, "produceJobId");
+  assert.equal(produceJobOf({ produce: {}, produceJobId: JOB }), JOB);
+  assert.equal(produceJobOf({ produceJobId: JOB.toUpperCase() }), JOB);
+  // An output written before the link: no job, so the revision restores nothing and works from the summary.
+  assert.equal(produceJobOf({ produce: {}, chosenIdea: {} }), null);
+  assert.equal(produceJobOf({ produceJobId: "not-a-uuid" }), null);
+  assert.equal(produceJobOf({ produceJobId: 7 }), null);
+  assert.equal(produceJobOf(null), null);
+  assert.equal(produceJobOf([JOB]), null);
 });
