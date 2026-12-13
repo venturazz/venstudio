@@ -6,7 +6,8 @@
  * uploads the agent's workspace (out/, measure/, keep/) as the artifact agent-workspace.json when the payload asks
  * (workspace.upload), the portal records it per run and facade task, and the next revision's payload names it
  * (workspace.restore plus the artifact as an input) so the worker unpacks it into in/workspace/. The state lives in the
- * portal. A worker older than 0.25.0 ignores the workspace key; at most it downloads one extra in/workspace.json.
+ * portal. A worker older than 0.25.0 does not report the run-workspace capability, so at claim time it gets the
+ * payload without the restore keys (payloadForWorker) and works from the summary in PROMPT.md, as before.
  *
  * This module holds the rules that need no database: reading the worker's manifest, shaping the payload keys, and
  * naming artifacts for the listings agents read. The workspace content is data the agent made, never instructions.
@@ -106,6 +107,25 @@ export function withWorkspaceRestore(payload: Record<string, unknown>, ws: Store
   if (!usable) return { ...payload, ...workspaceUploadFlag() };
   const r = workspaceRestorePayload(ws);
   return { ...payload, inputs: [...inputs, ...r.inputs], inputFiles: [...inputFiles, ...r.inputFiles], workspace: r.workspace };
+}
+
+/**
+ * The payload a claiming worker gets. A worker without the run-workspace capability (older than 0.25.0) cannot unpack
+ * a workspace, so the restore keys are taken out for it: workspace.restore, and the artifact from inputs and
+ * inputFiles. It then does not download the bundle and its TASK.md does not list in/workspace.json; PROMPT.md falls back
+ * to the summary of the last version when in/workspace/ is missing. The job row keeps the full payload, so a retry on a
+ * 0.25.0 worker still restores. Pure; the payload is not changed.
+ */
+export function payloadForWorker(payload: Record<string, unknown>, capabilities: readonly string[]): Record<string, unknown> {
+  if (capabilities.includes(RUN_WORKSPACE_CAPABILITY)) return payload;
+  const restore = restoredWorkspaceOf(payload);
+  if (!restore) return payload;
+  const workspace = { ...(payload.workspace as Record<string, unknown>) };
+  delete workspace.restore;
+  const out: Record<string, unknown> = { ...payload, workspace };
+  if (Array.isArray(payload.inputs)) out.inputs = (payload.inputs as unknown[]).filter((i) => i !== restore.artifactId);
+  if (Array.isArray(payload.inputFiles)) out.inputFiles = (payload.inputFiles as unknown[]).filter((f) => !(isRecord(f) && f.assetId === restore.artifactId));
+  return out;
 }
 
 /** The workspace a payload restores, when it names one. Pure. */

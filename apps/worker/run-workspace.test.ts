@@ -274,12 +274,16 @@ async function agent(inbox: string, keep = "notes v2") {
   const taskFile = path.join(inbox, "TASK.md");
   for (let i = 0; i < 400 && !existsSync(taskFile); i++) await new Promise((r) => setTimeout(r, 25));
   const task = await readFile(taskFile, "utf8");
-  const restoredNote = existsSync(path.join(inbox, "in", "workspace", "keep", "notes.md")) ? await readFile(path.join(inbox, "in", "workspace", "keep", "notes.md"), "utf8") : null;
+  // keep/ comes back into the inbox's own keep/, so it is packed again (it lasts across revisions).
+  const restoredNote = existsSync(path.join(inbox, "keep", "notes.md")) ? await readFile(path.join(inbox, "keep", "notes.md"), "utf8") : null;
+  const restoredPlan = existsSync(path.join(inbox, "keep", "plan.md")) ? await readFile(path.join(inbox, "keep", "plan.md"), "utf8") : null;
+  const pageBack = existsSync(path.join(inbox, "in", "workspace", "out", "index.html"));
+  const keepUnderIn = existsSync(path.join(inbox, "in", "workspace", "keep"));
   const bundleLeft = existsSync(path.join(inbox, "in", "workspace.json"));
   await put(inbox, "keep/notes.md", keep);
   await writeFile(path.join(inbox, "out", "result.json"), '{"note":"changed the title only"}');
   await writeFile(path.join(inbox, "out", "DONE"), "");
-  return { task, restoredNote, bundleLeft };
+  return { task, restoredNote, restoredPlan, pageBack, keepUnderIn, bundleLeft };
 }
 
 async function previousBundle(t: { after: (fn: () => Promise<void> | void) => void }) {
@@ -307,9 +311,10 @@ test("agentTaskHandler restores the previous version before TASK.md and uploads 
   const bundle = await previousBundle(t);
   const { ctx, uploads } = wsCtx(home, id, restorePayload(bundle), { bundle });
   const [r, seen] = await Promise.all([handlers["agent-task"](ctx), agent(path.join(home, "inbox", id))]);
-  assert.equal(seen.restoredNote, "notes v1", "in/workspace/ was there when TASK.md appeared");
+  assert.equal(seen.restoredNote, "notes v1", "keep/ was back when TASK.md appeared");
+  assert.ok(seen.pageBack && !seen.keepUnderIn, "out/ goes to in/workspace/, keep/ to keep/");
   assert.equal(seen.bundleLeft, false, "in/workspace.json is removed once unpacked");
-  assert.ok(seen.task.includes("## Your previous version") && seen.task.includes("- in/workspace/keep/notes.md") && seen.task.includes("(attempt 1)"));
+  assert.ok(seen.task.includes("## Your previous version") && seen.task.includes("- keep/notes.md") && seen.task.includes("- in/workspace/out/index.html") && seen.task.includes("(attempt 1)"));
   assert.ok(!seen.task.includes("in/workspace.json"));
   assert.ok(seen.task.includes("## Keeping your work"));
   assert.deepEqual(uploads.map((u) => u.name), ["agent-result.json", WORKSPACE_FILE], "the workspace goes up last");
@@ -357,4 +362,33 @@ test("agentTaskHandler: a payload without workspace uploads no workspace", async
   assert.deepEqual(uploads.map((u) => u.name), ["agent-result.json"]);
   assert.equal(r.workspace, undefined);
   assert.equal(r.workspaceRestore, undefined);
+});
+
+test("agentTaskHandler: keep/ lasts across two revisions, not just one", async (t) => {
+  const home = await withHome(t);
+  // Attempt 1 kept notes and a plan.
+  const d = await tmp(t);
+  await put(d, "out/index.html", "<p>v1</p>");
+  await put(d, "keep/notes.md", "notes v1");
+  await put(d, "keep/plan.md", "plan from attempt 1");
+  const first = (await packWorkspace(d, { jobId: "dddddddd-1111-4111-8111-000000000001", attempt: 1 })).bundle;
+  // Attempt 2 rewrites notes.md only; plan.md must still be in what it hands back.
+  const id2 = "eeeeeeee-1111-4111-8111-000000000005";
+  const hop2 = wsCtx(home, id2, restorePayload(first), { bundle: first });
+  const [, seen2] = await Promise.all([handlers["agent-task"](hop2.ctx), agent(path.join(home, "inbox", id2))]);
+  assert.equal(seen2.restoredPlan, "plan from attempt 1");
+  const second = hop2.uploads.find((u) => u.name === WORKSPACE_FILE)?.text ?? "";
+  const kept2 = parseWorkspaceBundle(second);
+  assert.deepEqual(kept2.files.filter((f) => f.path.startsWith("keep/")).map((f) => [f.path, f.bytes.toString("utf8")]), [
+    ["keep/notes.md", "notes v2"],
+    ["keep/plan.md", "plan from attempt 1"],
+  ]);
+  // Attempt 3 still sees attempt 1's plan.
+  const id3 = "eeeeeeee-1111-4111-8111-000000000006";
+  const hop3 = wsCtx(home, id3, restorePayload(second, { workspace: { upload: true, restore: { artifactId: ART, sha256: sha(second), attempt: 2 } } }), { bundle: second });
+  const [r3, seen3] = await Promise.all([handlers["agent-task"](hop3.ctx), agent(path.join(home, "inbox", id3), "notes v3")]);
+  assert.equal(seen3.restoredPlan, "plan from attempt 1");
+  assert.equal(seen3.restoredNote, "notes v2");
+  assert.ok(seen3.task.includes("(attempt 2)") && seen3.task.includes("- keep/plan.md"));
+  assert.deepEqual(r3.workspaceRestore, { files: 3, attempt: 2 });
 });

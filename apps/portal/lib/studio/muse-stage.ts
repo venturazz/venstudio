@@ -11,7 +11,7 @@ import { versionBefore } from "./muse-task.ts";
 import type { ChatMessage } from "./director.ts";
 import { PAGE_BUNDLE_KIND } from "./page-bundle.ts";
 import { PRODUCE_TIMEOUT_SEC } from "./produce.ts";
-import { withWorkspaceRestore, workspaceUploadFlag, type StoredWorkspace } from "./run-workspace.ts";
+import { withWorkspaceRestore, type StoredWorkspace } from "./run-workspace.ts";
 
 /**
  * The stages that may run on Muse, including html-design: the agent writes the page as index.html beside its
@@ -181,8 +181,6 @@ export function museStagePayload(o: { stage: MuseThinkStage; prompt: string; run
     outputs: page ? ["result.json", "index.html"] : ["result.json"],
     context,
     timeoutSec: page ? MUSE_PAGE_TIMEOUT_SEC : MUSE_TIMEOUT_SEC,
-    // Page work is kept (run workspace, worker 0.25.0), so its files can be looked at and revised later.
-    ...(page ? workspaceUploadFlag() : {}),
   };
 }
 

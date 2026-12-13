@@ -139,8 +139,8 @@ tasks, and a produce revision only got the title, the angle, the narration and t
 revision then wrote the whole video again. The run workspace keeps the last version in the portal so a revision edits
 it.
 
-**What is kept.** When the payload has `workspace: {upload: true}` (every produce task, every html-design page task
-and every facade task), the worker packs, after `out/DONE` and after every other upload:
+**What is kept.** When the payload has `workspace: {upload: true}` (every produce task and every facade task), the
+worker packs, after `out/DONE` and after every other upload:
 
 - `out/`: the page sources and `result.json` (not `DONE`, `PROGRESS.json` or `FAILED.json`);
 - `measure/`: the stills and `MEASUREMENTS.jsonl`;
@@ -153,20 +153,28 @@ third and the bundle is uploaded as one file under the 25 MB limit). Dot files, 
 stills, not the page. The bundle is the artifact `agent-workspace.json`; the job result has `workspace: {name, files,
 bytes, sha256, skipped}`, or `workspace: {skipped: "<reason>"}` when nothing could be kept. Keeping never fails a job.
 
+Only a finished attempt is kept: one that writes `out/DONE` without `FAILED.json`. An attempt that fails, times out or
+loses its machine keeps nothing, and the next attempt starts from the last finished version. That is deliberate: a
+failed attempt is not a version VEN or the owner saw, so it is not a safe base for "change only what the note asks".
+The html-design page task does not keep a workspace, because nothing revises it from its files.
+
 **Where it goes.** The portal records the artifact in `run_workspaces` (migration 0030) when the worker completes the
 job, before the run or the facade task moves on: one row per workspace with the run, the facade task, its thread, the
 stage and the attempt.
 
 **Where it comes back.** A produce revision (the owner or `steer_run` sends the video back) gets the run's latest
-workspace; a facade reply (`muse_task_reply`, attempt 2 and later) gets the task's latest. The payload names it as an
+workspace; a facade reply (`muse_task_reply`, attempt 2 and later) gets the task's own latest (never another task's
+in the same thread). The payload names it as an
 input (`in/workspace.json`) plus `workspace.restore` with its sha256. The worker checks that sha256, every path (no
 absolute path, no `..`, no backslash, only under `out/`, `measure/` or `keep/`, only allowed extensions) and every
-file's sha256, then unpacks it into `in/workspace/` before it writes TASK.md, and deletes `in/workspace.json`. TASK.md
+file's sha256, then unpacks `out/` and `measure/` into `in/workspace/` and `keep/` straight back into `keep/` before it
+writes TASK.md, and deletes `in/workspace.json`. `keep/` goes back to its own place so it is packed again and lasts
+across any number of revisions (`in/` is never packed). TASK.md
 gets "Your previous version": the file list and "Start from it. Change only what the note asks; keep everything else."
 A bundle that fails any check is not unpacked; TASK.md says the previous version could not be restored and the task
 runs as before. A retried attempt (clone on retry) copies the payload, so it restores the same workspace. The worker
 downloads the file through the normal inputs route, which serves it only when the job's own `payload.inputs` lists it
-and it belongs to the same run (payload `runId`) or to the same facade task or thread.
+and it belongs to the same run (payload `runId`) or is a recorded workspace of the same facade task.
 
 **Seeing the results.** A facade task's `list-artifacts` lists the files of every attempt of that task, and each line
 has `role`: `workspace`, `page`, `video`, `still`, `result` or `file` (`kind` stays the file type). `get-artifact
@@ -180,8 +188,11 @@ and the restore refuses anything that is not a plain file under the three folder
 **Rendering.** A revision edits the page; html-capture then re-renders the video from the edited page, which is cheap
 compared with rewriting. Re-rendering only the scenes that changed is a later optimisation and not built.
 
-A worker older than 0.25.0 ignores `workspace`; at most it downloads one extra `in/workspace.json`, and it does not
-keep a workspace, so nothing is restored next time.
+A worker older than 0.25.0 does not report the `run-workspace` capability, so when it claims a job the portal hands it
+the payload without `workspace.restore` and without the workspace input (the job row keeps them, so a retry on a
+0.25.0 worker still restores). It downloads nothing extra, and a produce PROMPT.md says to work from the summary of the
+last version when `in/workspace/` is not there. An old worker does not keep a workspace, so nothing is restored next
+time.
 
 ## What is next
 

@@ -402,7 +402,7 @@ async function startAttempt(task: TaskRecord, preferredWorkerId: string | null):
       attempt: task.attempt,
     });
     // A reply (attempt 2 and later) starts from what the last attempt made (run workspace, worker 0.25.0).
-    const previous = task.attempt > 1 ? await latestTaskWorkspace(task.id, task.threadId).catch(() => null) : null;
+    const previous = task.attempt > 1 ? await latestTaskWorkspace(task.id).catch(() => null) : null;
     const jobId = await createJob({ type: "agent-task", payload: withWorkspaceRestore(payload, previous), priority: FACADE_JOB_PRIORITY[req.priority], preferredWorkerId, createdBy: null });
     const attached = await sql.begin(async (tx) => {
       // Under the row lock this UPDATE takes, a cancel either landed first (no attach) or sees this job and stops it.

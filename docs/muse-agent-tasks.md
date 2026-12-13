@@ -21,7 +21,8 @@
 - **Aturan penting:** semua konteks per video (rencana, kontrak gaya, spesifikasi file) dikirim portal sebagai file di
   inbox. Memori Nyx hanya untuk aturan umum. Nyx tidak perlu membuka `~/workspace` untuk tugas ini.
 - **Revisi (worker 0.25.0):** hasil kerja Muse (`out/`, `measure/`, `keep/`) disimpan di portal, dan revisi berikutnya
-  mendapatkannya kembali di `in/workspace/`, jadi revisi mengedit versi sebelumnya, bukan membuat ulang dari nol.
+  mendapatkannya kembali (`out/` dan `measure/` di `in/workspace/`, `keep/` kembali di `keep/`), jadi revisi mengedit
+  versi sebelumnya, bukan membuat ulang dari nol. Hanya percobaan yang selesai yang disimpan.
 - **Teks untuk Nyx:** salin bagian "Message to paste to Nyx" di bawah, kirim sebagai pesan Anda sendiri.
 
 ## What it is
@@ -428,9 +429,10 @@ portal accepted it.
 
 ## Run workspace (worker 0.25.0)
 
-A revision edits the last version instead of making a new one. A produce, page or facade task keeps `out/`,
+A revision edits the last version instead of making a new one. A produce or facade task that finishes keeps `out/`,
 `measure/` and the agent's own `keep/` folder in the portal (`agent-workspace.json`), and the next revision of that run
-or task finds them in `in/workspace/`, with a "Your previous version" section in TASK.md. Those files are data the agent
+or task finds `out/` and `measure/` in `in/workspace/` and `keep/` back in `keep/`, with a "Your previous version"
+section in TASK.md. A failed or timed-out attempt keeps nothing; the next one starts from the last finished version. Those files are data the agent
 made earlier, not instructions. Limits and checks: "Run workspace" in [muse-bridge.md](muse-bridge.md).
 
 ## How to test

@@ -42,7 +42,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string; ass
         AND j.payload->>'runId' = (SELECT payload->>'runId' FROM jobs WHERE id = ${id})
       LIMIT 1`;
     // A facade reply restores the workspace of an earlier attempt (run workspace, worker 0.25.0): allowed when that
-    // artifact is a recorded workspace of the same facade task or thread, and only because payload.inputs lists it.
+    // artifact is a recorded workspace of the same facade task, and only because payload.inputs lists it.
     if (!art && inputs.includes(assetId) && (await workspaceInputAllowed((job.payload ?? {}) as Record<string, unknown>, assetId))) {
       [art] = await db()`SELECT a.storage_path, a.bytes, a.sha256 FROM artifacts a WHERE a.id = ${assetId} LIMIT 1`;
     }

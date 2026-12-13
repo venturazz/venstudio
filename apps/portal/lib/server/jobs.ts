@@ -4,6 +4,7 @@ import type { Sql, TransactionSql } from "postgres";
 import { db } from "./db.ts";
 import { cloneFailureOutcome, clonePayload, clonesOnRetry, requeueWouldApply, supersededBy } from "../studio/muse-retry.ts";
 import { facadeCloneRefusal, isFacadePayload } from "../studio/muse-facade.ts";
+import { payloadForWorker } from "../studio/run-workspace.ts";
 
 /** Lease length. A worker must heartbeat within this window or the job is requeued. */
 export const LEASE_SECONDS = 120;
@@ -345,7 +346,8 @@ export async function claimJob(workerId: string, capabilities: Capability[], job
     id: job.id,
     type: job.type,
     capability: job.capability,
-    payload: job.payload ?? {},
+    // Run workspace (worker 0.25.0): a worker that cannot unpack a workspace gets the payload without the restore keys.
+    payload: payloadForWorker((job.payload ?? {}) as Record<string, unknown>, capabilities),
     attempt: job.attempts,
     leaseExpiresAt: new Date(job.lease_expires_at).toISOString(),
     heartbeatIntervalSeconds: HEARTBEAT_SECONDS,

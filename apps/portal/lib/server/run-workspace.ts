@@ -90,9 +90,9 @@ export async function latestRunWorkspace(runId: string, stage?: string): Promise
 
 /**
  * The newest workspace of a facade task, or null. Only the task's own attempts: a thread holds other tasks too, and
- * their files are not this task's previous version (threadId is accepted for the inputs route rule, not used here).
+ * their files are not this task's previous version.
  */
-export async function latestTaskWorkspace(taskId: string, _threadId?: string | null): Promise<RunWorkspace | null> {
+export async function latestTaskWorkspace(taskId: string): Promise<RunWorkspace | null> {
   if (!UUID_RE.test(taskId)) return null;
   const [r] = await db()`
     SELECT artifact_id, sha256, attempt, job_id, files, bytes, created_at FROM run_workspaces
@@ -104,8 +104,9 @@ export async function latestTaskWorkspace(taskId: string, _threadId?: string | n
 
 /**
  * Whether a job may download a workspace artifact as an input: the artifact is a recorded workspace of the job's own
- * facade task, or of another task in the same thread. The caller has already checked the artifact is in the job's
- * own payload.inputs.
+ * facade task. Never another task's, even in the same thread: no payload names one (latestTaskWorkspace), so allowing
+ * it would only widen what a crafted payload could fetch. The caller has already checked the artifact is in the
+ * job's own payload.inputs.
  */
 export async function workspaceInputAllowed(jobPayload: Record<string, unknown>, artifactId: string): Promise<boolean> {
   if (!UUID_RE.test(artifactId)) return false;
@@ -113,8 +114,7 @@ export async function workspaceInputAllowed(jobPayload: Record<string, unknown>,
   if (!taskId) return false;
   const [r] = await db()`
     SELECT 1 AS ok FROM run_workspaces w
-    WHERE w.artifact_id = ${artifactId}
-      AND (w.facade_task_id = ${taskId} OR w.thread_id = (SELECT t.thread_id FROM muse_tasks t WHERE t.id = ${taskId}))
+    WHERE w.artifact_id = ${artifactId} AND w.facade_task_id = ${taskId}
     LIMIT 1
   `;
   return Boolean(r);

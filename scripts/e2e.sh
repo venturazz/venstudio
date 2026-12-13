@@ -559,9 +559,13 @@ mt_wait "$FACADE_TASK" done
 FACADE_JOB2=$(q "SELECT current_job_id FROM muse_tasks WHERE id = '$FACADE_TASK'")
 [ "$FACADE_JOB2" != "$FACADE_JOB1" ] || fail "the reply did not make a new job"
 grep -qF "E2E-ANSWER-BLUE" "$INBOX/$FACADE_JOB2/THREAD.md" || fail "the second attempt's THREAD.md does not carry VEN's reply"
-# Run workspace (worker 0.25.0): attempt 1 kept its workspace, and the reply's inbox got it back in in/workspace/.
+# Run workspace (worker 0.25.0): attempt 1 kept its workspace, and the reply's inbox got keep/ back in keep/ (out/ and
+# measure/ go to in/workspace/). Attempt 2 wrote no keep/ of its own, so its workspace still holding keep/notes.md
+# shows keep/ lasts past one revision.
 [ "$(q "SELECT count(*) FROM run_workspaces WHERE facade_task_id = '$FACADE_TASK' AND job_id = '$FACADE_JOB1'")" = "1" ] || fail "attempt 1 has no run_workspaces row"
-[ "$(cat "$INBOX/$FACADE_JOB2/in/workspace/keep/notes.md" 2>/dev/null)" = "E2E-KEEP" ] || fail "the reply's inbox has no in/workspace/keep/notes.md: $(q "SELECT result->'workspaceRestore' FROM jobs WHERE id = '$FACADE_JOB2'")"
+[ "$(cat "$INBOX/$FACADE_JOB2/keep/notes.md" 2>/dev/null)" = "E2E-KEEP" ] || fail "the reply's inbox has no keep/notes.md: $(q "SELECT result->'workspaceRestore' FROM jobs WHERE id = '$FACADE_JOB2'")"
+[ ! -e "$INBOX/$FACADE_JOB2/in/workspace/keep" ] || fail "keep/ was restored under in/workspace/, where it is never kept again"
+[ "$(q "SELECT count(*) FROM run_workspaces w, jsonb_array_elements(w.manifest) f WHERE w.job_id = '$FACADE_JOB2' AND f->>'path' = 'keep/notes.md'")" = "1" ] || fail "attempt 2's workspace lost keep/notes.md"
 grep -qF "## Your previous version" "$INBOX/$FACADE_JOB2/TASK.md" || fail "the reply's TASK.md has no previous version section"
 [ "$(q "SELECT count(*) FROM jobs WHERE payload->>'facadeTaskId' = '$FACADE_TASK'")" = "2" ] || fail "the task should have exactly two jobs"
 grep -qF "$FACADE_CODE" <<<"$(q "SELECT summary FROM muse_threads t JOIN muse_tasks m ON m.thread_id = t.id WHERE m.id = '$FACADE_TASK'")" || fail "the thread summary does not name the task"

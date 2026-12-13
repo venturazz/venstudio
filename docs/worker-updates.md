@@ -9,7 +9,7 @@ old manual procedure (fetch `install.sh`, compare its sha256, ask the Muse agent
   portal (Ed25519) dan cocok sha256-nya. Update dipasang di antara job, tidak pernah di tengah job; versi lama
   disimpan; kalau versi baru gagal self-test atau gagal start dua kali, worker kembali ke versi lama dan melapor.
 - Worker 0.24.0 menambah perintah skill di tools/venstudio (hanya baca library skill dan lapor masalah skill); satu worker bisa dicoba dulu dengan Approve each update.
-- Worker 0.25.0 menyimpan workspace tugas Muse (out/, measure/, keep/) ke portal sebagai agent-workspace.json, dan revisi berikutnya mendapatkannya kembali di in/workspace/, jadi revisi mengedit versi sebelumnya, bukan membuat ulang dari nol. Worker lama tetap berjalan seperti biasa.
+- Worker 0.25.0 menyimpan workspace tugas Muse (out/, measure/, keep/) ke portal sebagai agent-workspace.json, dan revisi berikutnya mendapatkannya kembali (out/ dan measure/ di in/workspace/, keep/ kembali di keep/), jadi revisi mengedit versi sebelumnya, bukan membuat ulang dari nol. Worker lama tetap berjalan seperti biasa.
 - Owner memilih mode di **Workers → Worker updates**: Automatic (bawaan), Approve each update, atau Off.
 - Yang perlu owner lakukan: **sekali saja** kirim pesan "Manual update" (ada di kartu worker di halaman
   Workers, beserta sha256 install.sh) ke akun Muse. Setelah itu tidak perlu apa-apa lagi; agen Muse tidak perlu
@@ -227,10 +227,11 @@ and the portal refuses new Muse tasks with 503 while no ready worker is at 0.23.
 added. When an agent-task payload has `workspace.upload`, the worker packs the agent's `out/`, `measure/` and `keep/`
 (text and images only, at most 200 files and 16 MB) into `agent-workspace.json` after DONE and uploads it last; a
 failure there is logged in the result and never fails the job. When the payload has `workspace.restore`, the worker
-checks the downloaded bundle's sha256, every path and every file checksum, unpacks it into `in/workspace/` before it
-writes `TASK.md`, and `TASK.md` gets a "Your previous version" section. A payload without `workspace` gives the same
-`TASK.md` as 0.24.0. The worker reports the capability `run-workspace`. Older workers ignore the key; at most they
-download one extra `in/workspace.json`.
+checks the downloaded bundle's sha256, every path and every file checksum, unpacks `out/` and `measure/` into
+`in/workspace/` and `keep/` back into `keep/` before it writes `TASK.md`, and `TASK.md` gets a "Your previous version"
+section. Only a finished attempt is kept; a failed or timed-out one keeps nothing. A payload without `workspace` gives
+the same `TASK.md` as 0.24.0. The worker reports the capability `run-workspace`. An older worker does not report it,
+so the portal leaves the restore keys out of the payload it claims and the agent works from the PROMPT.md summary.
 
 To try it on one worker first: set **Approve each update**, approve v0.25.0 on one worker card, send a reply to a Muse
 task, then **Approve all**.

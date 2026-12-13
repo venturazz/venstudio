@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import {
   artifactRole,
   parseWorkspaceManifest,
+  payloadForWorker,
   restoredWorkspaceOf,
   RUN_WORKSPACE_CAPABILITY,
   RUN_WORKSPACE_WORKER_VERSION,
@@ -100,4 +101,19 @@ test("workspaceArtifactLine gives an agent download path, and the attempt of a f
   assert.equal(workspaceAttemptOf({ facadeAttempt: 3 }), 3);
   assert.equal(workspaceAttemptOf({}), 1);
   assert.equal(workspaceAttemptOf({ facadeAttempt: "2" }, 0), 0);
+});
+
+test("payloadForWorker: an older worker gets no restore keys, a 0.25.0 worker gets the payload as stored", () => {
+  const stored = withWorkspaceRestore({ inputs: ["cccccccc-1111-4111-8111-000000000001"], inputFiles: [{ assetId: "cccccccc-1111-4111-8111-000000000001", name: "ref.png" }], runId: "r" }, WS);
+  const copy = structuredClone(stored);
+  assert.equal(payloadForWorker(stored, ["echo", RUN_WORKSPACE_CAPABILITY]), stored);
+  const old = payloadForWorker(stored, ["echo", "muse-agent"]);
+  assert.deepEqual(old.inputs, ["cccccccc-1111-4111-8111-000000000001"]);
+  assert.deepEqual(old.inputFiles, [{ assetId: "cccccccc-1111-4111-8111-000000000001", name: "ref.png" }]);
+  assert.deepEqual(old.workspace, { upload: true });
+  assert.equal(old.runId, "r");
+  assert.deepEqual(stored, copy, "the stored payload is not changed");
+  // Nothing to take out: the same object back.
+  const plain = { inputs: [], workspace: { upload: true } };
+  assert.equal(payloadForWorker(plain, []), plain);
 });

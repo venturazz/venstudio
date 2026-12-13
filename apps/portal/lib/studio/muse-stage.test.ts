@@ -316,7 +316,7 @@ test("a produce payload keeps its workspace, and a revision restores the last on
   assert.deepEqual(revision.inputFiles, [{ assetId: ws.artifactId, name: "workspace.json" }]);
   assert.deepEqual(revision.workspace, { upload: true, restore: { artifactId: ws.artifactId, sha256: ws.sha256, attempt: 1, fromJobId: ws.jobId } });
   assert.deepEqual(museStagePayloadIssues(revision), []);
-  // A page task keeps its workspace; a thinking step does not ask for one.
-  assert.deepEqual(museStagePayload({ stage: "html-design", prompt: "x", runId: "r", project: "p" }).workspace, { upload: true });
+  // Only the produce task keeps a workspace: nothing restores an html-design page or a thinking step, so they upload none.
+  assert.equal("workspace" in museStagePayload({ stage: "html-design", prompt: "x", runId: "r", project: "p" }), false);
   assert.equal("workspace" in museStagePayload({ stage: "script", prompt: "x", runId: "r", project: "p" }), false);
 });
