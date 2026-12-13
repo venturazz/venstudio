@@ -11,6 +11,7 @@ import { versionBefore } from "./muse-task.ts";
 import type { ChatMessage } from "./director.ts";
 import { PAGE_BUNDLE_KIND } from "./page-bundle.ts";
 import { PRODUCE_TIMEOUT_SEC } from "./produce.ts";
+import { withWorkspaceRestore, type StoredWorkspace } from "./run-workspace.ts";
 
 /**
  * The stages that may run on Muse, including html-design: the agent writes the page as index.html beside its
@@ -213,7 +214,17 @@ export function directionMarkdown(direction: string): string {
  * the skill library, and the measuring tools. The worker treats it as a page task (stage html-design) that may take
  * longer (worker 0.21.0); museStage stays "idea", the run's stage that waits for it. Pure.
  */
-export function museProducePayload(o: { brief: string; prompt: string; notes?: string; direction?: string; runId: string; project: string; measure: PageMeasure }): Record<string, unknown> {
+export function museProducePayload(o: {
+  brief: string;
+  prompt: string;
+  notes?: string;
+  direction?: string;
+  runId: string;
+  project: string;
+  measure: PageMeasure;
+  /** A revision (run workspace, worker 0.25.0): the last stored workspace of this run, restored into in/workspace/. */
+  workspace?: StoredWorkspace | null;
+}): Record<string, unknown> {
   const direction = o.direction?.trim();
   const context: ContextFile[] = [
     { name: "BRIEF.md", text: clipText(o.brief, 40 * 1024) },
@@ -221,7 +232,7 @@ export function museProducePayload(o: { brief: string; prompt: string; notes?: s
     { name: "PROMPT.md", text: clipText(o.prompt, PROMPT_MAX_BYTES) },
     ...(o.notes ? [{ name: "NOTES.md", text: clipText(o.notes, 8 * 1024) }] : []),
   ];
-  return {
+  const payload: Record<string, unknown> = {
     inputs: [],
     mode: "hold",
     runId: o.runId,
@@ -237,6 +248,8 @@ export function museProducePayload(o: { brief: string; prompt: string; notes?: s
     measure: o.measure,
     timeoutSec: PRODUCE_TIMEOUT_SEC,
   };
+  // The worker keeps the workspace of every produce task, and a revision gets the last one back.
+  return withWorkspaceRestore(payload, o.workspace ?? null);
 }
 
 /** Problems with a payload before it is queued, using the worker's own context rules. [] when it is usable. */

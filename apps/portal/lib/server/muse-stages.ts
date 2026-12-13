@@ -4,6 +4,7 @@ import { cancelJob, createJob } from "./jobs.ts";
 import { museFlagOn, museWorkerFacts, readArtifactText } from "./muse-tasks.ts";
 import { resolveSuccessor } from "../studio/muse-retry.ts";
 import { MUSE_RESULT_MAX_BYTES } from "../studio/muse-task.ts";
+import type { StoredWorkspace } from "../studio/run-workspace.ts";
 import { skillForPack } from "./style-packs.ts";
 import { skillCapability } from "../agent-skills.ts";
 import { openStored } from "./storage.ts";
@@ -53,7 +54,18 @@ export async function museProduceReadiness(recipe: string): Promise<string[]> {
 }
 
 /** Queues a produce task (produce.ts): BRIEF.md and PROMPT.md, the page and result.json back. Returns the job id. */
-export async function startMuseProduce(o: { runId: string; channelId: string | null; project: string; brief: string; prompt: string; notes?: string; direction?: string; measure: PageMeasure }): Promise<string> {
+export async function startMuseProduce(o: {
+  runId: string;
+  channelId: string | null;
+  project: string;
+  brief: string;
+  prompt: string;
+  notes?: string;
+  direction?: string;
+  measure: PageMeasure;
+  /** A revision: the run's last workspace (run workspace, worker 0.25.0), restored into in/workspace/. */
+  workspace?: StoredWorkspace | null;
+}): Promise<string> {
   const payload = museProducePayload(o);
   const issues = museStagePayloadIssues(payload);
   if (issues.length > 0) throw new Error(`The Muse produce task is not usable: ${issues.join("; ")}`);

@@ -7,6 +7,8 @@ import { saveQcReport } from "./qc.ts";
 import { ensureSeedTemplates, getTemplate } from "./templates.ts";
 import { hermesJson } from "./hermes-json.ts";
 import { museProduceReadiness, museRenderReadiness, museStageReadiness, pollMuseStage, startMuseProduce, startMuseStage } from "./muse-stages.ts";
+import { runWorkspaceOfJob } from "./run-workspace.ts";
+import { PRODUCE_JOB_KEY, produceJobOf } from "../studio/run-workspace.ts";
 import { MUSE_POLL_SEC, museOverflowApplies, runsOnMuse, type MuseThinkStage, type PageMeasure } from "../studio/muse-stage.ts";
 import { renderParamsForStyle } from "../studio/scene-plan.ts";
 import { applyReviewMode } from "../studio/review-mode.ts";
@@ -513,6 +515,8 @@ async function produceStage(run: RunInfo, st: StageRow, template: Template, ctx:
   const validate = (v: unknown, page?: ReadonlyArray<{ path: string; text: string }> | null) => validateProduce(v, page, { vendored: d.brief.vendored });
   const existing = typeof st.output.museJobId === "string" ? st.output.museJobId : "";
   let answer: ProduceResult;
+  // The job that made this version (after any clone on retry): its workspace is the one the next revision restores.
+  let madeBy = "";
   if (existing) {
     const state = await pollMuseStage(existing, "idea");
     if (state.kind === "wait") return { ok: false, error: state.text, museWait: { jobId: state.jobId, until: new Date(Date.now() + state.pollSec * 1000), text: state.text } };
@@ -520,6 +524,7 @@ async function produceStage(run: RunInfo, st: StageRow, template: Template, ctx:
     const checked = validate(state.value, state.page);
     if (!checked.ok) return { ok: false, error: `The video Muse produced was not usable: ${checked.issues.slice(0, 6).join("; ")}` };
     answer = checked.value;
+    madeBy = state.jobId;
     // What it learned goes with the channel and style, whatever the owner decides about this video.
     await saveMuseNotes(run.channelId, template.styleId, run.id, answer.memory).catch((err) => console.error("muse memory save failed", run.id, err));
   } else {
@@ -528,6 +533,10 @@ async function produceStage(run: RunInfo, st: StageRow, template: Template, ctx:
     // A revision works from the last version Muse made, with what has to change.
     const [prev] = feedback ? await sql`SELECT output FROM pipeline_stages WHERE run_id = ${run.id} AND stage = 'idea' AND output ? 'produce' ORDER BY attempt DESC LIMIT 1` : [];
     const previous = prev ? readProduce(toObject(prev.output)) : null;
+    // Run workspace (worker 0.25.0): the files of that last version, so the revision edits them instead of redoing it.
+    // Only the workspace of the job that made it: a version that kept none restores nothing, never an older one.
+    const madeByJob = prev ? produceJobOf(prev.output) : null;
+    const workspace = previous && madeByJob ? await runWorkspaceOfJob(run.id, "idea", madeByJob).catch(() => null) : null;
     const memory = await readMuseMemory(run.channelId, template.styleId).catch(() => null);
     const jobId = await startMuseProduce({
       notes: produceNotesMarkdown(memory),
@@ -536,15 +545,16 @@ async function produceStage(run: RunInfo, st: StageRow, template: Template, ctx:
       channelId: run.channelId,
       project: run.topic || "VenStudio video",
       brief: produceBriefMarkdown(facts),
-      prompt: producePromptMarkdown(facts, d.brief, template, { feedback, previous }),
+      prompt: producePromptMarkdown(facts, d.brief, template, { feedback, previous, ...(workspace ? { workspace: { attempt: workspace.attempt, files: workspace.files } } : {}) }),
       measure: d.measure,
+      workspace,
     });
     const text = "Waiting for a Muse worker to take the video";
     return { ok: false, error: text, museWait: { jobId, until: new Date(Date.now() + MUSE_POLL_SEC * 1000), text } };
   }
   const narrationSec = estimateNarrationSec(answer.script, wpm);
   const idea = produceIdea(answer);
-  return { ok: true, result: { ideas: [idea] }, gate: produceGate(answer, template, { durationSec: run.config.durationSec, wordsPerMinute: wpm, narrationSec }), extra: { produce: answer, chosenIdea: idea } };
+  return { ok: true, result: { ideas: [idea] }, gate: produceGate(answer, template, { durationSec: run.config.durationSec, wordsPerMinute: wpm, narrationSec }), extra: { produce: answer, chosenIdea: idea, ...(madeBy ? { [PRODUCE_JOB_KEY]: madeBy } : {}) } };
 }
 
 async function runModel(run: RunInfo, st: StageRow, template: Template, feedback: string): Promise<StageOutcome> {

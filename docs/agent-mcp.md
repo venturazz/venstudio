@@ -144,7 +144,12 @@ error or failed its checks also shows as `waiting_review`, with the reason in `m
 `{"code": "VS-0042"}`. Returns the idea (`title`, `angle`, `why`), `narration_script`, `scenes` (`beat`, `seconds`,
 `caption`), `muse_note` (what Muse took from your direction and what it rejected), `skills_used`, `sources`, `memory`,
 `measure` (the worker's preview: still count, console errors, blocked requests, `verified`), `qc` (one row per gate),
-`review` (`state`, what it waits on, `can_steer`) and `stills_note`.
+`review` (`state`, what it waits on, `can_steer`), `stills_note` and `files`.
+
+`files` (run workspace, worker 0.25.0) holds the run's latest files, each `null` when there is none:
+`workspace` (`attempt`, `files`, `bytes`, `sha256`, `url`: what Muse kept of its last version, which a revision starts
+from), `page` (`agent-page.json`, the page bundle) and `video` (the latest rendered MP4 of the run). `url` is an
+`/api/agent/artifacts/<id>` path for the same key. A facade task's files on the run are not listed here.
 
 On MCP, up to four preview stills follow as image content (JPEG, each under 400 KB, all under 1.2 MB; a larger one is
 skipped and the text says so). On REST, `stills` lists `download_path` values instead. Those are
@@ -158,7 +163,8 @@ the same body (no such file, a file that is not an image, or a still of another 
 whether a file exists. A missing or bad key is the 401 described above.
 
 The same route serves the files of a Muse task (the `artifacts[].url` of a task result) to the key that made the task,
-or to any `staff` key. Stills stay inline; any other file is sent as a download. The portal's `/api/artifacts/<id>` still needs a
+or to any `staff` key, and the `files` of `run_result` (the workspace, the page bundle and the rendered video of a run
+the key may see). No other file of a run is served here. Stills stay inline; any other file is sent as a download. The portal's `/api/artifacts/<id>` still needs a
 browser session and is not for agents.
 
 ### steer_run (generate)
@@ -257,7 +263,7 @@ portal and audit; no tool lists them.
 
 ```json
 {"summary": "...", "answer": "...", "decisions": ["..."], "questions": [],
- "artifacts": [{"name": "chart.png", "url": "/api/agent/artifacts/<id>", "sha256": "..."}],
+ "artifacts": [{"name": "chart.png", "url": "/api/agent/artifacts/<id>", "sha256": "...", "kind": "still"}],
  "verification": {"performed": ["..."], "passed": true, "notes": []},
  "next_actions": ["..."], "confidence": "medium"}
 ```
@@ -265,7 +271,8 @@ portal and audit; no tool lists them.
 A `review` task adds `"verdict": "pass" | "revise" | "fail"` and `"risks": [...]`. The check is soft: a missing or odd
 field keeps what is there and adds a line to `verification.notes` (a missing `confidence` reads as `low`, a missing
 `verification.passed` as false). `artifacts` are the other files the job uploaded; fetch them with the same key from
-`url`.
+`url`. `kind` is `workspace`, `page`, `video`, `still` or `file`; `agent-workspace.json` (kind `workspace`, worker
+0.25.0) is what Muse kept of this attempt, and a `muse_task_reply` starts the next attempt from it.
 
 ### needs_input and blocked
 

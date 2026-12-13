@@ -7,6 +7,7 @@ import { unauthenticatedBody, type AgentTier } from "../studio/agent-keys.ts";
 import { authenticateAgent, findRunByCode, findRunByIdempotency } from "./agent-keys.ts";
 import { ensureSeedTemplates, listTemplates } from "./templates.ts";
 import { listSkillIssues } from "./hermes-skills-gateway.ts";
+import { latestRunWorkspace } from "./run-workspace.ts";
 import { skillForPack, styleRegistry } from "./style-packs.ts";
 import { contentTypeFor, openStored } from "./storage.ts";
 import { workflowForPack } from "../studio/recipes.ts";
@@ -311,6 +312,34 @@ async function readBytes(path: string, limit: number): Promise<Buffer | null> {
   }
 }
 
+/**
+ * The run's latest workspace, page bundle and rendered video (run workspace, worker 0.25.0), for run_result. Only the
+ * run's own jobs and work orders count; a facade task's files on the run are not the run's.
+ */
+async function runFiles(runId: string): Promise<NonNullable<ResultInput["files"]>> {
+  const sql = db();
+  const [ws, pageRows, videoRows] = await Promise.all([
+    latestRunWorkspace(runId).catch(() => null),
+    sql`
+      SELECT a.id, a.bytes, a.sha256 FROM artifacts a JOIN jobs j ON j.id = a.job_id
+      WHERE a.name = 'agent-page.json' AND j.payload->>'runId' = ${runId} AND COALESCE(j.payload->>'museStage', '') <> 'facade'
+      ORDER BY a.created_at DESC LIMIT 1`,
+    sql`
+      SELECT a.id, a.name, a.bytes, a.sha256 FROM artifacts a
+      WHERE (a.name LIKE '%.mp4' OR a.content_type LIKE 'video/%')
+        AND (a.job_id IN (SELECT j.id FROM jobs j WHERE j.payload->>'runId' = ${runId} AND COALESCE(j.payload->>'museStage', '') <> 'facade')
+          OR a.job_id IN (SELECT w.job_id FROM work_orders w WHERE w.run_id::text = ${runId} AND w.job_id IS NOT NULL))
+      ORDER BY a.created_at DESC LIMIT 1`,
+  ]);
+  const p = pageRows[0];
+  const v = videoRows[0];
+  return {
+    workspace: ws ? { artifactId: ws.artifactId, attempt: ws.attempt, files: ws.files, bytes: ws.bytes, sha256: ws.sha256 } : null,
+    page: p ? { artifactId: String(p.id), bytes: Number(p.bytes), sha256: String(p.sha256) } : null,
+    video: v ? { artifactId: String(v.id), name: String(v.name), bytes: Number(v.bytes), sha256: String(v.sha256) } : null,
+  };
+}
+
 async function runResult(args: RunRefArgs, ctx: ToolContext) {
   const run = await resolveRun(args, ctx);
   const sql = db();
@@ -377,6 +406,7 @@ async function runResult(args: RunRefArgs, ctx: ToolContext) {
       issues: isRecord(g.details) ? strings(g.details.issues) : [],
     })),
     review: { open: openReview ? { id: openReview.id, stage: openReview.stage, kind: openReview.kind, summary: openReview.summary } : null, lastDecision: lastRows[0] ? { state: lastRows[0].state as string, note: (lastRows[0].note as string | null) ?? "" } : null },
+    files: await runFiles(run.id),
   };
 
   const picked = pickStills(stills);
