@@ -876,11 +876,6 @@ export const facadeHandlers = {
 // Artifacts for the agent door
 
 /**
- * A file of a facade task's job, for the key that owns the task (staff: any), in the form serveStored takes; or null
- * (the route answers 404 for "not found" and "not yours" alike). Only files of facade jobs: run files keep their own
- * rule (stillForAgent).
- */
-/**
  * A run file run_result lists (run workspace, worker 0.25.0): the workspace, the page bundle or a rendered video of a
  * run or facade task this key may see (artifactVisible). Any other artifact is null here, so this adds only the files
  * run_result names to what /api/agent/artifacts/<id> serves.
@@ -898,6 +893,11 @@ export async function runFileForAgent(artifactId: string, who: { tier: AgentTier
   };
 }
 
+/**
+ * A file of a facade task's job, for the key that owns the task (staff: any), in the form serveStored takes; or null
+ * (the route answers 404 for "not found" and "not yours" alike). Only files of facade jobs: run files keep their own
+ * rule (stillForAgent).
+ */
 export async function facadeArtifactForAgent(artifactId: string, who: { tier: AgentTier; keyId: string }) {
   const sql = db();
   const [a] = await sql`
