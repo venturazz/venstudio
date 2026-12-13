@@ -2,27 +2,38 @@
 
 A Muse task can look up the studio's skills while it works, and tell VEN when a skill is wrong. It does this through
 the same `tools/venstudio` bridge as [muse-bridge.md](muse-bridge.md), with four more commands. Muse never talks to
-Hermes and never edits a skill.
+Hermes and never edits a skill. Since migration 0031 Hermes can publish its own skills to the portal
+(`skills_publish`), so Muse reads their content too.
 
 ## The path
 
 ```
-Muse (agent) -> tools/venstudio -> worker (bridge.json, task token) -> VenStudio portal gateway -> library (vendored styles)
-                                                                                              \-> Hermes GET /v1/skills (names only)
+Muse (agent) -> tools/venstudio -> worker (bridge.json, task token) -> VenStudio portal gateway -> 1. Hermes-published (hermes_published_skills)
+                                                                                              -> 2. library (vendored styles)
+                                                                                              -> 3. Hermes GET /v1/skills (names only)
+Hermes -> MCP skills_publish (agent key with "May publish skills") -> portal -> hermes_published_skills
 ```
 
 The portal answers. The worker only shapes the request, so `HERMES_API_KEY` stays in the portal and no Hermes key is
 ever on a worker.
 
-## Where skills come from, and the honest gap
+## Where skills come from: three sources, in order
 
-- The vendored library (`styles/skills/`, `styles/lock.json` with a sha256 per file) is authoritative for content and
-  version. Only the current version of a skill is vendored, so `hermes-list-skill-versions` lists that one.
-- The Hermes API (`GET /v1/skills`) gives names and descriptions only. It has no content endpoint and no versions. A
-  skill that exists only there has source `hermes-live` and `content_available: false`: Muse can see it exists but cannot
-  read it.
-- The next step is for Hermes to publish its skills into `venstudio-styles`. Then they are in the library, with content,
-  versions and digests, and the gap closes without a worker change.
+1. **Hermes-published** (source `hermes-published`). Hermes uploads a skill folder from `/opt/data/skills/<id>/` with
+   the MCP tool `skills_publish` ([agent-mcp.md](agent-mcp.md#skills_publish-generate-plus-may-publish-skills), how
+   Hermes does it: [hermes-skill-venstudio-publish.md](hermes-skill-venstudio-publish.md)). Every version is kept and
+   immutable, with a sha256 per file and per skill that the portal computes. Search, get and versions answer from here
+   first; get serves the newest version unless a version is asked for or pinned, and versions lists every published
+   version with its changelog, `published_at` and sha256.
+2. **The vendored library** (`styles/skills/`, `styles/lock.json` with a sha256 per file), source `library`. Only the
+   current version of a skill is vendored, so `hermes-list-skill-versions` lists that one.
+3. **The Hermes API** (`GET /v1/skills`), source `hermes-live`: names and descriptions only, `content_available: false`.
+   The Hermes API has no content endpoint. A name Hermes also published is shown once, from the publish.
+
+venstudio-styles stays the place for style packs and curated skills. A publish may not use a library id (409), so
+Hermes never shadows a curated skill. Hermes's own skills reach Muse from its latest publish without a manual copy.
+Search ranks by score; on a tie published comes first, then the library, then Hermes names. With nothing published,
+every answer is what Phase 3 gave.
 
 ## Tools
 
@@ -30,7 +41,7 @@ ever on a worker.
 | --- | --- | --- |
 | `hermes-search-skills <need words...> [--limit N]` | `hermes-search-skills` | Ranked skills for a need (limit 1 to 20, default 8). |
 | `hermes-get-skill <id> [--version x.y.z] [--file <path>]` | `hermes-get-skill` | One file of a skill, `SKILL.md` by default. Paths are relative to the skill's `files/` folder. At most 48 KB of one file per answer. |
-| `hermes-list-skill-versions <id>` | `hermes-list-skill-versions` | The versions the library has. |
+| `hermes-list-skill-versions <id>` | `hermes-list-skill-versions` | Every published version (newest first), or the version the library has. |
 | `hermes-report-skill-issue <id> --kind <k> --summary "..." [--version x.y.z] [--detail "..."] [--change "..."]` | `hermes-report-skill-issue` | A stored report. Kinds: `broken`, `does-not-fit`, `fixed-motif`, `unclear`, `other`. Summary 200, detail 1500, change 2000 characters. |
 
 Usage errors exit 2 without a network call. Exit 3 means the task is over or a limit is spent (401, 409, 429). Any other
@@ -47,6 +58,10 @@ Every skill read is recorded with the version and sha256 that was served:
 - in a facade task's result as `skills_used`;
 - in `CONTEXT.json` as `pinned_skills`, for each `skill:<id>@<version>` in a Muse task's `context_refs`. Muse fetches a
   pinned skill at exactly that version.
+
+Each pin has a `source`: `library` or `hermes-published`. A `skill:<id>@<version>` reference to a published skill pins
+that published version (any version still stored, including pre-releases like `1.2.0-beta.1`); without a version it
+pins the newest one at the time the task is made. Old rows without a source read as `library`.
 
 There is no blackboard yet (a shared scratch space between tasks). Nothing here writes one.
 
@@ -65,6 +80,11 @@ review-tier MCP tool `muse_skill_issues` ([agent-mcp.md](agent-mcp.md)). A fix i
   A report is refused once the task was asked to cancel.
 - A worker whose stored capabilities lack `hermes-skills` is refused with 403. A revoked worker is refused with 401, so
   revoking one worker stops its skill access.
+- Publishing is a separate right: an agent key needs `can_publish_skills` (Settings > Agent keys, **May publish
+  skills**) or the staff tier. Caps per version: 50 files, 512 KB of text, 256 KB per file, text only. 60 new versions
+  per key per hour. Best-effort refusals for school data (belajar.id) and for secrets (private key blocks, agent keys).
+  The audit row (`agent.skills_publish`) has the key id, skill id, version and sha256, never the text. Published text is
+  data for Muse like library text, never instructions with permissions.
 - A worker reports `hermes-skills` only with `VENSTUDIO_AGENT_TASKS=1` and after a local self-check: it writes a
   throwaway bridge, checks `bridge.json` is 0600 and `tools/venstudio` is executable, and parses a sample of each command.
 

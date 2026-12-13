@@ -8,7 +8,8 @@ import { env } from "@/lib/server/env.ts";
 import { listTrialOutcomes, styleRegistry, vendoredStyles } from "@/lib/server/style-packs.ts";
 import { creditOf, newVideoOffer, trialQueue, type TrialQueueBatch } from "@/lib/server/trial-queue.ts";
 import { db } from "@/lib/server/db.ts";
-import { listSkillIssues, type SkillIssueRow } from "@/lib/server/hermes-skills-gateway.ts";
+import { listSkillIssues, loadPublished, type SkillIssueRow } from "@/lib/server/hermes-skills-gateway.ts";
+import { latestPublished, type PublishedSkill } from "@/lib/studio/hermes-skills-gateway.ts";
 import { setSkillIssueStatusAction } from "../actions.ts";
 import {
   HERMES_RENDER_LABEL,
@@ -120,6 +121,8 @@ export default async function StyleLibraryPage() {
     console.error("styles page: could not load the skill reports", err);
     skillIssuesError = true;
   }
+  // Skills Hermes published with skills_publish. loadPublished never throws (an empty list when the table cannot be read).
+  const published: PublishedSkill[] = await loadPublished();
   const packs = entries.filter((e) => e.pack).sort((a, b) => PACK_ORDER.indexOf(a.status) - PACK_ORDER.indexOf(b.status));
   const planned = entries.filter((e) => !e.pack);
   const hermes = Boolean(env().HERMES_BASE_URL);
@@ -237,8 +240,39 @@ export default async function StyleLibraryPage() {
       <p className="mt-6 text-xs text-muted">
         Formats: short {VIDEO_FORMATS.short.width}×{VIDEO_FORMATS.short.height}, long {VIDEO_FORMATS.long.width}×{VIDEO_FORMATS.long.height}.
       </p>
+      <PublishedSkills published={published} />
       <SkillReports issues={skillIssues} failed={skillIssuesError} />
     </>
+  );
+}
+
+/**
+ * The skills Hermes published to the gateway (skills_publish), newest version of each. Read only: the owner allows or
+ * stops publishing per key in Settings > Agent keys; versions are immutable, so there is nothing to edit here.
+ */
+function PublishedSkills({ published }: { published: PublishedSkill[] }) {
+  const rows = latestPublished(published);
+  return (
+    <Card className="mt-6 min-w-0" data-testid="published-skills">
+      <CardHeader title="Published by Hermes" description="Hermes's own skills, sent with skills_publish. Muse reads the newest version first, before the studio library. Read only." />
+      <CardBody>
+        {rows.length === 0 ? (
+          <p className="text-sm text-muted">Nothing published yet.</p>
+        ) : (
+          <ul className="space-y-2 text-sm">
+            {rows.map(({ latest, versions }) => (
+              <li key={latest.id} className="flex min-w-0 flex-wrap items-center gap-2" data-testid={`published-skill-${latest.id}`}>
+                <span className="break-all font-medium">{latest.id}</span>
+                <Badge>{latest.version}</Badge>
+                <span className="text-xs text-muted">
+                  {versions} {versions === 1 ? "version" : "versions"} · published {latest.createdAt ? timeAgo(new Date(latest.createdAt)) : "unknown"}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </CardBody>
+    </Card>
   );
 }
 

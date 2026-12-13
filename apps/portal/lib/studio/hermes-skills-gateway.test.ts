@@ -27,6 +27,19 @@ import {
   searchSkills,
   truncateUtf8,
   validateSkillIssuesArgs,
+  PUBLISH_LIMITS,
+  autoVersion,
+  decidePublishRate,
+  fileSha256,
+  latestPublished,
+  parsePublishArgs,
+  publishConflictMessage,
+  publishDecision,
+  publishIdClash,
+  publishedListBody,
+  skillSha256,
+  validatePublishedListArgs,
+  type PublishedSkill,
 } from "./hermes-skills-gateway.ts";
 import { contextRefText, buildFacadeContext, parseContextRef, type FacadeContextInput } from "./muse-facade.ts";
 
@@ -298,4 +311,227 @@ test("skill context refs: parsing, canonical text, and pinned_skills only with a
   const pin = { id: "breakdown", version: "1.0.0", sha256: "ab".repeat(32), source: "library" as const };
   const withSkill = JSON.parse(buildFacadeContext({ ...base, refs: [...base.refs, { ref: "skill:breakdown@1.0.0", skill: pin }] }).files.find((f) => f.name === "CONTEXT.json")!.text);
   assert.deepEqual(withSkill.pinned_skills, [pin]);
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Hermes-published skills
+
+const P_ARGS = { id: "venstudio-render-pipeline", version: "1.2.0", description: "How Hermes renders a run", changelog: "Adds the audio step", files: [{ path: "SKILL.md", text: "# Render pipeline\n" }, { path: "references/steps.md", text: "1. audio\n" }] };
+
+test("publish arguments: a good call gives sorted files with digests and the skill digest", () => {
+  const p = parsePublishArgs({ ...P_ARGS, files: [...P_ARGS.files].reverse() });
+  assert.ok(p.ok);
+  if (!p.ok) return;
+  assert.equal(p.value.id, "venstudio-render-pipeline");
+  assert.equal(p.value.version, "1.2.0");
+  assert.equal(p.value.versionAuto, false);
+  assert.deepEqual(p.value.files.map((f) => f.path), ["SKILL.md", "references/steps.md"]);
+  assert.equal(p.value.files[0]!.sha256, sha("# Render pipeline\n"));
+  assert.equal(p.value.files[0]!.bytes, Buffer.byteLength("# Render pipeline\n"));
+  assert.equal(p.value.bytes, Buffer.byteLength("# Render pipeline\n") + Buffer.byteLength("1. audio\n"));
+  const lines = `SKILL.md\u0000${sha("# Render pipeline\n")}\nreferences/steps.md\u0000${sha("1. audio\n")}\n`;
+  assert.equal(p.value.sha256, sha(lines));
+  assert.equal(skillSha256([...p.value.files].reverse()), p.value.sha256);
+  assert.equal(fileSha256("é"), sha("é"));
+  // Pre-release versions are fine.
+  assert.ok(parsePublishArgs({ ...P_ARGS, version: "1.2.0-beta.1" }).ok);
+});
+
+test("publish arguments: no version gives 0.0.0-sha.<12 hex>, the same for the same content", () => {
+  const a = parsePublishArgs({ id: "venstudio-html-design", files: [{ path: "SKILL.md", text: "# A\n" }] });
+  const b = parsePublishArgs({ id: "venstudio-html-design", files: [{ path: "SKILL.md", text: "# A\n" }] });
+  assert.ok(a.ok && b.ok);
+  if (!a.ok || !b.ok) return;
+  assert.equal(a.value.versionAuto, true);
+  assert.match(a.value.version, /^0\.0\.0-sha\.[0-9a-f]{12}$/);
+  assert.equal(a.value.version, autoVersion(a.value.sha256));
+  assert.equal(a.value.version, b.value.version);
+  assert.deepEqual(parseGetArgs({ id: "venstudio-html-design", version: a.value.version }), { ok: true, value: { id: "venstudio-html-design", version: a.value.version } });
+  const ref = parseContextRef(`skill:venstudio-html-design@${a.value.version}`);
+  assert.ok(ref.ok);
+});
+
+test("publish arguments: path rules, SKILL.md, unique paths, text only, ids, versions, unknown keys (422)", () => {
+  const status = (raw: unknown) => {
+    const p = parsePublishArgs(raw);
+    return p.ok ? 200 : p.status;
+  };
+  for (const path of ["../x.md", "/etc/passwd", "a/../b", "a\\b", "./SKILL.md", "a//b", ""]) assert.equal(status({ ...P_ARGS, files: [P_ARGS.files[0], { path, text: "x" }] }), 422, path);
+  assert.equal(status({ ...P_ARGS, files: [{ path: "docs/SKILL.md", text: "x" }] }), 422);
+  const noSkill = parsePublishArgs({ ...P_ARGS, files: [{ path: "notes.md", text: "x" }] });
+  assert.match(!noSkill.ok ? noSkill.error : "", /SKILL\.md is required/);
+  assert.equal(status({ ...P_ARGS, files: [P_ARGS.files[0], { path: "skill.md", text: "x" }] }), 422);
+  assert.equal(status({ ...P_ARGS, files: [{ path: "SKILL.md", text: "a\u0000b" }] }), 422);
+  assert.equal(status({ ...P_ARGS, files: [{ path: "SKILL.md", text: 4 }] }), 422);
+  assert.equal(status({ ...P_ARGS, files: [{ path: "SKILL.md", text: "x", mode: 1 }] }), 422);
+  assert.equal(status({ ...P_ARGS, files: [] }), 422);
+  assert.equal(status({ ...P_ARGS, files: "SKILL.md" }), 422);
+  for (const id of ["", "A", "Venstudio", "-x", "a b", "x".repeat(64), "../x"]) assert.equal(status({ ...P_ARGS, id }), 422, id);
+  for (const version of ["1", "1.0", "v1.0.0", "1.0.0-Beta", "1.0.0+build", 3]) assert.equal(status({ ...P_ARGS, version }), 422, String(version));
+  assert.equal(status({ ...P_ARGS, extra: true }), 422);
+  assert.equal(status({ ...P_ARGS, description: "d".repeat(PUBLISH_LIMITS.description + 1) }), 422);
+  assert.equal(status({ ...P_ARGS, changelog: "c".repeat(PUBLISH_LIMITS.changelog + 1) }), 422);
+  assert.equal(status(null), 422);
+});
+
+test("publish arguments: caps are 413 (files, one file, all files together)", () => {
+  const status = (raw: unknown) => {
+    const p = parsePublishArgs(raw);
+    return p.ok ? 200 : p.status;
+  };
+  const many = Array.from({ length: 51 }, (_, i) => ({ path: i === 0 ? "SKILL.md" : `f${i}.md`, text: "x" }));
+  assert.equal(status({ ...P_ARGS, files: many }), 413);
+  assert.equal(status({ ...P_ARGS, files: many.slice(0, 50) }), 200);
+  assert.equal(status({ ...P_ARGS, files: [{ path: "SKILL.md", text: "x".repeat(PUBLISH_LIMITS.fileBytes) }] }), 200);
+  assert.equal(status({ ...P_ARGS, files: [{ path: "SKILL.md", text: "x".repeat(PUBLISH_LIMITS.fileBytes + 1) }] }), 413);
+  // Bytes, not characters: 2-byte characters reach the cap at half the length.
+  assert.equal(status({ ...P_ARGS, files: [{ path: "SKILL.md", text: "é".repeat(PUBLISH_LIMITS.fileBytes / 2 + 1) }] }), 413);
+  const third = "x".repeat(200 * 1024);
+  assert.equal(status({ ...P_ARGS, files: [{ path: "SKILL.md", text: third }, { path: "b.md", text: third }, { path: "c.md", text: third }] }), 413);
+});
+
+test("publish arguments: school data and secrets are refused", () => {
+  const school = parsePublishArgs({ ...P_ARGS, files: [{ path: "SKILL.md", text: "Log in with akun belajar.id" }] });
+  assert.ok(!school.ok && school.status === 422 && /belajar\.id/.test(school.error));
+  assert.equal(parsePublishArgs({ ...P_ARGS, description: "mail guru@smkn1.sch.id" }).ok, false);
+  assert.equal(parsePublishArgs({ ...P_ARGS, changelog: "NISN: 0123456789" }).ok, false);
+  const key = parsePublishArgs({ ...P_ARGS, files: [{ path: "SKILL.md", text: "token vsk_abcdefghijklmnopqrstuvwxyz012345" }] });
+  assert.ok(!key.ok && /secret/.test(key.error));
+  assert.equal(parsePublishArgs({ ...P_ARGS, files: [{ path: "SKILL.md", text: "-----BEGIN OPENSSH PRIVATE KEY-----\nabc" }] }).ok, false);
+});
+
+test("publish decision: insert, replay for the same digest, conflict with the 409 text", () => {
+  assert.equal(publishDecision(null, "aa"), "insert");
+  assert.equal(publishDecision({ sha256: "aa" }, "aa"), "replay");
+  assert.equal(publishDecision({ sha256: "aa" }, "bb"), "conflict");
+  assert.equal(publishConflictMessage("venstudio-html-design", "1.0.0"), "version 1.0.0 of venstudio-html-design is already published with different content; publish a new version");
+  assert.match(String(publishIdClash(fixture(), "breakdown")), /venstudio-styles/);
+  assert.equal(publishIdClash(fixture(), "venstudio-html-design"), null);
+  assert.equal(decidePublishRate(59).ok, true);
+  const r = decidePublishRate(60);
+  assert.equal(!r.ok && r.status, 429);
+});
+
+function pub(id: string, version: string, createdAt: string, text = `# ${id} ${version}\n`, description = `${id} skill`): PublishedSkill {
+  const files = [{ path: "SKILL.md", sha256: sha(text), bytes: Buffer.byteLength(text), text }];
+  return { id, version, sha256: skillSha256(files), description, changelog: `changes in ${version}`, files, bytes: files[0]!.bytes, createdAt };
+}
+const PUBLISHED = [
+  pub("venstudio-render-pipeline", "1.0.0", "2026-12-01T00:00:00.000Z", "# old\n", "Render pipeline for exploded view reels"),
+  pub("venstudio-render-pipeline", "1.1.0", "2026-12-02T00:00:00.000Z", "# new\n", "Render pipeline for exploded view reels"),
+  pub("web-research", "2.0.0", "2026-12-03T00:00:00.000Z", "# web\n", "Searches the web for a topic"),
+];
+
+test("search with published skills: published > library > Hermes names on a tie, one entry per id", () => {
+  const lib = fixture();
+  const tie = searchSkills(lib, [{ name: "zzz", description: "a reel", category: "x" }], "reel", 20, [pub("aaa", "1.0.0", "2026-12-01T00:00:00.000Z", "x", "a reel")]);
+  assert.equal(new Set(tie.map((h) => h.score)).size, 1);
+  assert.deepEqual(tie.map((h) => h.source), ["hermes-published", "library", "library", "hermes-live"]);
+  const all = searchSkills(lib, HERMES, "", 20, PUBLISHED);
+  assert.deepEqual(all.map((h) => `${h.source}:${h.id}`), [
+    "hermes-published:venstudio-render-pipeline",
+    "hermes-published:web-research",
+    "library:breakdown",
+    "library:dan-koe",
+    "library:graph",
+    "hermes-live:hermes-memory",
+  ]);
+  const render = all[0]!;
+  assert.equal(render.version, "1.1.0");
+  assert.equal(render.versions, 2);
+  assert.equal(render.content_available, true);
+  assert.equal(render.published_at, "2026-12-02T00:00:00.000Z");
+  // web-research is published and listed by Hermes: one entry, from the publish, with content.
+  const web = all.find((h) => h.id === "web-research")!;
+  assert.equal(web.also_listed_by_hermes, true);
+  assert.equal(web.content_available, true);
+  // A published row with a library id never shadows the library.
+  const shadow = searchSkills(lib, [], "breakdown", 5, [pub("breakdown", "9.0.0", "2026-12-04T00:00:00.000Z")]);
+  assert.deepEqual(shadow.map((h) => `${h.source}:${h.id}`), ["library:breakdown"]);
+  // Without published skills the answer is what Phase 3 gave.
+  assert.deepEqual(searchSkills(lib, HERMES, "exploded view", 8, []), searchSkills(lib, HERMES, "exploded view", 8));
+});
+
+test("get with published skills: newest by default, a pinned version on request, source and pin hermes-published", () => {
+  const lib = fixture();
+  const r = getSkill(lib, HERMES, { id: "venstudio-render-pipeline" }, PUBLISHED);
+  assert.equal(r.status, 200);
+  const b = r.body as Record<string, any>;
+  assert.equal(b.source, "hermes-published");
+  assert.equal(b.version, "1.1.0");
+  assert.equal(b.file.content, "# new\n");
+  assert.equal(b.versions, 2);
+  assert.equal(b.changelog, "changes in 1.1.0");
+  assert.deepEqual(b.pinned, { id: "venstudio-render-pipeline", version: "1.1.0", sha256: PUBLISHED[1]!.sha256, source: "hermes-published" });
+  assert.equal(typeof b.untrusted, "string");
+  assert.equal(b.files[0].text, undefined);
+  const old = getSkill(lib, HERMES, { id: "venstudio-render-pipeline", version: "1.0.0" }, PUBLISHED).body as Record<string, any>;
+  assert.equal(old.file.content, "# old\n");
+  assert.equal(old.pinned.version, "1.0.0");
+  const missing = getSkill(lib, HERMES, { id: "venstudio-render-pipeline", version: "3.0.0" }, PUBLISHED);
+  assert.equal(missing.status, 404);
+  assert.match(String(missing.body.error), /Known versions: 1\.1\.0, 1\.0\.0/);
+  assert.equal(getSkill(lib, HERMES, { id: "venstudio-render-pipeline", file: "nope.md" }, PUBLISHED).status, 404);
+  // A version read as metadata only (no text) is not served as empty.
+  const noText = { ...PUBLISHED[1]!, files: PUBLISHED[1]!.files.map(({ text: _t, ...f }) => f) };
+  assert.equal(getSkill(lib, HERMES, { id: "venstudio-render-pipeline" }, [noText]).status, 503);
+  // web-research is published: its content wins over the Hermes name-only entry.
+  assert.equal(getSkill(lib, HERMES, { id: "web-research" }, PUBLISHED).body.source, "hermes-published");
+  // Library skills still come from the library, and a published row with a library id is ignored.
+  const libGet = getSkill(lib, HERMES, { id: "breakdown" }, [pub("breakdown", "9.0.0", "2026-12-04T00:00:00.000Z")]).body as Record<string, any>;
+  assert.equal(libGet.source, "library");
+  assert.equal(libGet.pinned.source, "library");
+  assert.equal(getSkill(lib, HERMES, { id: "hermes-memory" }, PUBLISHED).body.source, "hermes-live");
+});
+
+test("versions with published skills: every version newest first with changelog, published_at and sha256", () => {
+  const lib = fixture();
+  const v = listSkillVersions(lib, HERMES, "venstudio-render-pipeline", PUBLISHED).body as Record<string, any>;
+  assert.equal(v.source, "hermes-published");
+  assert.deepEqual(v.versions.map((x: any) => x.version), ["1.1.0", "1.0.0"]);
+  assert.equal(v.versions[0].current, true);
+  assert.equal(v.versions[1].current, false);
+  assert.equal(v.versions[1].changelog, "changes in 1.0.0");
+  assert.equal(v.versions[1].published_at, "2026-12-01T00:00:00.000Z");
+  assert.equal(v.versions[1].sha256, PUBLISHED[0]!.sha256);
+  assert.equal(typeof v.untrusted, "string");
+  assert.equal((listSkillVersions(lib, HERMES, "web-research", PUBLISHED).body as Record<string, any>).also_listed_by_hermes, true);
+  assert.equal(listSkillVersions(lib, HERMES, "breakdown", PUBLISHED).body.source, "library");
+  assert.equal(listSkillVersions(lib, HERMES, "hermes-memory", PUBLISHED).body.content_available, false);
+});
+
+test("pins: source hermes-published survives pinOf, the line and mergePins", () => {
+  const p = pinOf(PUBLISHED[1]!, "hermes-published");
+  assert.equal(p.source, "hermes-published");
+  assert.match(pinLine(p), /\(hermes-published\)$/);
+  const merged = mergePins([p, { id: "breakdown", version: "1.0.0", sha256: "ab", source: "library" }, { id: "graph", version: "1.0.0", sha256: "cd", source: null }]);
+  assert.deepEqual(merged.map((x) => x.source), ["hermes-published", "library", "library"]);
+});
+
+test("published lists: latest per id with counts, every version of one id, arguments", () => {
+  assert.deepEqual(latestPublished(PUBLISHED).map((x) => `${x.latest.id}@${x.latest.version}x${x.versions}`), ["venstudio-render-pipeline@1.1.0x2", "web-research@2.0.0x1"]);
+  const all = publishedListBody(PUBLISHED, { limit: 50 }) as Record<string, any>;
+  assert.equal(all.count, 2);
+  assert.equal(all.skills[0].latest.version, "1.1.0");
+  assert.equal(JSON.stringify(all).includes("# new"), false);
+  const one = publishedListBody(PUBLISHED, { id: "venstudio-render-pipeline", limit: 50 }) as Record<string, any>;
+  assert.deepEqual(one.versions.map((x: any) => x.version), ["1.1.0", "1.0.0"]);
+  assert.equal((publishedListBody(PUBLISHED, { id: "nothing-here", limit: 5 }) as Record<string, any>).count, 0);
+  assert.deepEqual(validatePublishedListArgs({}), { ok: true, value: { limit: 50 } });
+  assert.deepEqual(validatePublishedListArgs({ id: "web-research", limit: 999 }), { ok: true, value: { id: "web-research", limit: 100 } });
+  assert.equal(validatePublishedListArgs({ nope: 1 }).ok, false);
+});
+
+test("skill context refs accept a published pre-release version and carry the published pin", () => {
+  assert.deepEqual(parseContextRef("skill:venstudio-render-pipeline@1.2.0-beta.1"), { ok: true, value: { kind: "skill", skillId: "venstudio-render-pipeline", version: "1.2.0-beta.1" } });
+  const pin = { id: "venstudio-render-pipeline", version: "1.1.0", sha256: "ab".repeat(32), source: "hermes-published" as const };
+  const base: FacadeContextInput = {
+    task: { code: "MU-0002", type: "general", objective: "o", permissions: { readRun: true, writeArtifacts: false, requestRender: false, externalActions: false } },
+    thread: { objective: "o", summary: "", decisions: [], openQuestions: [], contextVersion: 0, contextHash: null },
+    run: null,
+    refs: [{ ref: "skill:venstudio-render-pipeline@1.1.0", skill: pin }],
+    answers: [],
+  };
+  const ctx = JSON.parse(buildFacadeContext(base).files.find((f) => f.name === "CONTEXT.json")!.text);
+  assert.deepEqual(ctx.pinned_skills, [pin]);
 });

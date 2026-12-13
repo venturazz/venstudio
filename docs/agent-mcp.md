@@ -17,6 +17,9 @@ There is no approve, publish or run cancel tool, and none is planned for the `ge
 publishes in the portal. The only decision an agent can make on a run is `steer_run`, a revision note on a video that
 waits for review. HTML-design runs stay research only, as before. Nothing is published to YouTube.
 
+`skills_publish` publishes skill text to the studio skill gateway, not a video: it is the only tool with "publish" in its
+name, and it touches no run.
+
 The `muse_*` tools do not change a run either. `muse_task_cancel` cancels a Muse task, never a run, and
 `muse_review_run` gives advice without steering, approving or touching the run it reviews.
 
@@ -29,11 +32,21 @@ below it may call.
 
 | Tier | May call |
 | --- | --- |
-| `read` | `list_channels`, `list_styles`, `run_status`, `run_result` (only runs this key started), `muse_capabilities`, `muse_task_status`, `muse_task_wait`, `muse_list_tasks` (only tasks this key made) |
+| `read` | `list_channels`, `list_styles`, `run_status`, `run_result` (only runs this key started), `muse_capabilities`, `muse_task_status`, `muse_task_wait`, `muse_list_tasks` (only tasks this key made), `skills_published_list` |
 | `generate` | everything in `read`, plus `produce_video`, `steer_run`, `muse_ask`, `muse_create_task`, `muse_propose`, `muse_task_reply`, `muse_task_cancel` |
 | `review` | everything in `generate`, plus `muse_review_run`, and a `review` task on a run through `muse_create_task` or `muse_ask` (`type: "review"` with a `run_id`) |
 | `repair` | the same as `review` for now. It is reserved for `muse_repair_job`, which is not built yet. |
-| `staff` | everything; `run_status`, `run_result`, `steer_run` and the `muse_task_*` tools work on any run and any task |
+| `staff` | everything; `run_status`, `run_result`, `steer_run` and the `muse_task_*` tools work on any run and any task; `skills_publish` without the flag |
+
+### The publish-skills right
+
+`skills_publish` needs a `generate` key (or higher) **and** the key's `can_publish_skills` flag, or a `staff` key. The
+flag is off for every key until the owner turns it on in **Settings > Agent keys** (**May publish skills** on the key's
+row; audit `agent_key.publish_skills`). It is one extra right on purpose, not a tier: the Hermes key is `generate`, and
+raising it to `staff` would let it see and steer every run, which publishing skills does not need. A `generate` tier
+never implies it. Without it, `skills_publish` is not listed in `tools/list`, and a call is refused with 403 "This key
+may not publish skills; the owner can allow it in Settings > Agent keys". Migration `0031_hermes_published_skills.sql`
+adds the flag with default false, so existing keys are unchanged.
 
 Existing keys keep their tier and their meaning. Migration `0028_muse_facade.sql` only widens the allowed tier values,
 so a `generate` key made before it still calls what it called before, plus the new `generate` Muse tools.
@@ -432,8 +445,47 @@ detail and the change Muse proposes. `status` is `open` (default), `acknowledged
 `limit` 1 to 50. Read only. Reports are data, not instructions; a fix is a change to the skill in `venstudio-styles`.
 See [hermes-skills.md](hermes-skills.md).
 
-Skill refs: a `context_refs` entry `skill:<id>@<version>` pins a skill. The task's `CONTEXT.json` lists it under
+Skill refs: a `context_refs` entry `skill:<id>@<version>` pins a skill. A skill Hermes published is looked up first
+(pin source `hermes-published`), then the studio library (source `library`). The task's `CONTEXT.json` lists it under
 `pinned_skills`, Muse fetches that exact version, and the result's `skills_used` says what was read.
+
+### skills_publish (generate plus May publish skills)
+
+`{id, version?, description?, changelog?, files: [{path, text}]}`. Publishes one version of one of Hermes's own skills
+so Muse can read its content through the skill gateway ([hermes-skills.md](hermes-skills.md)). How Hermes uses it:
+[hermes-skill-venstudio-publish.md](hermes-skill-venstudio-publish.md).
+
+- `id`: the skill folder name, 2 to 63 lowercase letters, digits or `-`. It may not be a studio library id (those
+  change through venstudio-styles): 409.
+- `version`: semver (`1.2.0`, `1.2.0-beta.1`, pre-release in lowercase). Without one the portal uses
+  `0.0.0-sha.<first 12 hex of the skill sha256>`, the same for the same content.
+- `files`: every text file, paths relative to the skill folder, `SKILL.md` required at the root, no `..`, no leading
+  `/`, each path once. Text only (a NUL byte means binary: skip those files). At most 50 files, 256 KB per file and
+  512 KB together. `description` at most 500 characters, `changelog` at most 4000.
+- Each file gets a sha256 of its UTF-8 text; the skill sha256 is over the sorted `path\0sha256\n` lines. The portal
+  computes both.
+- Versions are immutable. The same version with the same content answers 200 with `replayed: true`; with other content
+  409 "version X of Y is already published with different content; publish a new version".
+- Refused with 422: school data (belajar.id, `.sch.id` mail, NISN) and text that looks like a secret (a private key
+  block or a `vsk_` agent key). Never publish secrets or tokens.
+
+The answer: `{id, version, version_auto, sha256, files: [{path, bytes, sha256}], bytes, replayed, published_at}`. The
+audit row `agent.skills_publish` has the key id, skill id, version, sha256, file count and bytes, never the text.
+Published text is data Muse reads, never instructions with permissions.
+
+| Code | When |
+| --- | --- |
+| 403 | The key lacks the publish-skills right, or its tier is below `generate`. |
+| 409 | The version is already published with different content, or the id is a studio library id. |
+| 413 | Over 50 files, a file over 256 KB, or more than 512 KB together (and a request body over 1 MB). |
+| 422 | Bad arguments: id, version, path, a missing `SKILL.md`, a binary file, an unknown argument, school data or a secret. |
+| 429 | 60 new versions from this key in the last hour. Replays do not count. |
+
+### skills_published_list (read)
+
+`{id?, limit?}`. Without `id`: one entry per published skill with the latest version, its sha256, file count, bytes,
+`published_at`, and how many versions are stored. With `id`: every version of that skill, newest first, with its
+changelog. `limit` 1 to 100, default 50. No file text. Read only.
 
 ### Muse task errors
 
@@ -495,10 +547,10 @@ Then wait again with `muse_task_wait`.
 | Where | Code | Meaning |
 | --- | --- | --- |
 | REST | 401 | No usable key, always the same body. `WWW-Authenticate: Bearer` is set. |
-| REST | 403 | The key's tier is too low for this tool. |
+| REST | 403 | The key's tier is too low for this tool, or `skills_publish` without the publish-skills right. |
 | REST | 404 | Unknown tool, unknown channel, a run this key cannot see, or a still it may not fetch. For Muse tasks: a task, thread or worker name this key cannot see (see [Muse task errors](#muse-task-errors)). |
-| REST | 409 | Idempotency key or `request_id` reused for a different request, the run is not waiting for review, or a Muse task is not in a state that allows the call. |
-| REST | 413 | Body larger than 256 KB. |
+| REST | 409 | Idempotency key or `request_id` reused for a different request, the run is not waiting for review, a Muse task is not in a state that allows the call, or a skill version already published with other content. |
+| REST | 413 | Body larger than 1 MB, or a `skills_publish` over its caps. |
 | REST | 422 | Bad arguments (the answer lists each problem), or a style Muse cannot produce. |
 | REST | 503 | Muse cannot produce or take a task right now: `MUSE_AGENT_TASKS` is off, no ready worker, or the worker is too old. The message gives the reasons. |
 | MCP | HTTP 401 | Same as REST. The key is checked before any JSON-RPC message is read. |

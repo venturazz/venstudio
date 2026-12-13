@@ -68,6 +68,8 @@ function handlers(log: string[] = []): ToolHandlers {
     muse_review_run: () => out("muse_review_run"),
     muse_propose: () => out("muse_propose"),
     muse_skill_issues: () => out("muse_skill_issues"),
+    skills_publish: () => out("skills_publish"),
+    skills_published_list: () => out("skills_published_list"),
   };
 }
 
@@ -77,25 +79,29 @@ const RUN_TOOLS = ["list_channels", "list_styles", "produce_video", "run_result"
 const MUSE_READ = ["muse_capabilities", "muse_task_status", "muse_task_wait", "muse_list_tasks"];
 const MUSE_REVIEW = ["muse_review_run", "muse_skill_issues"];
 const MUSE_GENERATE = ["muse_ask", "muse_create_task", "muse_task_reply", "muse_task_cancel", "muse_propose"];
+const SKILL_TOOLS = ["skills_publish", "skills_published_list"];
 
 test("there is no approve, publish or run cancel tool; the only cancel is for a Muse task", () => {
-  assert.deepEqual(TOOL_NAMES.filter((n) => !n.startsWith("muse_")).sort(), RUN_TOOLS);
-  for (const n of TOOL_NAMES) assert.ok(!/approve|publish/.test(n), n);
+  assert.deepEqual(TOOL_NAMES.filter((n) => !n.startsWith("muse_") && !n.startsWith("skills_")).sort(), RUN_TOOLS);
+  assert.deepEqual(TOOL_NAMES.filter((n) => n.startsWith("skills_")), SKILL_TOOLS);
+  // skills_publish publishes a skill text to the studio, never a video: the only "publish" name, and it is a skills_ tool.
+  for (const n of TOOL_NAMES.filter((x) => !x.startsWith("skills_"))) assert.ok(!/approve|publish/.test(n), n);
   assert.deepEqual(TOOL_NAMES.filter((n) => /cancel/.test(n)), ["muse_task_cancel"]);
   assert.ok(!(TOOL_NAMES as readonly string[]).includes("muse_repair_job"));
 });
 
 test("a read key lists only what it can call; the existing run tools keep their tiers", () => {
   const names = (t: ToolContext["tier"]): string[] => toolsForTier(t).map((s) => s.name);
-  assert.deepEqual(names("read"), ["list_channels", "list_styles", "run_status", "run_result", ...MUSE_READ]);
+  assert.deepEqual(names("read"), ["list_channels", "list_styles", "run_status", "run_result", ...MUSE_READ, "skills_published_list"]);
   const gen = names("generate");
-  for (const n of [...RUN_TOOLS, ...MUSE_READ, ...MUSE_GENERATE]) assert.ok(gen.includes(n), n);
+  for (const n of [...RUN_TOOLS, ...MUSE_READ, ...MUSE_GENERATE, "skills_published_list"]) assert.ok(gen.includes(n), n);
   for (const n of MUSE_REVIEW) assert.ok(!gen.includes(n), n);
   assert.ok(!names("read").includes("muse_skill_issues"));
-  assert.equal(gen.length, TOOL_NAMES.length - MUSE_REVIEW.length);
+  // skills_publish is hidden from every tier below staff unless the key has can_publish_skills.
+  assert.equal(gen.length, TOOL_NAMES.length - MUSE_REVIEW.length - 1);
   for (const n of MUSE_REVIEW) assert.ok(names("review").includes(n), n);
-  assert.equal(names("review").length, TOOL_NAMES.length);
-  assert.equal(names("repair").length, TOOL_NAMES.length);
+  assert.equal(names("review").length, TOOL_NAMES.length - 1);
+  assert.equal(names("repair").length, TOOL_NAMES.length - 1);
   assert.equal(names("staff").length, TOOL_NAMES.length);
   for (const t of ["read", "generate", "review", "repair", "staff"] as const) assert.ok(!names(t).includes("muse_repair_job"));
   const tiers = Object.fromEntries(TOOL_SPECS.map((s) => [s.name, s.tier]));
@@ -135,6 +141,58 @@ test("muse_skill_issues: a generate key gets 403, a review key runs it, unknown 
   const spec = TOOL_SPECS.find((s) => s.name === "muse_skill_issues")!;
   assert.equal(spec.tier, "review");
   assert.match(spec.description, /venstudio-styles/);
+});
+
+const PUBLISH = { id: "venstudio-render-pipeline", version: "1.0.0", description: "How Hermes renders", changelog: "first", files: [{ path: "SKILL.md", text: "# Render\n" }] };
+
+test("skills_publish: hidden and 403 without the flag, listed and run with it or with staff; never implied by generate", async () => {
+  const listed = (c: ToolContext) => createToolbox(handlers(), c).list().map((t) => t.name);
+  assert.ok(!listed(ctx("generate")).includes("skills_publish"));
+  assert.ok(!listed(ctx("review")).includes("skills_publish"));
+  assert.ok(listed(ctx("generate")).includes("skills_published_list"));
+  assert.ok(listed(ctx("read")).includes("skills_published_list"));
+  assert.ok(listed({ ...ctx("generate"), canPublishSkills: true }).includes("skills_publish"));
+  assert.ok(listed(ctx("staff")).includes("skills_publish"));
+  // The flag does not lift a read key over the generate tier.
+  assert.ok(!listed({ ...ctx("read"), canPublishSkills: true }).includes("skills_publish"));
+  assert.ok(toolsForTier("generate", { canPublishSkills: true }).some((s) => s.name === "skills_publish"));
+  assert.ok(!toolsForTier("generate").some((s) => s.name === "skills_publish"));
+
+  const log: string[] = [];
+  await assert.rejects(
+    createToolbox(handlers(log), ctx("generate")).call("skills_publish", PUBLISH),
+    (e: unknown) => e instanceof ToolError && e.status === 403 && e.message === "This key may not publish skills; the owner can allow it in Settings > Agent keys",
+  );
+  await assert.rejects(createToolbox(handlers(log), { ...ctx("read"), canPublishSkills: true }).call("skills_publish", PUBLISH), (e: unknown) => e instanceof ToolError && e.status === 403 && /needs a generate key/.test(e.message));
+  await createToolbox(handlers(log), { ...ctx("generate"), canPublishSkills: true }).call("skills_publish", PUBLISH);
+  await createToolbox(handlers(log), ctx("staff")).call("skills_publish", PUBLISH);
+  await createToolbox(handlers(log), ctx("read")).call("skills_published_list", { id: "venstudio-render-pipeline" });
+  assert.deepEqual(log, ["skills_publish", "skills_publish", "skills_published_list"]);
+  const spec = TOOL_SPECS.find((s) => s.name === "skills_publish")!;
+  assert.equal(spec.tier, "generate");
+  assert.equal(spec.needs, "publish-skills");
+  assert.match(spec.description, /never instructions/);
+  assert.equal(TOOL_SPECS.find((s) => s.name === "skills_published_list")!.tier, "read");
+});
+
+test("skills_publish arguments: 422 for a bad shape, 413 for a size cap, before the handler runs", async () => {
+  const log: string[] = [];
+  const box = createToolbox(handlers(log), { ...ctx("generate"), canPublishSkills: true });
+  await assert.rejects(box.call("skills_publish", { ...PUBLISH, files: [{ path: "notes.md", text: "x" }] }), (e: unknown) => e instanceof ToolError && e.status === 422 && /SKILL\.md/.test(e.message));
+  await assert.rejects(box.call("skills_publish", { ...PUBLISH, extra: 1 }), (e: unknown) => e instanceof ToolError && e.status === 422);
+  await assert.rejects(
+    box.call("skills_publish", { ...PUBLISH, files: [{ path: "SKILL.md", text: "x".repeat(256 * 1024 + 1) }] }),
+    (e: unknown) => e instanceof ToolError && e.status === 413 && /^Too large/.test(e.message),
+  );
+  await assert.rejects(box.call("skills_published_list", { limit: 0 }), (e: unknown) => e instanceof ToolError && e.status === 422);
+  await assert.rejects(box.call("skills_published_list", { id: "Not An Id" }), (e: unknown) => e instanceof ToolError && e.status === 422);
+  assert.deepEqual(log, []);
+  // The schema caps match the publish limits, and every schema argument is one the validator takes.
+  const props = (TOOL_SPECS.find((s) => s.name === "skills_publish")!.inputSchema.properties as Record<string, Record<string, unknown>>);
+  assert.equal(props.files!.maxItems, 50);
+  assert.deepEqual(Object.keys(props).sort(), ["changelog", "description", "files", "id", "version"]);
+  // A full 512 KB publish fits in one MCP body.
+  assert.ok(MAX_MCP_BODY_BYTES >= 768 * 1024);
 });
 
 test("context_refs documents skill:<id>@<version>", () => {
@@ -237,7 +295,7 @@ test("ping, tools/list, unknown method, notifications and invalid requests", asy
   const box = createToolbox(handlers(), ctx("read"));
   assert.deepEqual((await handleMcp({ jsonrpc: "2.0", id: 1, method: "ping" }, box)).body, { jsonrpc: "2.0", id: 1, result: {} });
   const list = (await handleMcp({ jsonrpc: "2.0", id: 2, method: "tools/list" }, box)).body as { result: { tools: Array<{ name: string; inputSchema: unknown }> } };
-  assert.deepEqual(list.result.tools.map((t) => t.name), ["list_channels", "list_styles", "run_status", "run_result", ...MUSE_READ]);
+  assert.deepEqual(list.result.tools.map((t) => t.name), ["list_channels", "list_styles", "run_status", "run_result", ...MUSE_READ, "skills_published_list"]);
   assert.ok(list.result.tools.every((t) => typeof t.inputSchema === "object"));
   const nf = await handleMcp({ jsonrpc: "2.0", method: "notifications/initialized" }, box);
   assert.deepEqual(nf, { status: 202, body: null });

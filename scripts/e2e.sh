@@ -493,6 +493,26 @@ if grep -qF '"muse_review_run"' <<<"$MCP_TOOLS"; then fail "MCP tools/list offer
 [ "$(muse_tool muse_review_run '{"request_id":"e2e-review-1","run_id":"VS-0001"}')" = "403" ] || fail "muse_review_run with a generate key is not 403"
 [ "$(muse_tool muse_create_task '{"request_id":"e2e-review-2","type":"review","objective":"Review it","run_id":"VS-0001"}')" = "403" ] || fail "a review task on a run with a generate key is not 403: $(cat "$WORK/muse-tool.json")"
 [ "$(q "SELECT count(*) FROM muse_tasks")" = "0" ] || fail "a refused call made a Muse task"
+# Hermes-published skills (0031): without "May publish skills" skills_publish is hidden and 403. With it a publish is
+# stored, the same call replays, other content under the same version is 409, the list shows it, and the audit rows
+# carry ids and digests, never the text.
+if grep -qF '"skills_publish"' <<<"$MCP_TOOLS"; then fail "MCP tools/list offers skills_publish to a key without May publish skills"; fi
+PUB_ARGS='{"id":"e2e-hermes-skill","version":"1.0.0","description":"E2E skill","changelog":"first","files":[{"path":"SKILL.md","text":"# E2E-PUBLISHED-TEXT\n"}]}'
+[ "$(muse_tool skills_publish "$PUB_ARGS")" = "403" ] || fail "skills_publish without the flag is not 403: $(cat "$WORK/muse-tool.json")"
+q "UPDATE agent_keys SET can_publish_skills = true WHERE name = 'e2e-hermes'" >/dev/null
+[ "$(muse_tool skills_publish "$PUB_ARGS")" = "200" ] || fail "skills_publish: $(cat "$WORK/muse-tool.json")"
+[ "$(mt replayed)" = "false" ] || fail "a first publish says replayed"
+PUB_SHA=$(mt sha256)
+[ "$(muse_tool skills_publish "$PUB_ARGS")" = "200" ] || fail "replaying skills_publish: $(cat "$WORK/muse-tool.json")"
+[ "$(mt replayed) $(mt sha256)" = "true $PUB_SHA" ] || fail "the same publish did not replay"
+[ "$(muse_tool skills_publish '{"id":"e2e-hermes-skill","version":"1.0.0","files":[{"path":"SKILL.md","text":"# other\n"}]}')" = "409" ] || fail "other content under a published version is not 409"
+[ "$(muse_tool skills_publish '{"id":"breakdown","version":"9.0.0","files":[{"path":"SKILL.md","text":"# x\n"}]}')" = "409" ] || fail "publishing a studio library id is not 409"
+[ "$(muse_tool skills_published_list '{"id":"e2e-hermes-skill"}')" = "200" ] || fail "skills_published_list: $(cat "$WORK/muse-tool.json")"
+[ "$(mt versions.0.version) $(mt versions.0.sha256)" = "1.0.0 $PUB_SHA" ] || fail "skills_published_list does not show the version"
+[ "$(q "SELECT count(*) FROM hermes_published_skills WHERE skill_id = 'e2e-hermes-skill'")" = "1" ] || fail "the publish rows are wrong"
+[ "$(q "SELECT count(*) FROM audit_log WHERE action = 'agent.skills_publish'")" -ge 3 ] || fail "skills_publish is not audited"
+[ "$(q "SELECT count(*) FROM audit_log WHERE action = 'agent.skills_publish' AND detail::text LIKE '%E2E-PUBLISHED-TEXT%'")" = "0" ] || fail "the audit log holds skill text"
+q "UPDATE agent_keys SET can_publish_skills = false WHERE name = 'e2e-hermes'" >/dev/null
 # Deferred types are refused with the reason.
 [ "$(muse_tool muse_create_task '{"request_id":"e2e-prod","type":"production","objective":"Make a video"}')" = "422" ] || fail "type production is not 422"
 grep -qF "produce_video" "$WORK/muse-tool.json" || fail "the production refusal does not point at produce_video"
