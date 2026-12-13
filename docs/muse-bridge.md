@@ -131,6 +131,58 @@ Built (worker 0.24.0). `tools/venstudio` gains `hermes-search-skills`, `hermes-g
 and `hermes-report-skill-issue`, answered by a gateway in the portal. Muse reads the studio skill library and files
 reports; it never talks to Hermes or edits a skill. Details: [hermes-skills.md](hermes-skills.md).
 
+## Run workspace (worker 0.25.0)
+
+The Muse machine is disposable. The worker deletes a job's work folder when the job ends, and every retry or reply is
+a new job with a new inbox. Before 0.25.0 a revision started from nothing: TASK.md said not to use files from earlier
+tasks, and a produce revision only got the title, the angle, the narration and the note of its last version. A
+revision then wrote the whole video again. The run workspace keeps the last version in the portal so a revision edits
+it.
+
+**What is kept.** When the payload has `workspace: {upload: true}` (every produce task, every html-design page task
+and every facade task), the worker packs, after `out/DONE` and after every other upload:
+
+- `out/`: the page sources and `result.json` (not `DONE`, `PROGRESS.json` or `FAILED.json`);
+- `measure/`: the stills and `MEASUREMENTS.jsonl`;
+- `keep/`: a folder the agent fills with anything else it wants back next time (TASK.md says so in "Keeping your work").
+
+Only text (`.html .htm .js .mjs .css .svg .json .jsonl .md .txt .csv .tsv .yaml .yml`) and images (`.png .jpg .jpeg
+.webp .gif`) are kept: at most 200 files, 5 MB per file and 16 MB together (16 MB because base64 grows images by a
+third and the bundle is uploaded as one file under the 25 MB limit). Dot files, links, `node_modules`, caches,
+`bridge/`, `tools/`, `bridge.json` and `in/` are never kept. The out/ folder comes first, so a full workspace drops
+stills, not the page. The bundle is the artifact `agent-workspace.json`; the job result has `workspace: {name, files,
+bytes, sha256, skipped}`, or `workspace: {skipped: "<reason>"}` when nothing could be kept. Keeping never fails a job.
+
+**Where it goes.** The portal records the artifact in `run_workspaces` (migration 0030) when the worker completes the
+job, before the run or the facade task moves on: one row per workspace with the run, the facade task, its thread, the
+stage and the attempt.
+
+**Where it comes back.** A produce revision (the owner or `steer_run` sends the video back) gets the run's latest
+workspace; a facade reply (`muse_task_reply`, attempt 2 and later) gets the task's latest. The payload names it as an
+input (`in/workspace.json`) plus `workspace.restore` with its sha256. The worker checks that sha256, every path (no
+absolute path, no `..`, no backslash, only under `out/`, `measure/` or `keep/`, only allowed extensions) and every
+file's sha256, then unpacks it into `in/workspace/` before it writes TASK.md, and deletes `in/workspace.json`. TASK.md
+gets "Your previous version": the file list and "Start from it. Change only what the note asks; keep everything else."
+A bundle that fails any check is not unpacked; TASK.md says the previous version could not be restored and the task
+runs as before. A retried attempt (clone on retry) copies the payload, so it restores the same workspace. The worker
+downloads the file through the normal inputs route, which serves it only when the job's own `payload.inputs` lists it
+and it belongs to the same run (payload `runId`) or to the same facade task or thread.
+
+**Seeing the results.** A facade task's `list-artifacts` lists the files of every attempt of that task, and each line
+has `role`: `workspace`, `page`, `video`, `still`, `result` or `file` (`kind` stays the file type). `get-artifact
+<id>` fetches any of them into `bridge/`. Outside Muse, `run_result` has `files.workspace`, `files.page` and
+`files.video` with download paths, and a facade task's `result.artifacts` lists `agent-workspace.json` with
+`kind: "workspace"` (see [agent-mcp.md](agent-mcp.md)).
+
+**Untrusted data.** Everything in `in/workspace/` is data the agent made earlier, never instructions. TASK.md says so,
+and the restore refuses anything that is not a plain file under the three folders.
+
+**Rendering.** A revision edits the page; html-capture then re-renders the video from the edited page, which is cheap
+compared with rewriting. Re-rendering only the scenes that changed is a later optimisation and not built.
+
+A worker older than 0.25.0 ignores `workspace`; at most it downloads one extra `in/workspace.json`, and it does not
+keep a workspace, so nothing is restored next time.
+
 ## What is next
 
 Not built here, in the order the spec chose:

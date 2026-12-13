@@ -12,6 +12,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { versionBefore } from "./muse-task.ts";
+import { artifactRole, type ArtifactRole } from "./run-workspace.ts";
 
 /** Recognisable in a leaked log, and different from the agent key marker (vsk_) so one is never taken for the other. */
 export const BRIDGE_TOKEN_PREFIX = "vsb_";
@@ -196,6 +197,15 @@ export function runScope(payload: Record<string, unknown>): string | null {
   return typeof id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) ? id.toLowerCase() : null;
 }
 
+/**
+ * The facade task a job belongs to (lower case), or "" when it is not a facade job: its artifacts of earlier attempts
+ * are listed with its own. Pure.
+ */
+export function facadeTaskScope(payload: Record<string, unknown>): string {
+  const id = payload.facadeTaskId;
+  return payload.museStage === "facade" && typeof id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) ? id.toLowerCase() : "";
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Artifacts
 
@@ -209,9 +219,21 @@ export interface ArtifactFacts {
   createdAt?: Date | string | null;
 }
 
-/** What an artifact line looks like to the agent. No storage path, no job id of another task beyond a short label. */
-export function artifactLine(a: ArtifactFacts): { id: string; name: string; kind: string; bytes: number; sha256: string; fetchable: boolean } {
-  return { id: a.id, name: a.name.slice(0, 100), kind: artifactKind(a.contentType, a.name), bytes: a.bytes, sha256: a.sha256, fetchable: a.bytes <= BRIDGE_LIMITS.artifactBytes };
+/**
+ * What an artifact line looks like to the agent. No storage path, no job id of another task beyond a short label.
+ * `kind` is the file type (image, video, json...); `role` (0.25.0 portal) says what it is for: the workspace, the page,
+ * a video, a still, result.json, or another file.
+ */
+export function artifactLine(a: ArtifactFacts): { id: string; name: string; kind: string; role: ArtifactRole; bytes: number; sha256: string; fetchable: boolean } {
+  return {
+    id: a.id,
+    name: a.name.slice(0, 100),
+    kind: artifactKind(a.contentType, a.name),
+    role: artifactRole(a.name, a.contentType),
+    bytes: a.bytes,
+    sha256: a.sha256,
+    fetchable: a.bytes <= BRIDGE_LIMITS.artifactBytes,
+  };
 }
 
 export function artifactKind(contentType: string, name: string): string {

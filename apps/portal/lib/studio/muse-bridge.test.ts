@@ -20,6 +20,7 @@ import {
   parseBlockerArgs,
   parseProgressArgs,
   progressEvent,
+  facadeTaskScope,
   runScope,
   shapeRunSnapshot,
   shouldIssueBridge,
@@ -147,6 +148,14 @@ test("a blocker stays current until the agent reports a later step; repeats coun
   assert.deepEqual(currentBlockers([{ message: "Claimed" }]), []);
 });
 
+test("a facade job lists the files of every attempt of its own task, and no other job does", () => {
+  const id = "0F6C1E2A-3B4D-4E5F-8A9B-0C1D2E3F4A5B";
+  assert.equal(facadeTaskScope({ museStage: "facade", facadeTaskId: id }), id.toLowerCase());
+  assert.equal(facadeTaskScope({ museStage: "idea", facadeTaskId: id }), "");
+  assert.equal(facadeTaskScope({ museStage: "facade", facadeTaskId: "x' OR '1'='1" }), "");
+  assert.equal(facadeTaskScope({}), "");
+});
+
 test("the run is the one the payload names, and a test task has none", () => {
   assert.equal(runScope({ runId: "0F6C1E2A-3B4D-4E5F-8A9B-0C1D2E3F4A5B" }), "0f6c1e2a-3b4d-4e5f-8a9b-0c1d2e3f4a5b");
   assert.equal(runScope({ runId: "test" }), null);
@@ -157,7 +166,14 @@ test("the run is the one the payload names, and a test task has none", () => {
 
 test("artifact lines carry no storage path and flag files that are too big to fetch", () => {
   const line = artifactLine({ id: "a1", name: "agent-result.json", contentType: "application/json", bytes: 100, sha256: "ab", jobId: "j1" });
-  assert.deepEqual(line, { id: "a1", name: "agent-result.json", kind: "json", bytes: 100, sha256: "ab", fetchable: true });
+  assert.deepEqual(line, { id: "a1", name: "agent-result.json", kind: "json", role: "result", bytes: 100, sha256: "ab", fetchable: true });
+  const role = (name: string, contentType: string) => artifactLine({ id: "a", name, contentType, bytes: 1, sha256: "x", jobId: "j" }).role;
+  assert.equal(role("agent-workspace.json", "application/json"), "workspace");
+  assert.equal(role("agent-page.json", "application/json"), "page");
+  assert.equal(role("agent-video.mp4", "video/mp4"), "video");
+  assert.equal(role("render.mp4", "application/octet-stream"), "video");
+  assert.equal(role("agent-still-1.png", "image/png"), "still");
+  assert.equal(role("notes.txt", "text/plain"), "file");
   assert.equal(artifactLine({ id: "a2", name: "video.mp4", contentType: "video/mp4", bytes: BRIDGE_LIMITS.artifactBytes + 1, sha256: "cd", jobId: "j1" }).fetchable, false);
   assert.equal(mayFetchArtifact({ bytes: BRIDGE_LIMITS.artifactBytes }).ok, true);
   assert.equal(mayFetchArtifact({ bytes: BRIDGE_LIMITS.artifactBytes + 1 }).ok, false);

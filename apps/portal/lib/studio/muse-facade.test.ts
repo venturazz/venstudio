@@ -384,6 +384,9 @@ test("facade payload: marker fields, short prompt, run only when there is one, n
   const noRun = facadePayload({ taskId: TASK, code: "MU-0002", type: "general", runId: null, files });
   assert.equal("runId" in noRun, false);
   assert.equal(runScope(noRun), null);
+  // Run workspace (worker 0.25.0): every attempt keeps its workspace; a reply adds the restore (server/muse-facade.ts).
+  assert.deepEqual(p.workspace, { upload: true });
+  assert.deepEqual(noRun.workspace, { upload: true });
   assert.equal(isFacadePayload({ museStage: "facade" }), false);
   assert.equal(isFacadePayload({ museStage: "idea", facadeTaskId: TASK }), false);
   assert.equal(isFacadePayload(null), false);
@@ -410,7 +413,10 @@ test("result normalisation keeps a good answer and notes what is missing", () =>
   assert.equal(good.confidence, "high");
   assert.equal(good.verification.passed, true);
   assert.deepEqual(good.verification.notes, []);
-  assert.deepEqual(good.artifacts, [{ name: "agent-diagram.png", url: "/api/artifacts/1", sha256: "ab" }]);
+  assert.deepEqual(good.artifacts, [{ name: "agent-diagram.png", url: "/api/artifacts/1", sha256: "ab", kind: "still" }]);
+  // The kept workspace (run workspace, worker 0.25.0) is listed with its kind, so the caller knows what a reply starts from.
+  const kept = normalizeFacadeResult({ summary: "s", answer: "a" }, [{ name: "agent-result.json" }, { name: "agent-workspace.json", url: "/api/agent/artifacts/w", sha256: "cd" }], "general");
+  assert.deepEqual(kept.artifacts, [{ name: "agent-workspace.json", url: "/api/agent/artifacts/w", sha256: "cd", kind: "workspace" }]);
   assert.equal("verdict" in good, false);
 
   const sparse = normalizeFacadeResult({ answer: "Short answer" }, [], "general");

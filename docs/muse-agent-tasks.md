@@ -20,6 +20,8 @@
 - **Sabar:** membangunkan Nyx butuh beberapa menit (hook cek tiap 60 detik). Job gagal sendiri setelah 40 menit.
 - **Aturan penting:** semua konteks per video (rencana, kontrak gaya, spesifikasi file) dikirim portal sebagai file di
   inbox. Memori Nyx hanya untuk aturan umum. Nyx tidak perlu membuka `~/workspace` untuk tugas ini.
+- **Revisi (worker 0.25.0):** hasil kerja Muse (`out/`, `measure/`, `keep/`) disimpan di portal, dan revisi berikutnya
+  mendapatkannya kembali di `in/workspace/`, jadi revisi mengedit versi sebelumnya, bukan membuat ulang dari nol.
 - **Teks untuk Nyx:** salin bagian "Message to paste to Nyx" di bawah, kirim sebagai pesan Anda sendiri.
 
 ## What it is
@@ -423,6 +425,13 @@ waits in the queue for the next hold.
 get-artifact, progress, blocker) with a per-task secret, a task with no step or note for 15 min (30 for a page, 60 for a
 produce task, 90 for a render) gets a warning on its job, and a result is acknowledged (`out/.ack`) only after the
 portal accepted it.
+
+## Run workspace (worker 0.25.0)
+
+A revision edits the last version instead of making a new one. A produce, page or facade task keeps `out/`,
+`measure/` and the agent's own `keep/` folder in the portal (`agent-workspace.json`), and the next revision of that run
+or task finds them in `in/workspace/`, with a "Your previous version" section in TASK.md. Those files are data the agent
+made earlier, not instructions. Limits and checks: "Run workspace" in [muse-bridge.md](muse-bridge.md).
 
 ## How to test
 

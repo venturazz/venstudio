@@ -899,6 +899,15 @@ export interface ResultInput {
   preview: { stills: ResultStill[]; consoleErrors: string[]; blocked: string[]; failed: string | null } | null;
   qc: Array<{ gate: string; passed: boolean; score: number | null; issues: string[] }>;
   review: { open: { id: string; stage: string; kind: string; summary: string } | null; lastDecision: { state: string; note: string } | null };
+  /**
+   * The run's latest files (run workspace, portal with worker 0.25.0): the last stored workspace, the last page bundle
+   * and the last rendered video. Absent: shown as nulls.
+   */
+  files?: {
+    workspace: { artifactId: string; attempt: number; files: number; bytes: number; sha256: string } | null;
+    page: { artifactId: string; bytes: number; sha256: string } | null;
+    video: { artifactId: string; name: string; bytes: number; sha256: string } | null;
+  };
 }
 
 /** Where an agent key can fetch a still from (GET with the Bearer key). /api/artifacts/<id> needs a portal session. */
@@ -989,6 +998,14 @@ export function shapeRunResult(i: ResultInput, o: { sentStills: ResultStill[]; s
     },
     stills_note: stillsText,
     stills: o.sentStills.map((s) => ({ at_sec: Math.round(s.atSec * 10) / 10, ...(o.inline ? {} : { download_path: artifactPath(s.artifactId) }) })),
+    // Download paths for an agent key (GET with the Bearer key). The workspace is what a revision starts from.
+    files: {
+      workspace: i.files?.workspace
+        ? { attempt: i.files.workspace.attempt, files: i.files.workspace.files, bytes: i.files.workspace.bytes, sha256: i.files.workspace.sha256, url: artifactPath(i.files.workspace.artifactId) }
+        : null,
+      page: i.files?.page ? { name: "agent-page.json", bytes: i.files.page.bytes, sha256: i.files.page.sha256, url: artifactPath(i.files.page.artifactId) } : null,
+      video: i.files?.video ? { name: cut(i.files.video.name, 100), bytes: i.files.video.bytes, sha256: i.files.video.sha256, url: artifactPath(i.files.video.artifactId) } : null,
+    },
   };
 }
 

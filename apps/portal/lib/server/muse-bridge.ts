@@ -19,6 +19,7 @@ import {
   parseBlockerArgs,
   parseProgressArgs,
   progressEvent,
+  facadeTaskScope,
   runScope,
   shapeRunSnapshot,
   BRIDGE_WRITE_TOOLS,
@@ -87,14 +88,18 @@ async function auditCall(job: BridgeJob, tool: string, detail: Record<string, un
 
 /**
  * The artifacts of the job's own run, plus the job's own. Newest first. The files of Muse facade tasks on the run (an
- * outside agent's review or research, docs/agent-mcp.md) are not the run's: only the facade job itself sees its own.
+ * outside agent's review or research, docs/agent-mcp.md) are not the run's: only the facade task itself sees its own,
+ * from every attempt of that task (run workspace, worker 0.25.0), so a reply can list and fetch what it made before.
  */
 async function runArtifacts(job: BridgeJob, onlyId?: string): Promise<ArtifactFacts[]> {
   const runText = job.runId ?? "";
+  const taskText = facadeTaskScope(job.payload);
   const rows = await db()`
     SELECT a.id, a.name, a.content_type, a.bytes, a.sha256, a.job_id, a.created_at
     FROM artifacts a
     WHERE (a.job_id = ${job.id}
+      OR (${taskText} <> '' AND a.job_id IN (
+        SELECT j.id FROM jobs j WHERE j.type = 'agent-task' AND j.payload->>'museStage' = 'facade' AND j.payload->>'facadeTaskId' = ${taskText}))
       OR (${runText} <> '' AND (
         a.job_id IN (SELECT j.id FROM jobs j WHERE j.payload->>'runId' = ${runText} AND COALESCE(j.payload->>'museStage', '') <> 'facade')
         OR a.job_id IN (SELECT w.job_id FROM work_orders w WHERE w.run_id::text = ${runText} AND w.job_id IS NOT NULL)

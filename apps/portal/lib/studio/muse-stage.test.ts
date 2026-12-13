@@ -302,3 +302,21 @@ test("a produce payload carries DIRECTION.md and tells Muse to treat it as optio
   assert.deepEqual(museStagePayloadIssues(withDir), []);
   assert.equal(museProducePayload({ ...o, direction: "   " }).prompt, plain.prompt);
 });
+
+test("a produce payload keeps its workspace, and a revision restores the last one (run workspace, worker 0.25.0)", () => {
+  const measure = { width: 1080, height: 1920, fps: 30, durationSec: 30 } as never;
+  const o = { brief: "# Brief", prompt: "p", runId: "r", project: "x", measure };
+  const first = museProducePayload(o);
+  assert.deepEqual(first.workspace, { upload: true });
+  assert.deepEqual(first.inputs, []);
+  assert.equal("inputFiles" in first, false);
+  const ws = { artifactId: "aaaaaaaa-1111-4111-8111-000000000001", sha256: "a".repeat(64), attempt: 1, jobId: "bbbbbbbb-1111-4111-8111-000000000001" };
+  const revision = museProducePayload({ ...o, workspace: ws });
+  assert.deepEqual(revision.inputs, [ws.artifactId]);
+  assert.deepEqual(revision.inputFiles, [{ assetId: ws.artifactId, name: "workspace.json" }]);
+  assert.deepEqual(revision.workspace, { upload: true, restore: { artifactId: ws.artifactId, sha256: ws.sha256, attempt: 1, fromJobId: ws.jobId } });
+  assert.deepEqual(museStagePayloadIssues(revision), []);
+  // A page task keeps its workspace; a thinking step does not ask for one.
+  assert.deepEqual(museStagePayload({ stage: "html-design", prompt: "x", runId: "r", project: "p" }).workspace, { upload: true });
+  assert.equal("workspace" in museStagePayload({ stage: "script", prompt: "x", runId: "r", project: "p" }), false);
+});

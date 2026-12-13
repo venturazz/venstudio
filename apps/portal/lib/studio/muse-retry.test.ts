@@ -41,6 +41,22 @@ test("the clone payload is a copy that names the job it replaces", () => {
   assert.equal("retryOf" in old, false);
 });
 
+test("the clone of a revision keeps the workspace it restores (run workspace, worker 0.25.0)", () => {
+  const art = "aaaaaaaa-1111-4111-8111-000000000001";
+  const old = {
+    museStage: "facade",
+    facadeTaskId: "bbbbbbbb-1111-4111-8111-000000000001",
+    inputs: [art],
+    inputFiles: [{ assetId: art, name: "workspace.json" }],
+    workspace: { upload: true, restore: { artifactId: art, sha256: "a".repeat(64), attempt: 1, fromJobId: "cccccccc-1111-4111-8111-000000000001" } },
+  };
+  const copy = clonePayload(old, "job-1");
+  assert.deepEqual(copy.inputs, old.inputs);
+  assert.deepEqual(copy.inputFiles, old.inputFiles);
+  assert.deepEqual(copy.workspace, old.workspace);
+  assert.deepEqual(copy, { ...old, retryOf: "job-1" });
+});
+
 test("supersededBy reads only a non-empty string id from a result", () => {
   assert.equal(supersededBy({ supersededBy: "b" }), "b");
   assert.equal(supersededBy({ supersededBy: "" }), null);

@@ -21,6 +21,7 @@ import { cleanIdempotencyKey, parseRunCode, type AgentTier } from "./agent-keys.
 import { BLOCKER_EVENT_PREFIX, currentBlockers, PROGRESS_EVENT_PREFIX } from "./muse-bridge.ts";
 import { museStageRefusals } from "./muse-stage.ts";
 import { clipText, MUSE_CONTEXT_LIMITS, MUSE_TIMEOUT_SEC, versionBefore, type ContextFile, type MuseWorkerFacts } from "./muse-task.ts";
+import { artifactRole, workspaceUploadFlag, type ArtifactRole } from "./run-workspace.ts";
 
 // ---------------------------------------------------------------------------------------------------------------
 // Constants
@@ -1147,6 +1148,8 @@ export function facadePayload(o: {
     outputs: ["result.json"],
     context: o.files.map((f) => ({ name: f.name, text: f.text })),
     timeoutSec: o.timeoutSec ?? MUSE_TIMEOUT_SEC,
+    // Run workspace (worker 0.25.0): the worker keeps what this attempt made, so a reply edits it instead of redoing it.
+    ...workspaceUploadFlag(),
   };
 }
 
@@ -1166,7 +1169,8 @@ export interface FacadeResult {
   answer: string;
   decisions: string[];
   questions: FacadeQuestion[];
-  artifacts: Array<{ name: string; url: string | null; sha256: string | null }>;
+  /** kind (run workspace portal): workspace (agent-workspace.json, what the next reply starts from), page, video, still or file. */
+  artifacts: Array<{ name: string; url: string | null; sha256: string | null; kind: ArtifactRole }>;
   verification: { performed: string[]; passed: boolean; notes: string[] };
   next_actions: string[];
   confidence: FacadeConfidence;
@@ -1219,7 +1223,7 @@ export function normalizeFacadeResult(raw: unknown, files: readonly UploadedFile
   const confidence: FacadeConfidence = conf === "high" || conf === "medium" || conf === "low" ? conf : "low";
   if (confidence !== conf && isRecord(raw)) notes.push("confidence was missing or not high, medium or low; read as low");
   const uploaded = files.filter((f) => !/^(agent-)?(result|QUESTIONS)\.json$/i.test(f.name));
-  const artifacts = uploaded.slice(0, 60).map((f) => ({ name: f.name.slice(0, 100), url: f.url ?? null, sha256: f.sha256 ?? null }));
+  const artifacts = uploaded.slice(0, 60).map((f) => ({ name: f.name.slice(0, 100), url: f.url ?? null, sha256: f.sha256 ?? null, kind: artifactRole(f.name) }));
   if (Array.isArray(v.artifacts)) {
     const have = new Set(uploaded.map((f) => f.name.replace(/^agent-/, "")));
     for (const a of v.artifacts.slice(0, FACADE_LIMITS.listItems)) {

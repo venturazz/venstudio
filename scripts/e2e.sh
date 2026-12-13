@@ -528,6 +528,8 @@ FACADE_JOB1=$(q "SELECT current_job_id FROM muse_tasks WHERE id = '$FACADE_TASK'
           printf '{"summary":"The test card should be blue","answer":"Blue, as VEN said.","decisions":["blue test card"],"questions":[],"artifacts":[],"verification":{"performed":["read THREAD.md"],"passed":true,"notes":[]},"next_actions":[],"confidence":"high"}\n' > "$D/out/result.json"
         else
           printf '{"questions":[{"question":"Which colour does VEN want?","why":"The objective does not say","options":["blue","green","red"]}]}\n' > "$D/out/QUESTIONS.json"
+          # Run workspace (worker 0.25.0): a note kept for the next attempt.
+          mkdir -p "$D/keep" && printf 'E2E-KEEP\n' > "$D/keep/notes.md"
         fi
         touch "$D/out/DONE"
       fi
@@ -557,6 +559,10 @@ mt_wait "$FACADE_TASK" done
 FACADE_JOB2=$(q "SELECT current_job_id FROM muse_tasks WHERE id = '$FACADE_TASK'")
 [ "$FACADE_JOB2" != "$FACADE_JOB1" ] || fail "the reply did not make a new job"
 grep -qF "E2E-ANSWER-BLUE" "$INBOX/$FACADE_JOB2/THREAD.md" || fail "the second attempt's THREAD.md does not carry VEN's reply"
+# Run workspace (worker 0.25.0): attempt 1 kept its workspace, and the reply's inbox got it back in in/workspace/.
+[ "$(q "SELECT count(*) FROM run_workspaces WHERE facade_task_id = '$FACADE_TASK' AND job_id = '$FACADE_JOB1'")" = "1" ] || fail "attempt 1 has no run_workspaces row"
+[ "$(cat "$INBOX/$FACADE_JOB2/in/workspace/keep/notes.md" 2>/dev/null)" = "E2E-KEEP" ] || fail "the reply's inbox has no in/workspace/keep/notes.md: $(q "SELECT result->'workspaceRestore' FROM jobs WHERE id = '$FACADE_JOB2'")"
+grep -qF "## Your previous version" "$INBOX/$FACADE_JOB2/TASK.md" || fail "the reply's TASK.md has no previous version section"
 [ "$(q "SELECT count(*) FROM jobs WHERE payload->>'facadeTaskId' = '$FACADE_TASK'")" = "2" ] || fail "the task should have exactly two jobs"
 grep -qF "$FACADE_CODE" <<<"$(q "SELECT summary FROM muse_threads t JOIN muse_tasks m ON m.thread_id = t.id WHERE m.id = '$FACADE_TASK'")" || fail "the thread summary does not name the task"
 [ "$(q "SELECT count(*) FROM work_orders WHERE job_id IN ('$FACADE_JOB1','$FACADE_JOB2')")" = "0" ] || fail "a facade job is tied to a work order"

@@ -7,6 +7,7 @@ import { saveQcReport } from "./qc.ts";
 import { ensureSeedTemplates, getTemplate } from "./templates.ts";
 import { hermesJson } from "./hermes-json.ts";
 import { museProduceReadiness, museRenderReadiness, museStageReadiness, pollMuseStage, startMuseProduce, startMuseStage } from "./muse-stages.ts";
+import { latestRunWorkspace } from "./run-workspace.ts";
 import { MUSE_POLL_SEC, museOverflowApplies, runsOnMuse, type MuseThinkStage, type PageMeasure } from "../studio/muse-stage.ts";
 import { renderParamsForStyle } from "../studio/scene-plan.ts";
 import { applyReviewMode } from "../studio/review-mode.ts";
@@ -528,6 +529,8 @@ async function produceStage(run: RunInfo, st: StageRow, template: Template, ctx:
     // A revision works from the last version Muse made, with what has to change.
     const [prev] = feedback ? await sql`SELECT output FROM pipeline_stages WHERE run_id = ${run.id} AND stage = 'idea' AND output ? 'produce' ORDER BY attempt DESC LIMIT 1` : [];
     const previous = prev ? readProduce(toObject(prev.output)) : null;
+    // Run workspace (worker 0.25.0): the files of that last version, so the revision edits them instead of redoing it.
+    const workspace = previous ? await latestRunWorkspace(run.id, "idea").catch(() => null) : null;
     const memory = await readMuseMemory(run.channelId, template.styleId).catch(() => null);
     const jobId = await startMuseProduce({
       notes: produceNotesMarkdown(memory),
@@ -536,8 +539,9 @@ async function produceStage(run: RunInfo, st: StageRow, template: Template, ctx:
       channelId: run.channelId,
       project: run.topic || "VenStudio video",
       brief: produceBriefMarkdown(facts),
-      prompt: producePromptMarkdown(facts, d.brief, template, { feedback, previous }),
+      prompt: producePromptMarkdown(facts, d.brief, template, { feedback, previous, ...(workspace ? { workspace: { attempt: workspace.attempt, files: workspace.files } } : {}) }),
       measure: d.measure,
+      workspace,
     });
     const text = "Waiting for a Muse worker to take the video";
     return { ok: false, error: text, museWait: { jobId, until: new Date(Date.now() + MUSE_POLL_SEC * 1000), text } };

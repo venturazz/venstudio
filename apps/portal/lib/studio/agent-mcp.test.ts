@@ -425,6 +425,26 @@ test("result with no produce output and no stills says so", () => {
   assert.match(noneSent.stills_note, /none was sent/);
 });
 
+test("run_result lists the run's workspace, page and video with agent download paths, or nulls", () => {
+  const none = shapeRunResult(RESULT, { sentStills: [], skippedStills: 0, inline: false }) as Record<string, any>;
+  assert.deepEqual(none.files, { workspace: null, page: null, video: null });
+  const r = shapeRunResult(
+    {
+      ...RESULT,
+      files: {
+        workspace: { artifactId: "w1", attempt: 2, files: 14, bytes: 9000, sha256: "a".repeat(64) },
+        page: { artifactId: "p1", bytes: 4000, sha256: "b".repeat(64) },
+        video: { artifactId: "v1", name: "agent-video.mp4", bytes: 1_000_000, sha256: "c".repeat(64) },
+      },
+    },
+    { sentStills: [], skippedStills: 0, inline: false },
+  ) as Record<string, any>;
+  assert.deepEqual(r.files.workspace, { attempt: 2, files: 14, bytes: 9000, sha256: "a".repeat(64), url: "/api/agent/artifacts/w1" });
+  assert.deepEqual(r.files.page, { name: "agent-page.json", bytes: 4000, sha256: "b".repeat(64), url: "/api/agent/artifacts/p1" });
+  assert.equal(r.files.video.url, "/api/agent/artifacts/v1");
+  assert.equal(r.files.video.name, "agent-video.mp4");
+});
+
 test("a preview with errors is not verified", () => {
   const r = shapeRunResult({ ...RESULT, preview: { stills: [{ artifactId: "a", atSec: 1 }], consoleErrors: ["boom"], blocked: [], failed: null } }, { sentStills: [], skippedStills: 0, inline: false }) as Record<string, any>;
   assert.equal(r.measure.verified, false);

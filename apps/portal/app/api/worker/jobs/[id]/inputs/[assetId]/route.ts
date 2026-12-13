@@ -1,5 +1,6 @@
 import { db } from "@/lib/server/db.ts";
 import { getAssetRow } from "@/lib/server/assets.ts";
+import { workspaceInputAllowed } from "@/lib/server/run-workspace.ts";
 import { serveStored } from "@/lib/server/serve.ts";
 import { isUuid, jsonError, withWorker } from "@/lib/server/worker-api.ts";
 
@@ -32,13 +33,19 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string; ass
         { "x-sha256": a.sha256 ?? "" },
       );
     }
-    // Not an asset: a preview still, which is an artifact. Only one of this job's own run, never any other.
-    const [art] = await db()`
+    // Not an asset: a preview still or a run workspace, which are artifacts. Only one of this job's own run, never any
+    // other.
+    let [art] = await db()`
       SELECT a.storage_path, a.bytes, a.sha256
       FROM artifacts a JOIN jobs j ON j.id = a.job_id
       WHERE a.id = ${assetId}
         AND j.payload->>'runId' = (SELECT payload->>'runId' FROM jobs WHERE id = ${id})
       LIMIT 1`;
+    // A facade reply restores the workspace of an earlier attempt (run workspace, worker 0.25.0): allowed when that
+    // artifact is a recorded workspace of the same facade task or thread, and only because payload.inputs lists it.
+    if (!art && inputs.includes(assetId) && (await workspaceInputAllowed((job.payload ?? {}) as Record<string, unknown>, assetId))) {
+      [art] = await db()`SELECT a.storage_path, a.bytes, a.sha256 FROM artifacts a WHERE a.id = ${assetId} LIMIT 1`;
+    }
     if (!art?.storage_path) return jsonError(404, "Asset not found");
     return serveStored(
       req,

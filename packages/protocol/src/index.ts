@@ -70,6 +70,11 @@ export type Capability =
    */
   | "hermes-skills"
   /**
+   * The worker keeps an agent task's workspace (agent-workspace.json) and restores the previous one into
+   * in/workspace/ when the portal asks (payload.workspace). Worker 0.25.0+.
+   */
+  | "run-workspace"
+  /**
    * A style pack this worker installed (style-packs.json) and whose renderer probe passed here, at exactly this
    * version: `pack:<id>@<version>`. Worker 0.9.0+. The portal queues a render of a pack under this capability.
    */
@@ -102,6 +107,7 @@ export const CAPABILITIES: readonly Capability[] = [
   "godot",
   "manim",
   "hermes-skills",
+  "run-workspace",
 ];
 
 /**
@@ -138,7 +144,7 @@ export interface EnrollResponse {
 }
 
 /** Latest worker release. Workers older than this are shown as out of date in the portal. */
-export const WORKER_VERSION = "0.24.0";
+export const WORKER_VERSION = "0.25.0";
 
 export interface ClaimRequest {
   capabilities: Capability[];

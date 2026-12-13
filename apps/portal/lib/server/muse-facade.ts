@@ -11,6 +11,8 @@ import { can, type AgentTier } from "../studio/agent-keys.ts";
 import { artifactPath, canSeeRun, POLL_INTERVAL_MS, ToolError, type ToolContext, type ToolOutput } from "../studio/agent-mcp.ts";
 import { mergePins } from "../studio/hermes-skills-gateway.ts";
 import { resolveSuccessor } from "../studio/muse-retry.ts";
+import { artifactRole, withWorkspaceRestore } from "../studio/run-workspace.ts";
+import { latestTaskWorkspace } from "./run-workspace.ts";
 import { MUSE_RESULT_MAX_BYTES } from "../studio/muse-task.ts";
 import {
   answerDecisions,
@@ -399,7 +401,9 @@ async function startAttempt(task: TaskRecord, preferredWorkerId: string | null):
       deadline: task.deadlineAt,
       attempt: task.attempt,
     });
-    const jobId = await createJob({ type: "agent-task", payload, priority: FACADE_JOB_PRIORITY[req.priority], preferredWorkerId, createdBy: null });
+    // A reply (attempt 2 and later) starts from what the last attempt made (run workspace, worker 0.25.0).
+    const previous = task.attempt > 1 ? await latestTaskWorkspace(task.id, task.threadId).catch(() => null) : null;
+    const jobId = await createJob({ type: "agent-task", payload: withWorkspaceRestore(payload, previous), priority: FACADE_JOB_PRIORITY[req.priority], preferredWorkerId, createdBy: null });
     const attached = await sql.begin(async (tx) => {
       // Under the row lock this UPDATE takes, a cancel either landed first (no attach) or sees this job and stops it.
       const rows = await tx`
@@ -876,6 +880,24 @@ export const facadeHandlers = {
  * (the route answers 404 for "not found" and "not yours" alike). Only files of facade jobs: run files keep their own
  * rule (stillForAgent).
  */
+/**
+ * A run file run_result lists (run workspace, worker 0.25.0): the workspace, the page bundle or a rendered video of a
+ * run or facade task this key may see (artifactVisible). Any other artifact is null here, so this adds only the files
+ * run_result names to what /api/agent/artifacts/<id> serves.
+ */
+export async function runFileForAgent(artifactId: string, who: { tier: AgentTier; keyId: string }) {
+  const a = await artifactVisible(artifactId, who);
+  if (!a) return null;
+  const role = artifactRole(String(a.name), String(a.content_type ?? ""));
+  if (role !== "workspace" && role !== "page" && role !== "video") return null;
+  return {
+    content_type: contentTypeFor(a.name as string, (a.content_type as string | null) ?? null),
+    bytes: a.bytes as number | string | null,
+    sha256: (a.sha256 as string | null) ?? null,
+    storage_path: a.storage_path as string,
+  };
+}
+
 export async function facadeArtifactForAgent(artifactId: string, who: { tier: AgentTier; keyId: string }) {
   const sql = db();
   const [a] = await sql`
