@@ -23,8 +23,11 @@
 #                  machine-level pieces first (Chromium's system libraries, the account, ownership) and then runs the
 #                  rest as NAME. Environments refuse to install as root, so this is what makes full-frame and
 #                  low-poly-shapes possible with no manual step.
-#   --stay-root    keep running as root. The worker then refuses every environment install; only use it where the
-#                  worker deliberately has no environments.
+#   --stay-root    root-worker mode: keep running as root, create no account and change no ownership; the enrollment
+#                  and config are kept. The worker then skips every environment (worker 0.23.1+ marks them unsupported
+#                  and does not retry them), and their packs go to other workers. Use it where the worker deliberately
+#                  has no environments, or where the worker folder cannot be handed to another account (an overlay
+#                  home: started as root without this flag, the script checks that first and stops if it cannot).
 set -euo pipefail
 
 PORTAL="{{PORTAL_URL}}"
@@ -67,6 +70,14 @@ case "$MODE" in tick|hold|daemon) ;; *) echo "--mode must be hold, tick or daemo
 
 say0() { printf '[venstudio] %s\n' "$*"; }
 
+# An enrolled worker with the update key pinned updates itself with signed releases (docs/worker-updates.md). Running
+# this script again then only repairs the install; it is not how a new version arrives.
+ENROLLED_WITH_KEY=0
+if [ -f "$HOME_DIR/config.json" ] && grep -q '"updateKey"' "$HOME_DIR/config.json" 2>/dev/null; then
+  ENROLLED_WITH_KEY=1
+  say0 "this worker is enrolled and has the update key pinned: signed self-update is its update path (Workers page), so a manual reinstall is not needed to update it"
+fi
+
 # --- run as a normal user -------------------------------------------------------------------
 # An environment recipe downloads a binary and runs pip install; the worker refuses that as root on purpose, because
 # pack code is not trusted. A root install therefore prepares the machine and then continues as the service account,
@@ -80,6 +91,32 @@ if [ "$(id -u)" -eq 0 ] && [ "$STAY_ROOT" = 0 ]; then
     if [ -n "$_owner" ] && [ "$_owner" != root ] && id -u "$_owner" >/dev/null 2>&1; then AS_USER="$_owner"; fi
   fi
   case "$AS_USER" in ""|*[!a-z0-9_-]*) echo "--user must be a plain account name" >&2; exit 2 ;; esac
+
+  # The hand-off below gives the worker directory to the account. Some filesystems cannot do that even as root (an
+  # overlay home answers chown with "Operation not permitted"), so check it on a scratch file first, before anything
+  # on this machine changes: no account, no apt, no chown.
+  chown_works() {
+    local f ok=1
+    f="$(mktemp "$1/.venstudio-chown-probe.XXXXXX" 2>/dev/null)" || return 1
+    if chown 65534:65534 "$f" 2>/dev/null && [ "$(stat -c %u "$f" 2>/dev/null)" = 65534 ]; then ok=0; fi
+    rm -f "$f"
+    return "$ok"
+  }
+  _probe_dir="$HOME_DIR"
+  while [ ! -d "$_probe_dir" ]; do _probe_dir="$(dirname "$_probe_dir")"; done
+  if ! chown_works "$_probe_dir"; then
+    {
+      echo "this filesystem does not allow handing the worker directory to another account (overlay home): ownership of files in $_probe_dir cannot be changed, even as root."
+      echo "Nothing was changed on this machine (no account, no system libraries, no ownership)."
+      if [ "$ENROLLED_WITH_KEY" = 1 ]; then
+        echo "This worker is already enrolled with the update key pinned: keep the existing install. Self-update keeps working; no reinstall is needed."
+      else
+        echo "Keep the existing install if there is one; once it is enrolled with the update key, self-update keeps working."
+      fi
+      echo "To install or repair here anyway, run this script again with --stay-root (root-worker mode: no account and no chown; enrollment and config are kept; environments are skipped on this worker)."
+    } >&2
+    exit 3
+  fi
 
   # System libraries headless Chromium needs (and a system ffmpeg) belong to the machine, not to the account: install
   # them once, as root, before dropping privileges. Best effort: a missing library fails the Remotion probe later,
@@ -150,7 +187,7 @@ if [ "$(id -u)" -eq 0 ] && [ "$STAY_ROOT" = 0 ]; then
   echo "could not fetch install.sh from $PORTAL as $AS_USER; run this script again" >&2
   exit 1
 elif [ "$(id -u)" -eq 0 ]; then
-  echo "warning: --stay-root: the worker will refuse every environment install (full-frame and low-poly-shapes stay unavailable)" >&2
+  echo "warning: --stay-root (root-worker mode): the worker skips every environment install (worker 0.23.1+ marks them unsupported and does not retry them); full-frame and low-poly-shapes go to other workers" >&2
 fi
 SERVICE_USER="$(id -un)"
 
@@ -243,9 +280,10 @@ LOG="$HOME_DIR/logs/worker.log"
 # Keep the log under ~2 MB.
 if [ -f "\$LOG" ] && [ "\$(wc -c < "\$LOG")" -gt 2000000 ]; then mv "\$LOG" "\$LOG.1"; fi
 # Environments refuse to install as root, so a root start hands off to the service account instead of quietly losing
-# capabilities. Started as a normal user this does nothing.
-if [ "\$(id -u)" -eq 0 ]; then
-  SVC="\${VENSTUDIO_SERVICE_USER:-$SERVICE_USER}"
+# capabilities. Started as a normal user this does nothing, and neither does a root-worker install (--stay-root, whose
+# service account is root itself).
+SVC="\${VENSTUDIO_SERVICE_USER:-$SERVICE_USER}"
+if [ "\$(id -u)" -eq 0 ] && [ "\$SVC" != root ]; then
   if id -u "\$SVC" >/dev/null 2>&1 && command -v runuser >/dev/null 2>&1; then
     H="\$(getent passwd "\$SVC" 2>/dev/null | cut -d: -f6)"
     [ -n "\$H" ] || H="/home/\$SVC"

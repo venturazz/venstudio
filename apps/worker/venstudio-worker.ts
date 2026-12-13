@@ -48,7 +48,7 @@ import type {
 } from "../../packages/protocol/src/index.ts";
 import type { TemplateProps } from "../render-remotion/src/props.ts";
 
-export const VERSION = "0.23.0";
+export const VERSION = "0.23.1";
 
 // ---------------------------------------------------------------------------
 // Config
@@ -274,9 +274,13 @@ function hasCommand(cmd: string, args: string[] = ["-version"]): boolean {
   }
 }
 
-/** What this machine can run. `home` locates the Remotion project (default: the worker home). */
-export async function detectCapabilities(home?: string): Promise<Capability[]> {
+/**
+ * What this machine can run. `home` locates the Remotion project (default: the worker home). `onProbe` hears the name
+ * of each probe as it starts (0.23.1: the self-test names the probe it was in when something goes wrong).
+ */
+export async function detectCapabilities(home?: string, onProbe: (name: string) => void = () => {}): Promise<Capability[]> {
   const caps: Capability[] = ["echo"];
+  onProbe("ffmpeg");
   if (hasCommand(process.env.FFMPEG_PATH ?? "ffmpeg")) {
     caps.push("ffmpeg");
     // The portal starts asking for cross-fades the moment any worker reports this, so it is reported only where
@@ -296,12 +300,15 @@ export async function detectCapabilities(home?: string): Promise<Capability[]> {
     caps.push("caption-style");
     // remotion-2d also needs ffmpeg, which adds the narration. Reported only when the project is installed here and
     // its probe passes (a still of every template rendered once at install time, through this machine's browser).
+    onProbe("remotion-2d");
     if (!(await remotionUnavailableReason(remotionDir(home)))) caps.push("remotion-2d");
     // html-capture (0.10.0) uses the Chromium that project installed. Reported only after its 1-second probe page
     // rendered here (and its one network request was blocked), once per process.
+    onProbe("html-capture");
     if (!(await htmlCaptureUnavailableReason(remotionDir(home)))) caps.push("html-capture");
     // preview-frames (0.11.0): still frames of a page. Reported only after a still of the probe page came back here,
     // so the portal queues a preview only for a worker whose code and browser have both shown they take one.
+    onProbe("preview-frames");
     if (caps.includes("html-capture") && !(await previewFramesUnavailableReason(remotionDir(home)))) caps.push("preview-frames");
     // command (0.12.0): the renderer that runs a pack's own render argv with its environment; ffmpeg encodes and
     // finishes its output. What a command pack renders with is reported apart, as env:<id>@<version>.
@@ -309,6 +316,7 @@ export async function detectCapabilities(home?: string): Promise<Capability[]> {
   }
   const kokoro = process.env.KOKORO_URL;
   if (kokoro) {
+    onProbe("tts-kokoro");
     try {
       const res = await fetch(`${kokoro.replace(/\/+$/, "")}/v1/models`, { signal: AbortSignal.timeout(3000) });
       if (res.ok) caps.push("tts-kokoro");
@@ -318,10 +326,12 @@ export async function detectCapabilities(home?: string): Promise<Capability[]> {
   for (const c of extra) if (!caps.includes(c as Capability)) caps.push(c as Capability);
   // Style packs (0.9.0+): one capability per installed pack whose renderer probe passed here, at its exact version.
   // After every other capability, because a pack's probe is built from them.
+  onProbe("style packs");
   const index = await readInstalledPacks(home ?? defaultHome());
   const probed = caps.includes("remotion-2d") ? (await remotionProbe(remotionDir(home))).packs : [];
   const html = caps.includes("html-capture") ? (await installedHtmlPacks(remotionDir(home))).packs : [];
   // Environments (0.12.0+): env:<id>@<version> for each one whose install finished and whose probe passes here.
+  onProbe("environments");
   const envPacks = (await installedEnvPacks(home ?? defaultHome())).packs;
   const ready = await readyEnvironments(home ?? defaultHome(), envPacks, await readEnvState(home ?? defaultHome()));
   for (const k of ready) caps.push(`env:${k}` as Capability);
@@ -329,6 +339,7 @@ export async function detectCapabilities(home?: string): Promise<Capability[]> {
   for (const c of packCapabilitiesFor(index, caps, probed, VERSION, html, envReady)) if (!caps.includes(c as Capability)) caps.push(c as Capability);
   // Agent skills (0.17.0+): skill:<id>@<version> for each installed skill, only where the Muse agent takes tasks.
   if (process.env.VENSTUDIO_AGENT_TASKS === "1") {
+    onProbe("agent skills");
     for (const sk of await installedAgentSkills(home ?? defaultHome())) {
       const c = `skill:${sk.id}@${sk.version}` as Capability;
       if (!caps.includes(c)) caps.push(c);
@@ -3969,7 +3980,11 @@ export async function installedEnvPacks(home: string): Promise<{ packs: Installe
 
 // --- Install state (persisted in <home>/envs/state.json) and the state machine.
 
-export type EnvStatus = "installing" | "ready" | "failed";
+/**
+ * "unsupported" (0.23.1+): this worker cannot install it at all (it runs as root), so it is skipped and never tried
+ * again until what that was decided for changes (the uid, the worker, the recipe). Its packs are not advertised.
+ */
+export type EnvStatus = "installing" | "ready" | "failed" | "unsupported";
 export interface EnvStateEntry {
   id: string;
   version: string;
@@ -3979,6 +3994,63 @@ export interface EnvStateEntry {
   nextAttemptAt: number;
   updatedAt: number;
   recipeSha256: string;
+  /** "unsupported" only: the uid and the worker id it was decided for. */
+  uid?: number | null;
+  workerId?: string | null;
+}
+
+/** Who this worker is, for "unsupported" decisions: the process uid and the enrolled worker id. */
+export interface EnvIdentity {
+  uid: number | null;
+  workerId: string | null;
+}
+
+/** The message installEnvironment refuses a root install with. */
+export const ENV_ROOT_REFUSAL = "refused to install as root: environments install as the worker's own user";
+/** The detail of an environment skipped because the worker runs as root (0.23.1+). */
+export const ENV_UNSUPPORTED_ROOT = "refused to install as root; skipped for this worker";
+
+export function currentUid(): number | null {
+  return typeof process.getuid === "function" ? process.getuid() : null;
+}
+
+/** This process's uid and the worker id in config.json (null without one). */
+export async function envIdentity(home: string): Promise<EnvIdentity> {
+  let workerId: string | null = null;
+  try {
+    const cfg = JSON.parse(await readFile(path.join(home, "config.json"), "utf8")) as { workerId?: unknown };
+    if (typeof cfg.workerId === "string") workerId = cfg.workerId;
+  } catch {}
+  return { uid: currentUid(), workerId };
+}
+
+const isRootRefusal = (detail: string) => detail.startsWith("refused to install as root");
+
+/**
+ * An "unsupported" entry still holds for `ident`: same uid, and the same worker when both are known. Otherwise the
+ * environment is due again (the recipe check is nextEnvToInstall's). Pure.
+ */
+export function unsupportedStillHolds(s: Pick<EnvStateEntry, "uid" | "workerId">, ident: EnvIdentity): boolean {
+  if ((s.uid ?? null) !== ident.uid) return false;
+  if (s.workerId && ident.workerId && s.workerId !== ident.workerId) return false;
+  return true;
+}
+
+/**
+ * Migrates entries written before 0.23.1: a "failed" entry whose detail is the root refusal becomes "unsupported" for
+ * this identity when this process runs as root (Muse_01 had them at 73 and 86 attempts, retried every six hours). Returns
+ * the same object when nothing changed. Pure.
+ */
+export function migrateEnvState(state: Readonly<EnvState>, ident: EnvIdentity): EnvState {
+  if (ident.uid !== 0) return state as EnvState;
+  let changed = false;
+  const next: EnvState = { ...state };
+  for (const [k, e] of Object.entries(state)) {
+    if (!isRecord(e) || e.status !== "failed" || typeof e.detail !== "string" || !isRootRefusal(e.detail)) continue;
+    next[k] = { ...e, status: "unsupported", detail: ENV_UNSUPPORTED_ROOT, nextAttemptAt: 0, uid: ident.uid, workerId: ident.workerId };
+    changed = true;
+  }
+  return changed ? next : (state as EnvState);
 }
 export type EnvState = Record<string, EnvStateEntry>;
 
@@ -4025,13 +4097,25 @@ export function neededEnvironments(packs: readonly InstalledEnvPack[]): Array<{ 
 
 /**
  * The next environment to install, or null. Pure: an environment is due when it has no entry, its recipe changed, it
- * is "installing" from a run that never finished (a restart), or it failed and its backoff is over.
+ * is "installing" from a run that never finished (a restart), or it failed and its backoff is over. An "unsupported"
+ * one (0.23.1+) is due only once the uid or the worker it was decided for changed.
  */
-export function nextEnvToInstall(needed: ReadonlyArray<{ recipe: EnvRecipe }>, state: Readonly<EnvState>, now: number, platform: string | null = envPlatform(), usable?: ReadonlySet<string>): EnvRecipe | null {
+export function nextEnvToInstall(
+  needed: ReadonlyArray<{ recipe: EnvRecipe }>,
+  state: Readonly<EnvState>,
+  now: number,
+  platform: string | null = envPlatform(),
+  usable?: ReadonlySet<string>,
+  ident: EnvIdentity = { uid: currentUid(), workerId: null },
+): EnvRecipe | null {
   for (const n of needed) {
     if (!platform || !n.recipe.platforms.includes(platform)) continue;
     const s = state[envKey(n.recipe)];
     if (!s || s.recipeSha256 !== recipeSha256(n.recipe)) return n.recipe;
+    if (s.status === "unsupported") {
+      if (!unsupportedStillHolds(s, ident)) return n.recipe;
+      continue;
+    }
     // "installing" left by a process that died mid-install (an OOM kill, a power cut) counts as a failed attempt: it
     // waits for the backoff its start already set, so a crash does not become a loop.
     if ((s.status === "failed" || s.status === "installing") && now >= s.nextAttemptAt) return n.recipe;
@@ -4061,13 +4145,28 @@ export function stopEnvAttempt(state: Readonly<EnvState>, recipe: EnvRecipe, now
   return { ...state, [k]: { ...prev, status: "failed", detail: "stopped before it finished; it starts again", attempts: Math.max(0, prev.attempts - 1), nextAttemptAt: 0, updatedAt: now } };
 }
 
-/** The state after an install attempt. Pure. */
-export function recordEnvResult(state: Readonly<EnvState>, recipe: EnvRecipe, result: { ok: true } | { ok: false; reason: string }, now: number): EnvState {
+/**
+ * The state after an install attempt. Pure. 0.23.1: the root refusal is recorded as "unsupported" for `ident` (no next
+ * attempt), not as a failure that backs off and comes back every six hours.
+ */
+export function recordEnvResult(
+  state: Readonly<EnvState>,
+  recipe: EnvRecipe,
+  result: { ok: true } | { ok: false; reason: string },
+  now: number,
+  ident: EnvIdentity = { uid: currentUid(), workerId: null },
+): EnvState {
   const k = envKey(recipe);
   const prev = state[k];
   const same = prev !== undefined && prev.recipeSha256 === recipeSha256(recipe);
   // An attempt started with startEnvAttempt is counted already; one recorded without it counts here.
   const attempts = result.ok ? 0 : same && prev.status === "installing" ? prev.attempts : (same ? prev.attempts : 0) + 1;
+  if (!result.ok && isRootRefusal(result.reason)) {
+    return {
+      ...state,
+      [k]: { id: recipe.id, version: recipe.version, status: "unsupported", detail: ENV_UNSUPPORTED_ROOT, attempts, nextAttemptAt: 0, updatedAt: now, recipeSha256: recipeSha256(recipe), uid: ident.uid, workerId: ident.workerId },
+    };
+  }
   return {
     ...state,
     [k]: {
@@ -4163,7 +4262,7 @@ export async function installEnvironment(o: { recipe: EnvRecipe; packDir: string
   const say = o.log ?? (() => {});
   const envDir = path.join(o.root, envKey(r));
   try {
-    if ((h.isRoot ?? (() => typeof process.getuid === "function" && process.getuid() === 0))()) throw new EnvInstallError("refused to install as root: environments install as the worker's own user");
+    if ((h.isRoot ?? (() => currentUid() === 0))()) throw new EnvInstallError(ENV_ROOT_REFUSAL);
     const platform = h.platform === undefined ? envPlatform() : h.platform;
     if (!platform || !r.platforms.includes(platform)) throw new EnvInstallError(`this machine is not one of the recipe's platforms (${r.platforms.join(", ")})`);
     const missing = missingRequirements(r, h.probes ?? systemRequireProbes);
@@ -4364,9 +4463,17 @@ export interface EnvTask {
 export async function startEnvTask(home: string, hooks?: EnvHooks): Promise<EnvTask | null> {
   const { packs } = await installedEnvPacks(home);
   const needed = neededEnvironments(packs);
-  const state = await readEnvState(home);
+  const ident = await envIdentity(home);
+  const stored = await readEnvState(home);
+  // 0.23.1: root refusals recorded as "failed" by an older worker become "unsupported" here, once, and stop retrying.
+  const state = migrateEnvState(stored, ident);
+  if (state !== stored) {
+    await writeEnvState(home, state);
+    const moved = Object.keys(state).filter((k) => state[k].status === "unsupported" && stored[k]?.status === "failed");
+    log(`environments ${moved.join(", ")}: skipped on this worker (it runs as root); not tried again unless the user, the worker or the recipe changes`);
+  }
   const usable = await readyEnvironments(home, packs, state);
-  const recipe = nextEnvToInstall(needed, state, Date.now(), hooks?.platform === undefined ? envPlatform() : hooks.platform, usable);
+  const recipe = nextEnvToInstall(needed, state, Date.now(), hooks?.platform === undefined ? envPlatform() : hooks.platform, usable, ident);
   if (!recipe) return null;
   const pack = needed.find((n) => envKey(n.recipe) === envKey(recipe))!.packs[0];
   // The pack's files are copied first, so a new env-packs.json replacing the pack folder cannot pull them away mid-install.
@@ -4400,7 +4507,7 @@ export async function abandonEnvTask(task: EnvTask, home: string): Promise<void>
 /** Between jobs: records a finished install, reports a failure to the portal, and removes environments nothing uses. */
 export async function finishEnvTask(task: EnvTask, home: string, report?: (detail: string) => Promise<void>): Promise<void> {
   const r = task.result ?? { ok: false as const, reason: "the install was stopped before it finished" };
-  const state = recordEnvResult(await readEnvState(home), task.recipe, r, Date.now());
+  const state = recordEnvResult(await readEnvState(home), task.recipe, r, Date.now(), await envIdentity(home));
   await writeEnvState(home, state);
   // The cache keeps downloads for CI; a worker drops them once the environment is in place.
   await rm(path.join(envsDir(home), ".cache"), { recursive: true, force: true });
@@ -4409,6 +4516,8 @@ export async function finishEnvTask(task: EnvTask, home: string, report?: (detai
     const { packs } = await installedEnvPacks(home);
     const removed = await cleanupEnvironments(home, packs, state);
     if (removed.length > 0) log(`removed environments nothing uses any more: ${removed.join(", ")}`);
+  } else if (state[envKey(task.recipe)].status === "unsupported") {
+    log(`environment ${envKey(task.recipe)}: skipped on this worker (${r.reason}); not tried again unless the user, the worker or the recipe changes`);
   } else {
     const s = state[envKey(task.recipe)];
     log(`environment ${envKey(task.recipe)} failed (attempt ${s.attempts}, next try in ${Math.round(envBackoffMs(s.attempts) / 60_000)} min): ${r.reason}`);
@@ -8324,6 +8433,8 @@ export const UPDATE_MAX_FILE_BYTES = 10 * 1024 * 1024;
 export const UPDATE_CHECK_SECONDS = 600;
 /** Written next to an unpacked Remotion project: the SHA-256 of the bundle it was unpacked from. */
 export const BUNDLE_MARKER = ".venstudio-bundle.sha256";
+/** A hold or tick run with less than this left does not look for an update (0.23.1; the self-test takes up to 2 min). */
+export const UPDATE_MIN_TIME_LEFT_MS = 3 * 60_000;
 /** Start failures (non-zero exits before the first claim) after which a new version is rolled back. */
 export const UPDATE_START_ATTEMPTS = 2;
 
@@ -8888,57 +8999,205 @@ export async function swapRemotionInstall(home: string): Promise<void> {
   clearRemotionProbeCache();
 }
 
-/** Runs `selftest` from a file and returns what it printed. */
-export function runSelftest(file: string, home: string, timeoutMs = 120_000): Promise<{ ok: boolean; version: string | null; reason: string }> {
+/** How a self-test child ended (0.23.1+): what the parent saw, for the reason it logs and reports. */
+export interface SelftestExit {
+  code: number | null;
+  signal: string | null;
+  elapsedMs: number;
+  stdoutBytes: number;
+  stderrBytes: number;
+  /** The parent's own timeout fired and stopped the child. */
+  timedOut: boolean;
+  timeoutMs: number;
+  pid: number | null;
+  /** The staged file: the VERSION it declares and its SHA-256, when they could be read. */
+  staged?: { version: string | null; sha256: string | null } | null;
+  /** This machine's free memory when the child ended, in MB. */
+  freeMemMb?: number | null;
+}
+
+export interface SelftestRun {
+  ok: boolean;
+  version: string | null;
+  reason: string;
+  exit: SelftestExit;
+}
+
+/** What a signal usually means for a self-test child. Pure. */
+function selftestSignalHint(signal: string): string {
+  if (signal === "SIGTERM" || signal === "SIGINT" || signal === "SIGHUP") return "a stop signal: the worker's run was stopped from outside, e.g. by its scheduler, while the self-test ran";
+  if (signal === "SIGKILL") return "killed by force: out of memory, or a hard stop of the run";
+  if (signal === "SIGSEGV" || signal === "SIGBUS" || signal === "SIGILL" || signal === "SIGABRT") return "Node crashed";
+  return "killed by a signal";
+}
+
+/**
+ * The reason a failed self-test is logged and reported with (0.23.1+): exit code or signal, elapsed time, the child's
+ * pid, how much it printed, whether the timeout fired, and the staged file's version and hash. `why` is what the child
+ * said (its JSON reason, or the tail of its output, or "no output"). At most about 500 characters. Pure.
+ */
+export function selftestExitReason(e: SelftestExit, why: string): string {
+  const how = e.signal ? `signal ${e.signal} (${selftestSignalHint(e.signal)})` : `code ${String(e.code)}`;
+  const secs = (e.elapsedMs / 1000).toFixed(1);
+  const facts = [
+    `pid ${e.pid ?? "?"}`,
+    `stdout ${e.stdoutBytes} B, stderr ${e.stderrBytes} B`,
+    e.timedOut ? `the ${Math.round(e.timeoutMs / 1000)} s timeout fired` : `the ${Math.round(e.timeoutMs / 1000)} s timeout did not fire`,
+  ];
+  if (e.staged) facts.push(`staged v${e.staged.version ?? "?"} sha256 ${e.staged.sha256 ? e.staged.sha256.slice(0, 12) : "?"}`);
+  if (e.signal && typeof e.freeMemMb === "number") facts.push(`${e.freeMemMb} MB free`);
+  return `the self-test exited with ${how} after ${secs} s (${facts.join("; ")}): ${why.slice(0, 200)}`;
+}
+
+/** The VERSION a worker file declares and its SHA-256, or nulls. Cheap: the file is at most 10 MB. */
+async function stagedFileFacts(file: string): Promise<{ version: string | null; sha256: string | null }> {
+  try {
+    const body = await readFile(file);
+    const m = /^export const VERSION = "([0-9.]{1,40})";/m.exec(body.toString("utf8"));
+    return { version: m ? m[1] : null, sha256: createHash("sha256").update(body).digest("hex") };
+  } catch {
+    return { version: null, sha256: null };
+  }
+}
+
+/**
+ * Runs `selftest` from a file and returns what it printed. It passes only on exit 0 with {"ok": true}. 0.23.1: the
+ * reason names the exit code or the signal, the time, the output sizes, the timeout and the staged file
+ * (selftestExitReason), and `exit` carries the same facts.
+ */
+export async function runSelftest(file: string, home: string, timeoutMs = 120_000): Promise<SelftestRun> {
+  const staged = await stagedFileFacts(file);
   return new Promise((resolve) => {
+    const started = Date.now();
     let out = "";
     let err = "";
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let timedOut = false;
     const child = spawn(process.execPath, ["--no-warnings", file, "selftest", "--home", home], {
       stdio: ["ignore", "pipe", "pipe"],
-      timeout: timeoutMs,
       env: process.env,
     });
+    // The timeout is kept here rather than as spawn's option, so the reason can say whether it fired.
+    let force: NodeJS.Timeout | undefined;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGTERM");
+      force = setTimeout(() => child.kill("SIGKILL"), 5000);
+    }, timeoutMs);
     child.stdout.on("data", (c: Buffer) => {
+      stdoutBytes += c.length;
       out = (out + c.toString("utf8")).slice(-4000);
     });
     child.stderr.on("data", (c: Buffer) => {
+      stderrBytes += c.length;
       err = (err + c.toString("utf8")).slice(-1000);
     });
-    child.on("error", (e) => resolve({ ok: false, version: null, reason: `the self-test could not start: ${e.message}` }));
-    child.on("close", (code) => {
+    const exitOf = (code: number | null, signal: string | null): SelftestExit => ({
+      code,
+      signal,
+      elapsedMs: Date.now() - started,
+      stdoutBytes,
+      stderrBytes,
+      timedOut,
+      timeoutMs,
+      pid: child.pid ?? null,
+      staged,
+      freeMemMb: Math.round(os.freemem() / 1024 ** 2),
+    });
+    let settled = false;
+    const done = (r: SelftestRun) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (force) clearTimeout(force);
+      resolve(r);
+    };
+    child.on("error", (e) => done({ ok: false, version: null, reason: `the self-test could not start: ${e.message}`, exit: exitOf(null, null) }));
+    child.on("close", (code, signal) => {
       let parsed: { ok?: unknown; version?: unknown; reason?: unknown } = {};
       try {
         parsed = JSON.parse(out.trim().split("\n").pop() ?? "") as typeof parsed;
       } catch {}
       const version = typeof parsed.version === "string" ? parsed.version : null;
-      if (code === 0 && parsed.ok === true) return resolve({ ok: true, version, reason: "" });
+      const exit = exitOf(code, signal);
+      if (code === 0 && parsed.ok === true) return done({ ok: true, version, reason: "", exit });
       const why = typeof parsed.reason === "string" ? parsed.reason : (err.trim() || out.trim()).slice(-300) || "no output";
-      resolve({ ok: false, version, reason: `the self-test exited with ${String(code)}: ${why}` });
+      done({ ok: false, version, reason: selftestExitReason(exit, why), exit });
     });
   });
 }
 
-/** `selftest`: loads, checks the portal and this machine's capabilities, claims nothing. Prints one JSON line. */
-export async function selftest(home: string): Promise<boolean> {
+/**
+ * `selftest`: loads, checks the portal and this machine's capabilities, claims nothing. Prints exactly one JSON line.
+ * 0.23.1: also on a stop signal, an uncaught exception or an unhandled rejection while it runs: the line then names the
+ * step it was in (`step`, and for a capability probe `probe`), and the process exits once the line is written.
+ */
+export async function selftest(home: string, o: { detect?: typeof detectCapabilities } = {}): Promise<boolean> {
+  const started = Date.now();
   const out: Record<string, unknown> = { ok: false, version: VERSION };
+  let step = "loading config.json";
+  let probe: string | null = null;
+  let printed = false;
+  const line = () => {
+    out.elapsedMs = Date.now() - started;
+    if (out.ok !== true) {
+      out.step = step;
+      if (probe) out.probe = probe;
+    }
+    return `${JSON.stringify(out)}\n`;
+  };
+  // Written, then exit once the write is flushed (a pipe), so the parent always gets the line.
+  const printAndExit = (code: number) => {
+    if (printed) return;
+    printed = true;
+    process.stdout.write(line(), () => process.exit(code));
+  };
+  const where = () => `${step}${probe ? ` (probe ${probe})` : ""}`;
+  const onSignal = (sig: NodeJS.Signals) => {
+    out.signal = sig;
+    out.reason = `stopped by ${sig} while ${where()}`;
+    printAndExit(128 + (os.constants.signals[sig] ?? 0));
+  };
+  const onCrash = (err: unknown) => {
+    out.reason = `${where()} crashed: ${err instanceof Error ? err.message : String(err)}`.slice(0, 400);
+    printAndExit(1);
+  };
+  const signals: NodeJS.Signals[] = ["SIGTERM", "SIGINT", "SIGHUP"];
+  for (const s of signals) process.on(s, onSignal);
+  process.on("uncaughtException", onCrash);
+  process.on("unhandledRejection", onCrash);
   try {
     const cfg = await loadConfig(home);
+    step = "checking the portal's health";
     const health = await fetch(`${cfg.portalUrl}/api/health`, { signal: AbortSignal.timeout(15_000) });
     if (!health.ok) throw new Error(`portal health returned HTTP ${health.status}`);
+    step = "asking the portal for its update key";
     const client = new PortalClient(cfg.portalUrl, cfg.token);
     const info = await client.json<UpdateInfoResponse>("GET", "/api/worker/update", undefined, 2);
     out.portalKeyId = info?.keyId ?? null;
     if (cfg.updateKey && info?.keyId && info.keyId !== updateKeyId(cfg.updateKey)) {
       throw new Error(`the portal signs with key ${info.keyId}, but this worker trusts ${updateKeyId(cfg.updateKey)}`);
     }
-    const caps = await detectCapabilities(home);
+    step = "detecting capabilities";
+    const caps = await (o.detect ?? detectCapabilities)(home, (name) => {
+      probe = name;
+    });
+    probe = null;
     out.capabilities = caps;
     if (!caps.includes("echo")) throw new Error("no capabilities detected");
     out.ok = true;
   } catch (err) {
-    out.reason = err instanceof Error ? err.message : String(err);
+    out.reason = `${where()}: ${err instanceof Error ? err.message : String(err)}`;
+  } finally {
+    for (const s of signals) process.removeListener(s, onSignal);
+    process.removeListener("uncaughtException", onCrash);
+    process.removeListener("unhandledRejection", onCrash);
   }
-  console.log(JSON.stringify(out));
+  if (!printed) {
+    printed = true;
+    process.stdout.write(line());
+  }
   return out.ok === true;
 }
 
@@ -9112,7 +9371,18 @@ export type UpdateCheckOutcome = { restart: boolean; bundle?: { file: UpdateMani
  * One update check, between jobs. Returns restart: true once a verified, self-tested new worker file is in place.
  * Verification failures are reported to the portal; network trouble is only logged and tried again later.
  */
-export async function checkForUpdate(client: PortalClient, cfg: WorkerConfig, home: string, hooks: { beforeEnvPacks?: () => Promise<void> } = {}): Promise<UpdateCheckOutcome> {
+export async function checkForUpdate(
+  client: PortalClient,
+  cfg: WorkerConfig,
+  home: string,
+  hooks: {
+    beforeEnvPacks?: () => Promise<void>;
+    /** 0.23.1: true once this process was asked to stop (SIGTERM, SIGINT). */
+    stopping?: () => boolean;
+    /** Tests replace the self-test run. */
+    selftest?: (file: string, home: string) => Promise<Pick<SelftestRun, "ok" | "version" | "reason">>;
+  } = {},
+): Promise<UpdateCheckOutcome> {
   const p = updatePaths(home);
   const key = cfg.updateKey as string;
   const ownSha = await sha256File(p.live);
@@ -9166,7 +9436,15 @@ export async function checkForUpdate(client: PortalClient, cfg: WorkerConfig, ho
       throw err;
     }
     log(`update v${m.version}: signature and checksum verified; running its self-test`);
-    const st = await runSelftest(p.next, home);
+    const st = await (hooks.selftest ?? runSelftest)(p.next, home);
+    // 0.23.1: a self-test that failed while this process was being stopped (its run's process group got a stop signal,
+    // which reaches the self-test child too) says nothing about the release. It is not recorded as failed and is tried
+    // again on the next check. A failure with no stop of this process is recorded exactly as before.
+    if (!st.ok && hooks.stopping?.()) {
+      await rm(p.nextDir, { recursive: true, force: true });
+      log(`update v${m.version}: the self-test was interrupted because this run is being stopped (${st.reason}); not counted as a failure, tried again on the next check`);
+      return { restart: false };
+    }
     const reason = !st.ok ? st.reason : st.version !== m.version ? `the self-test reported v${st.version ?? "?"}, the manifest says v${m.version}` : null;
     if (reason) {
       await rm(p.nextDir, { recursive: true, force: true });
@@ -9512,7 +9790,8 @@ export async function loop(opts: {
   const refreshEnvironments = async () => {
     try {
       const { packs } = await installedEnvPacks(opts.home);
-      const state = await readEnvState(opts.home);
+      // An older worker's root refusals are reported as "unsupported" (skipped) from the first claim on (0.23.1).
+      const state = migrateEnvState(await readEnvState(opts.home), await envIdentity(opts.home));
       environments = envReports(neededEnvironments(packs), state, envPlatform(), await readyEnvironments(opts.home, packs, state));
     } catch (err) {
       log(`environments: ${(err as Error).message}`);
@@ -9579,10 +9858,13 @@ export async function loop(opts: {
         await finishBundleTask(task, client, opts.home).catch((err) => log(`Remotion templates update: ${(err as Error).message}`));
         capabilities = await detectCapabilities(opts.home);
       }
-      if (Date.now() >= nextUpdateCheck) {
+      // 0.23.1: no update check in the last minutes of a hold or tick budget. The self-test it may run takes up to two
+      // minutes, and a run near its end is the one the scheduler stops; the next run checks first thing.
+      if (Date.now() >= nextUpdateCheck && (opts.mode === "daemon" || timeLeft() > UPDATE_MIN_TIME_LEFT_MS)) {
         nextUpdateCheck = Date.now() + checkEveryMs;
         try {
           const outcome = await checkForUpdate(client, cfg, opts.home, {
+            stopping: () => stopping,
             // A new env-packs.json may replace the pack an install reads: that install stops first and starts again.
             beforeEnvPacks: async () => {
               if (envTask && !envTask.result) {
@@ -9792,6 +10074,8 @@ function ensureProxyEnv(): boolean {
     stdio: "inherit",
     env: { ...process.env, NODE_USE_ENV_PROXY: "1" },
   });
+  // 0.23.1: a re-run killed by a signal ends this process with the same signal, so whoever started it sees which.
+  if (child.signal) process.kill(process.pid, child.signal);
   process.exit(child.status ?? 1);
 }
 

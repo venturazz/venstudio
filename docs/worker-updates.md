@@ -12,6 +12,9 @@ old manual procedure (fetch `install.sh`, compare its sha256, ask the Muse agent
 - Yang perlu owner lakukan: **sekali saja** kirim pesan "Manual update" (ada di kartu worker di halaman
   Workers, beserta sha256 install.sh) ke akun Muse. Setelah itu tidak perlu apa-apa lagi; agen Muse tidak perlu
   menjalankan installer lagi.
+- Worker 0.23.1: alasan self-test gagal kini menyebut kode exit **atau sinyal**, lama waktu, ukuran output, apakah
+  timeout terpicu, serta versi dan hash file yang diuji (lihat "Worker 0.23.1" di bawah). Environment yang ditolak
+  karena worker berjalan sebagai root ditandai `unsupported` (dilewati), tidak dicoba ulang tiap 6 jam.
 
 ## What the owner does
 
@@ -216,6 +219,46 @@ completes with the questions in its result and needs no `result.json`; the file 
 unchanged. The claim is not version gated: an older worker that takes a facade job treats it as a plain thinking task,
 and the portal refuses new Muse tasks with 503 while no ready worker is at 0.23.0 or later.
 
+## Worker 0.23.1
+
+0.23.1 is the release after Muse_01 rolled v0.23.0 back with "self-test failed: the self-test exited with null: no
+output" 1.8 s after the self-test started. It is delivered by this mechanism; no manifest file is added. The v0.23.0
+file stays recorded as failed on that worker; 0.23.1 is a new version with a new hash, so it is offered again.
+
+What the v0.23.0 failure was, as far as the evidence goes: the worker code between 0.22.0 and 0.23.0 only adds the
+facade task text and `out/QUESTIONS.json`; no import, spawn, probe, signal handler or exit path changed, and the staged
+0.23.0 file passes its self-test from `<home>/app/next/` as root (code 0, about 0.5 s). `null` is Node's exit code for
+a child ended by a signal, and the self-test child shares the worker's process group. A SIGTERM sent to that group
+(a scheduler or a shell stopping the run) ends the child at once with no output, while the worker itself only sets
+its stop flag (hold mode stops between steps), so it is still there to log the rollback. Replaying that (the 0.22.0
+`runSelftest`, the 0.23.0 file, SIGTERM to the group 1.8 s in) gives exactly "the self-test exited with null: no
+output". Which process sent the signal on Muse_01 is not known; the 0.23.1 log names the signal next time.
+
+What 0.23.1 changes:
+
+- The rollback reason names the exit **code or signal**, the elapsed time, the child's pid, the stdout and stderr byte
+  counts, whether the 120 s timeout fired, the staged file's `VERSION` and the first 12 hex of its sha256, and on a
+  signal the free memory. Example:
+  `self-test failed: the self-test exited with signal SIGTERM (a stop signal: ...) after 1.8 s (pid 4242; stdout 0 B,
+  stderr 0 B; the 120 s timeout did not fire; staged v0.23.1 sha256 0123456789ab; 512 MB free): no output`.
+  Reading it: `code N` means the self-test ran and failed (the text after the colon is its own reason); `signal SIGTERM`
+  / `SIGINT` / `SIGHUP` means something stopped it from outside; `signal SIGKILL` means a forced kill, often out of
+  memory; `SIGSEGV`, `SIGBUS`, `SIGILL` or `SIGABRT` means Node crashed; "the timeout fired" means it hung for 120 s.
+- `selftest` prints exactly one JSON line in every case, including a stop signal (`"signal"`, exit 128 + n), an
+  uncaught exception or an unhandled rejection (exit 1). A failed line names the `step` (config, portal health,
+  update key, capabilities) and, for capabilities, the `probe` (ffmpeg, remotion-2d, html-capture, preview-frames,
+  tts-kokoro, style packs, environments, agent skills). It writes the line before it exits, so a pipe always gets it.
+- A self-test that fails while the worker's own run is being stopped (it received SIGTERM or SIGINT) is **not**
+  recorded as a failed release: the staged file is removed and the next check tries it again. Any other failure is
+  recorded and reported as `rolled_back` exactly as before.
+- A hold or tick run with less than 3 minutes left does not start an update check (the self-test takes up to 2
+  minutes); the next run checks first thing.
+- Environments refused because the worker runs as root become `unsupported` and are not retried
+  (`docs/style-packs.md`, step 4). The claim reports them with that status (portal: `workers.environments` accepts it),
+  and the Workers page shows "skipped on this worker (runs as root)", not counted as failing.
+- `install.sh` started as root checks that it can change ownership in the worker folder before it touches the machine,
+  and says when an enrolled `config.json` with an update key makes self-update the update path (`apps/worker/SETUP.md`).
+
 ## Tests
 
 - `apps/portal/lib/update-manifest.test.ts`: canonical JSON, signing and verification, expiry, pin, key encryption,
@@ -225,6 +268,9 @@ and the portal refuses new Muse tasks with 503 while no ready worker is at 0.23.
   version, failed releases, bundles); staging, swap, start-failure counting and rollback; the Remotion staging.
 - `apps/worker/self-update-flow.test.ts`: the real worker process against a small signing fake portal: install,
   tampering, bad signature, expiry, downgrade and pin, self-test failure, start failure rollback.
+- `apps/worker/worker-0.23.1.test.ts`: the self-test reason (code, signal, timeout, staged file), `selftest` printing
+  its line on SIGTERM and on a probe that throws or rejects, an interrupted self-test not marking the release failed,
+  and root-refused environments becoming `unsupported` (migration, no retry, no pack advertised).
 - `scripts/e2e.sh` (CI, real portal and Postgres): migration 0014, the key in `install.sh` and `config.json`, a
   0.7.99 worker updating itself, Approve and Off modes, tampering / bad signature / expiry through
   `scripts/e2e-update-proxy.mjs`, downgrade and pin, both rollbacks, and `run.sh`'s rollback after a crash.

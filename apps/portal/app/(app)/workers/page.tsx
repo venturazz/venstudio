@@ -8,7 +8,7 @@ import { installFileSha256, portalUrl } from "@/lib/server/install-files.ts";
 import { publicSigningKey } from "@/lib/server/update-key.ts";
 import { servedRelease, updateSettings, type UpdateSettings } from "@/lib/server/updates.ts";
 import { needsAttention, presence, RUN_NOW_MESSAGE } from "@/lib/server/workers.ts";
-import { packCapability, parseWorkerEnvironments, workerEnvironmentLabel } from "@/lib/studio/style-registry.ts";
+import { isRootRefusalDetail, packCapability, parseWorkerEnvironments, workerEnvironmentLabel } from "@/lib/studio/style-registry.ts";
 import { isPortalEngine } from "@/lib/studio/render-engine.ts";
 import { vendoredStyles } from "@/lib/server/style-packs.ts";
 import { compareVersions, describeUpdateResult, UPDATE_MODE_LABEL, UPDATE_MODES, type ServedRelease } from "@/lib/update-manifest.ts";
@@ -224,17 +224,25 @@ export default async function WorkersPage() {
                             const l = workerEnvironmentLabel(e);
                             return (
                               <li key={`${e.id}@${e.version}`} className="break-words">
-                                <Badge tone={l.tone}>{e.status}</Badge> <span>{l.text}</span>
+                                <Badge tone={l.tone}>{l.badge}</Badge> <span>{l.text}</span>
                               </li>
                             );
                           })}
                         </ul>
                       )}
-                      {parseWorkerEnvironments(w.environments).some((e) => e.detail.includes("refused to install as root")) && (
+                      {parseWorkerEnvironments(w.environments).some((e) => e.status === "failed" && isRootRefusalDetail(e.detail)) && (
                         <p className="pt-1 text-xs text-danger" data-testid={`worker-root-hint-${String(w.name)}`}>
-                          Runs as root, so this worker refuses every environment install and full-frame / low-poly-shapes stay
-                          unavailable. Re-run the installer with sudo — it installs the Chromium libraries, creates the
-                          venstudio account and continues as it — then start run.sh again; it hands off to that account by itself.
+                          Runs as root, so this worker refuses every environment install and keeps retrying them. Worker
+                          0.23.1 marks them skipped and stops retrying; it arrives by signed self-update, no reinstall needed.
+                          To use these environments on this machine instead, re-run the installer with sudo where the worker
+                          folder can be handed to another account (not on an overlay home).
+                        </p>
+                      )}
+                      {parseWorkerEnvironments(w.environments).some((e) => e.status === "unsupported") && (
+                        <p className="pt-1 text-xs text-muted" data-testid={`worker-skipped-hint-${String(w.name)}`}>
+                          Skipped environments are not a failure: this worker does not install them and does not advertise
+                          their packs, so jobs that need them go to another worker. It tries again only if its user, its
+                          enrollment or the environment&apos;s recipe changes.
                         </p>
                       )}
                     </div>

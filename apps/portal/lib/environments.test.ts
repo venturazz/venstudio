@@ -40,7 +40,7 @@ const ENV = "env:three-svg@1.0.0";
 test("engine command is a catalogue engine, the worker's and the protocol's; the proof pack is in the vendored lock", () => {
   assert.equal(ENGINES.command.capability, "command");
   assert.ok(CAPABILITIES.includes("command"));
-  assert.equal(WORKER_VERSION, "0.23.0");
+  assert.equal(WORKER_VERSION, "0.23.1");
   const lp = lockOf(PROOF);
   assert.ok(lp, "styles/lock.json lists the proof pack");
   assert.equal((lp as unknown as { engine: string }).engine, "command");
@@ -72,8 +72,30 @@ test("the availability line: has, installing, failed with the reason, or none ye
   assert.equal(environmentLine({ environment: null }, []), null);
   assert.equal(environmentLine(p, [w("Old", [], [{ id: "three-svg", version: "0.9.0", status: "ready", detail: "", packs: [], at: "" }])])?.state, "none", "another version does not count");
   assert.deepEqual(parseWorkerEnvironments([{ id: "x", version: "1", status: "ready" }, { id: "../x", version: "1.0.0", status: "ready" }, "junk"]), []);
-  assert.deepEqual(workerEnvironmentLabel(parseWorkerEnvironments(failed)[0]), { tone: "danger", text: `${ENV}: failed: download https://github.com/x: sha256 mismatch` });
+  assert.deepEqual(workerEnvironmentLabel(parseWorkerEnvironments(failed)[0]), { tone: "danger", badge: "failed", text: `${ENV}: failed: download https://github.com/x: sha256 mismatch` });
   assert.equal(workerEnvironmentLabel(parseWorkerEnvironments(installing)[0]).text, `${ENV}: installing… (for low-poly-shapes@0.1.0)`);
+});
+
+test("worker 0.23.1: an unsupported environment is kept, shown as skipped (runs as root), never as failed", () => {
+  const p = proofPack();
+  const skipped = [{ id: "three-svg", version: "1.0.0", status: "unsupported", detail: "refused to install as root; skipped for this worker", packs: ["low-poly-shapes@0.1.0"], at: "2026-12-13T00:00:00Z" }];
+  const parsed = parseWorkerEnvironments(skipped);
+  assert.equal(parsed.length, 1, "the status is stored and read back");
+  assert.equal(parsed[0].status, "unsupported");
+  assert.deepEqual(workerEnvironmentLabel(parsed[0]), { tone: "neutral", badge: "skipped", text: `${ENV}: skipped on this worker (runs as root) (for low-poly-shapes@0.1.0)` });
+  assert.equal(workerEnvironmentLabel({ ...parsed[0], detail: "" }).text, `${ENV}: skipped on this worker (not supported here) (for low-poly-shapes@0.1.0)`);
+  const w = (name: string, capabilities: string[], environments: unknown) => ({ name, capabilities, environments: parseWorkerEnvironments(environments) });
+  assert.deepEqual(environmentLine(p, [w("Muse_01", ["ffmpeg"], skipped)]), { state: "none", text: `No worker has ${ENV}: skipped on Muse_01 (runs as root)` });
+  // Another worker that has it, or installs it, still wins.
+  assert.equal(environmentLine(p, [w("Muse_01", [], skipped), w("Muse 02", [ENV], [])])?.state, "ready");
+  assert.equal(environmentLine(p, [w("Muse_01", [], skipped), w("Muse 02", [], [{ ...skipped[0], status: "installing" }])])?.state, "installing");
+});
+
+test("worker 0.23.1: the claim route accepts the unsupported status", () => {
+  const src = readFileSync(path.join(ROOT, "apps", "portal", "app", "api", "worker", "claim", "route.ts"), "utf8");
+  assert.match(src, /status: z\.enum\(\["installing", "ready", "failed", "unsupported"\]\)/);
+  const protocolSrc = readFileSync(path.join(ROOT, "packages", "protocol", "src", "index.ts"), "utf8");
+  assert.match(protocolSrc, /status: "installing" \| "ready" \| "failed" \| "unsupported";/);
 });
 
 test("a lab trial of the proof pack waits for the environment, then for the pack, then starts", () => {

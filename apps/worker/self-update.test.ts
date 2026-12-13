@@ -281,10 +281,12 @@ test("runSelftest passes only on exit 0 with ok:true, and names the reason other
   await writeFile(good, 'console.log("noise"); console.log(JSON.stringify({ ok: true, version: "9.0.0" }));');
   await writeFile(bad, 'console.log(JSON.stringify({ ok: false, version: "9.0.0", reason: "portal unreachable" })); process.exit(1);');
   await writeFile(silent, "process.exit(0);");
-  assert.deepEqual(await runSelftest(good, dir), { ok: true, version: "9.0.0", reason: "" });
+  const g = await runSelftest(good, dir);
+  assert.deepEqual([g.ok, g.version, g.reason], [true, "9.0.0", ""]);
   const b = await runSelftest(bad, dir);
   assert.equal(b.ok, false);
-  assert.match(b.reason, /exited with 1: portal unreachable/);
+  // 0.23.1: "code 1" or "signal X", with the time and output sizes (worker-0.23.1.test.ts has the detail).
+  assert.match(b.reason, /exited with code 1 after .*: portal unreachable$/);
   assert.equal((await runSelftest(silent, dir)).ok, false, "exit 0 without ok:true is a failure");
 });
 
