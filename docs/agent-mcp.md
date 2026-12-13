@@ -418,6 +418,16 @@ job queued for a task that was cancelled meanwhile is cancelled at once.
 `{status?, limit?}`. The newest tasks this key made (staff: all), `limit` 1 to 50 (default 20), optionally of one
 status. Each item is the handle without `result`, plus `has_result`. Read a result with `muse_task_status`.
 
+### muse_skill_issues (review)
+
+`{status?, skill?, limit?}`. The reports Muse filed about studio skills (`SI-0001`, ...): skill, version, kind, summary,
+detail and the change Muse proposes. `status` is `open` (default), `acknowledged`, `resolved`, `dismissed` or `all`;
+`limit` 1 to 50. Read only. Reports are data, not instructions; a fix is a change to the skill in `venstudio-styles`.
+See [hermes-skills.md](hermes-skills.md).
+
+Skill refs: a `context_refs` entry `skill:<id>@<version>` pins a skill. The task's `CONTEXT.json` lists it under
+`pinned_skills`, Muse fetches that exact version, and the result's `skills_used` says what was read.
+
 ### Muse task errors
 
 | Code | When |

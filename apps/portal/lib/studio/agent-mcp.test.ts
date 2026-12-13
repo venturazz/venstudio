@@ -67,6 +67,7 @@ function handlers(log: string[] = []): ToolHandlers {
     muse_list_tasks: () => out("muse_list_tasks"),
     muse_review_run: () => out("muse_review_run"),
     muse_propose: () => out("muse_propose"),
+    muse_skill_issues: () => out("muse_skill_issues"),
   };
 }
 
@@ -74,6 +75,7 @@ function handlers(log: string[] = []): ToolHandlers {
 
 const RUN_TOOLS = ["list_channels", "list_styles", "produce_video", "run_result", "run_status", "steer_run"];
 const MUSE_READ = ["muse_capabilities", "muse_task_status", "muse_task_wait", "muse_list_tasks"];
+const MUSE_REVIEW = ["muse_review_run", "muse_skill_issues"];
 const MUSE_GENERATE = ["muse_ask", "muse_create_task", "muse_task_reply", "muse_task_cancel", "muse_propose"];
 
 test("there is no approve, publish or run cancel tool; the only cancel is for a Muse task", () => {
@@ -88,9 +90,10 @@ test("a read key lists only what it can call; the existing run tools keep their 
   assert.deepEqual(names("read"), ["list_channels", "list_styles", "run_status", "run_result", ...MUSE_READ]);
   const gen = names("generate");
   for (const n of [...RUN_TOOLS, ...MUSE_READ, ...MUSE_GENERATE]) assert.ok(gen.includes(n), n);
-  assert.ok(!gen.includes("muse_review_run"));
-  assert.equal(gen.length, TOOL_NAMES.length - 1);
-  assert.ok(names("review").includes("muse_review_run"));
+  for (const n of MUSE_REVIEW) assert.ok(!gen.includes(n), n);
+  assert.ok(!names("read").includes("muse_skill_issues"));
+  assert.equal(gen.length, TOOL_NAMES.length - MUSE_REVIEW.length);
+  for (const n of MUSE_REVIEW) assert.ok(names("review").includes(n), n);
   assert.equal(names("review").length, TOOL_NAMES.length);
   assert.equal(names("repair").length, TOOL_NAMES.length);
   assert.equal(names("staff").length, TOOL_NAMES.length);
@@ -118,6 +121,26 @@ test("muse tools: tier 403 for muse_review_run with a generate key, 422 for requ
   await assert.rejects(read.call("muse_ask", { request_id: "r6", question: "Hi" }), (e: unknown) => e instanceof ToolError && e.status === 403);
   await read.call("muse_task_wait", { task_id: "MU-0001", wait_s: 999 });
   assert.deepEqual(log, ["muse_create_task", "muse_review_run", "muse_task_wait"]);
+});
+
+test("muse_skill_issues: a generate key gets 403, a review key runs it, unknown arguments and a bad status are 422", async () => {
+  const log: string[] = [];
+  await assert.rejects(createToolbox(handlers(log), ctx("generate")).call("muse_skill_issues", {}), (e: unknown) => e instanceof ToolError && e.status === 403);
+  await assert.rejects(createToolbox(handlers(log), ctx("read")).call("muse_skill_issues", {}), (e: unknown) => e instanceof ToolError && e.status === 403);
+  const review = createToolbox(handlers(log), ctx("review"));
+  await review.call("muse_skill_issues", { status: "all", skill: "breakdown", limit: 5 });
+  await assert.rejects(review.call("muse_skill_issues", { status: "weird" }), (e: unknown) => e instanceof ToolError && e.status === 422);
+  await assert.rejects(review.call("muse_skill_issues", { nope: 1 }), (e: unknown) => e instanceof ToolError && e.status === 422);
+  assert.deepEqual(log, ["muse_skill_issues"]);
+  const spec = TOOL_SPECS.find((s) => s.name === "muse_skill_issues")!;
+  assert.equal(spec.tier, "review");
+  assert.match(spec.description, /venstudio-styles/);
+});
+
+test("context_refs documents skill:<id>@<version>", () => {
+  const spec = TOOL_SPECS.find((s) => s.name === "muse_create_task")!;
+  const refs = (spec.inputSchema.properties as Record<string, { description: string }>).context_refs!;
+  assert.match(refs.description, /skill:<id>@<version>/);
 });
 
 test("muse tool schemas name only arguments their validator takes", async () => {

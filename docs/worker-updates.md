@@ -8,6 +8,7 @@ old manual procedure (fetch `install.sh`, compare its sha256, ask the Muse agent
 - Mulai worker 0.8.0, worker meng-update dirinya sendiri dari portal, **hanya** file yang ditandatangani kunci
   portal (Ed25519) dan cocok sha256-nya. Update dipasang di antara job, tidak pernah di tengah job; versi lama
   disimpan; kalau versi baru gagal self-test atau gagal start dua kali, worker kembali ke versi lama dan melapor.
+- Worker 0.24.0 menambah perintah skill di tools/venstudio (hanya baca library skill dan lapor masalah skill); satu worker bisa dicoba dulu dengan Approve each update.
 - Owner memilih mode di **Workers → Worker updates**: Automatic (bawaan), Approve each update, atau Off.
 - Yang perlu owner lakukan: **sekali saja** kirim pesan "Manual update" (ada di kartu worker di halaman
   Workers, beserta sha256 install.sh) ke akun Muse. Setelah itu tidak perlu apa-apa lagi; agen Muse tidak perlu
@@ -218,6 +219,17 @@ delivered by this mechanism like any release; no manifest file is added. On an `
 completes with the questions in its result and needs no `result.json`; the file is never uploaded. Other tasks are
 unchanged. The claim is not version gated: an older worker that takes a facade job treats it as a plain thinking task,
 and the portal refuses new Muse tasks with 503 while no ready worker is at 0.23.0 or later.
+
+## Worker 0.24.0
+
+0.24.0 (skills for Muse, `docs/hermes-skills.md`) is delivered by this mechanism; no manifest file is added. On an
+agent-task with a bridge, `tools/venstudio` gets `hermes-search-skills`, `hermes-get-skill`,
+`hermes-list-skill-versions` and `hermes-report-skill-issue`, and `TASK.md` a "Hermes skills" section. The worker reports
+the capability `hermes-skills` only with `VENSTUDIO_AGENT_TASKS=1` and after a local self-check. Older workers are
+unchanged, and the portal refuses skill calls from a worker without the capability.
+
+To try it on one worker first (the update mode is global): set **Approve each update**, approve v0.24.0 on one worker
+card, test with a Muse task, then **Approve all**.
 
 ## Worker 0.23.1
 

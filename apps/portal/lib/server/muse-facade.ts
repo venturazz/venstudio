@@ -3,11 +3,13 @@ import { db } from "./db.ts";
 import { audit } from "./audit.ts";
 import { addJobEvent, cancelJob, createJob } from "./jobs.ts";
 import { findRunByCode } from "./agent-keys.ts";
+import { loadLibrary, pinsForJob } from "./hermes-skills-gateway.ts";
 import { museFlagOn, readArtifactText } from "./muse-tasks.ts";
 import { STAGE_ORDER } from "./runs.ts";
 import { contentTypeFor } from "./storage.ts";
 import { can, type AgentTier } from "../studio/agent-keys.ts";
 import { artifactPath, canSeeRun, POLL_INTERVAL_MS, ToolError, type ToolContext, type ToolOutput } from "../studio/agent-mcp.ts";
+import { mergePins } from "../studio/hermes-skills-gateway.ts";
 import { resolveSuccessor } from "../studio/muse-retry.ts";
 import { MUSE_RESULT_MAX_BYTES } from "../studio/muse-task.ts";
 import {
@@ -159,7 +161,11 @@ interface ThreadRecord {
 
 function toThread(r: Record<string, unknown>): ThreadRecord {
   const refs = Array.isArray(r.refs)
-    ? r.refs.flatMap((x: unknown) => (isRecord(x) && typeof x.ref === "string" ? [{ ref: x.ref, ...(typeof x.summary === "string" ? { summary: x.summary } : {}) }] : []))
+    ? r.refs.flatMap((x: unknown) =>
+        isRecord(x) && typeof x.ref === "string"
+          ? [{ ref: x.ref, ...(typeof x.summary === "string" ? { summary: x.summary } : {}), ...(isRecord(x.skill) && typeof x.skill.id === "string" && typeof x.skill.version === "string" && typeof x.skill.sha256 === "string" ? { skill: { id: x.skill.id, version: x.skill.version, sha256: x.skill.sha256, source: "library" as const } } : {}) }]
+          : [],
+      )
     : [];
   return {
     id: String(r.id),
@@ -309,6 +315,19 @@ async function resolveRefs(refs: readonly ContextRef[], ctx: ToolContext): Promi
       if (!t || !canSeeRun(ctx.tier, ctx.keyId, (t.agent_key_id as string | null) ?? null)) throw refuse(r);
       const res = isRecord(t.result) && typeof t.result.summary === "string" && t.result.summary ? ` Result: ${t.result.summary.slice(0, 200)}` : "";
       out.push({ ref: `task:${String(t.code)}`, summary: `${String(t.type)} task, ${String(t.status)}: ${String(t.objective).slice(0, 200)}${res}` });
+    } else if (r.kind === "skill") {
+      const lib = await loadLibrary();
+      const s = lib.skills.find((x) => x.id === r.skillId);
+      if (!s) {
+        const note = "Skills only in Hermes have no content or version here, so they cannot be pinned. Name a skill from the studio library.";
+        throw new ToolError(422, `context_refs: ${contextRefText(r).slice(0, 80)} is not a skill in the studio library. ${note}`);
+      }
+      if (r.version && r.version !== s.version) throw new ToolError(422, `context_refs: ${contextRefText(r).slice(0, 80)}: ${s.id} is vendored at version ${s.version} only`);
+      out.push({
+        ref: `skill:${s.id}@${s.version}`,
+        summary: `Skill ${s.id}@${s.version} (${s.status}, sha256 ${s.sha256.slice(0, 12)}): ${s.description.slice(0, 200)}`,
+        skill: { id: s.id, version: s.version, sha256: s.sha256, source: "library" },
+      });
     } else {
       const a = await artifactVisible(r.artifactId, ctx);
       if (!a) throw refuse(r);
@@ -494,6 +513,12 @@ export async function syncTask(taskId: string): Promise<{ task: TaskRecord; view
   if (next === "done" || next === "needs_input") result = await readResult(jobId, task.type, next === "done");
   if (next === "needs_input") questions = parseQuestions(isRecord(facts.result) ? facts.result.questions : null);
   const error = next === "failed" || next === "timed_out" ? (facts.error ?? view.message) : null;
+  if (next === "done" && result) {
+    // The skill versions this task read, plus the ones it was pinned to by a skill: reference. Only when there are any.
+    const pinned = (await loadThread(task.threadId)).refs.flatMap((r) => (r.skill ? [r.skill] : []));
+    const used = mergePins([...(await pinsForJob(jobId)), ...pinned]);
+    if (used.length > 0) result = { ...result, skills_used: used };
+  }
   const resultJson = result ? JSON.stringify(result) : null;
   const questionsJson = questions.length > 0 ? JSON.stringify(questions) : null;
 
