@@ -14,6 +14,7 @@ import { productionSummary } from "@/lib/studio/production.ts";
 import { isRenderingWait, stageWaitText, waitingText } from "@/lib/studio/pacing.ts";
 import { isTrialRun, parseRunConfig, runSettings } from "@/lib/studio/run-config.ts";
 import { HERMES_RENDER_LABEL, HTML_DESIGN_BADGE, LAB_TRIAL_BADGE, TRIAL_BADGE, isResearchEngine } from "@/lib/studio/style-registry.ts";
+import { ownerTasksOfRun } from "@/lib/server/muse-task-owner.ts";
 import { museTaskOfRun } from "@/lib/server/run-now.ts";
 import { describeNow } from "@/lib/studio/run-now.ts";
 import { cancelRunAction } from "../actions.ts";
@@ -86,6 +87,7 @@ export default async function RunPage({ params }: { params: Promise<{ id: string
   const makesPictures = flowStages.includes("assets");
   // The Muse task this run waits on, if any (a failed lookup must never break the page).
   const museTask = run.state === "running" ? await museTaskOfRun(run.id).catch(() => null) : null;
+  const museTasks = await ownerTasksOfRun(run.id).catch(() => []);
   const nowView = describeNow({
     run: { state: run.state },
     stages: stages.map((s) => ({ stage: s.stage, state: s.state, error: s.error })),
@@ -298,6 +300,32 @@ export default async function RunPage({ params }: { params: Promise<{ id: string
               </ul>
             </Card>
           )}
+          <Card>
+            <CardHeader title="Muse tasks about this run" />
+            <CardBody className="space-y-2 text-sm">
+              {museTasks.length === 0 ? (
+                <p className="text-muted" data-testid="no-muse-tasks">No Muse tasks yet.</p>
+              ) : (
+                <ul className="space-y-1" data-testid="run-muse-tasks">
+                  {museTasks.map((t) => (
+                    <li key={t.code} className="break-words">
+                      <Link href={`/tasks/${t.code}`} className="text-accent underline-offset-2 hover:underline">
+                        {t.code}
+                      </Link>{" "}
+                      <span className="text-xs text-muted">
+                        {t.status.replace("_", " ")}: {t.objective.slice(0, 80)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {canEdit && (
+                <Link href={`/tasks?run=${run.id}`} className="inline-flex min-h-10 items-center text-accent underline-offset-2 hover:underline">
+                  Ask Muse about this run
+                </Link>
+              )}
+            </CardBody>
+          </Card>
           {canEdit && !finished && (
             <form action={cancelRunAction.bind(null, run.id)}>
               <SubmitButton variant="danger" className="min-h-12 w-full" pendingLabel="Cancelling…">

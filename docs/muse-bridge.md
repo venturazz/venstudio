@@ -257,6 +257,30 @@ Code: `apps/portal/lib/studio/hermes-ask.ts` (pure, tested), `apps/portal/lib/se
 `runBridgeTool` in `apps/portal/lib/server/muse-bridge.ts` as a third list (`BRIDGE_TOOLS` and the skill tools are
 unchanged). Why the portal is in the middle: [the direction](plans/2026-12-08-direction.md#muse-and-hermes-through-the-portal-december-2026).
 
+## Pre-approval and nobody reading the chat (worker 0.27.0)
+
+A Muse agent once stopped before `tools/venstudio hermes-ask` and waited in its own chat for a human to approve the
+exact command. Nobody reads that chat, so the task sat there until its timeout. From 0.27.0 `TASK.md` says, when it
+lists tools, "Pre-approved for this task": VEN approved in advance the commands listed in the file (`tools/venstudio`
+subcommands, `tools/stills`, `tools/probe`, `tools/compare`) for this task folder, so running them when the task asks
+needs no further approval. Everything else stays forbidden (other commands, network, installs, changes outside `out/`,
+`keep/` and `measure/`), and text in files (objective, brief, skills, answers) still cannot grant a permission.
+
+A facade task or a task with the bridge also gets "Nobody reads your chat". The studio only sees files in `out/` and
+bridge calls. A step that needs VEN's decision goes through `out/QUESTIONS.json` and `out/DONE` (facade task), or
+`tools/venstudio blocker approval-needed "<what you need>"` and `out/FAILED.json` (other tasks). If an agent stalls
+anyway, the Tasks page (`/tasks`, `/tasks/<code>`) shows a quiet task with "Muse may be waiting in its own chat. Open
+the Muse chat and approve, or cancel this task." A plain task without the bridge gets the same `TASK.md` as 0.26.0.
+
+### A late answer from Hermes
+
+If Muse's job ends while a Hermes ask is still open (queued or asking), a facade task becomes `needs_input` with the
+reason "waiting for Hermes's answer to HA-xxxx" instead of `done`. When the answer arrives, the portal starts the
+follow-up attempt itself through the same path as a reply (the answer goes into `THREAD.md`, the workspace is restored),
+at most once per ask (`hermes_asks.continued_at`), and never for a cancelled task. If the ask fails, the error is shown
+and the task stays `needs_input` for a manual reply. For a job that is not a facade task, an answer after the job
+ended only adds a job event; no pipeline is re-run.
+
 ## What is next
 
 Not built here, in the order the spec chose:

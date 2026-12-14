@@ -68,8 +68,8 @@ async function sampleInbox(dir: string) {
   await symlink("/etc/passwd", path.join(dir, "keep", "link.txt"));
 }
 
-test("worker 0.25.0 or newer reports run-workspace (0.26.0 now)", async () => {
-  assert.equal(VERSION, "0.26.0");
+test("worker 0.25.0 or newer reports run-workspace (0.27.0 now)", async () => {
+  assert.equal(VERSION, "0.27.0");
   assert.ok((await detectCapabilities(await mkdtemp(path.join(os.tmpdir(), "vs-caps-")))).includes("run-workspace"));
 });
 
@@ -200,16 +200,16 @@ const OLD_SAMPLES: Array<{ name: string; o: Parameters<typeof agentTaskMarkdown>
       bridge: true,
       hermesSkills: true,
     },
-    sha256: "20d5b391a3de3f4deeace3c9bfa6a5c892f123bfbf0ec3ee8569288db2f176fc",
+    sha256: "eab60ca641229f18d4647a9d4d2acd66ba2639e3975e89b00afb4e3be694a55a",
   },
   {
     name: "facade task",
     o: { jobId: ART, payload: { mode: "hold", stage: "facade", museStage: "facade", facadeType: "review", outputs: ["result.json"] }, prompt: "Do it", context: [], inputs: [], bridge: true },
-    sha256: "48f6b45c10dc628351fb8e4f39976fef2c693ff9575a3065d9c3ffd83ca19dec",
+    sha256: "432d7523df764d65ac2c68588bf572ba2e4cfdff246be735d1d49f5217cd18ca",
   },
 ];
 
-test("agentTaskMarkdown: a payload without workspace gives the 0.24.0 TASK.md, byte for byte", () => {
+test("agentTaskMarkdown: a payload without workspace gives the same TASK.md, byte for byte (hashes re-pinned at 0.27.0 for tasks with tools or the bridge)", () => {
   for (const s of OLD_SAMPLES) assert.equal(sha(agentTaskMarkdown(s.o)), s.sha256, s.name);
 });
 
