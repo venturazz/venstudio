@@ -26,6 +26,7 @@ import {
   captureFileFor,
   captureUrlAllowed,
   chromiumArgs,
+  chromiumEnv,
   clearHtmlCaptureCache,
   findChromium,
   handlers,
@@ -198,6 +199,21 @@ test("Chromium runs headless over a pipe at device scale 1, with a dead proxy an
   assert.ok(!a.some((f) => f.startsWith("--remote-debugging-port")), "no debugging port");
 });
 
+test("Chromium is launched without DISPLAY: with it set ANGLE picks its X11 Vulkan display and WebGL never initialises", () => {
+  const env = chromiumEnv({ DISPLAY: ":1", PATH: "/usr/bin", HOME: "/home/hatch" });
+  assert.equal(env.DISPLAY, undefined, "DISPLAY is what sends ANGLE to DisplayVkXcb (xcb_connect fails, EGL_NOT_INITIALIZED)");
+  assert.equal("DISPLAY" in env, false);
+  assert.equal(env.PATH, "/usr/bin", "everything else survives");
+  assert.equal(env.HOME, "/home/hatch");
+  // The caller's environment is not mutated, so a second spawn still sees the process it was given.
+  const src = { DISPLAY: ":0", PATH: "/bin" };
+  chromiumEnv(src);
+  assert.equal(src.DISPLAY, ":0", "the caller's env is untouched");
+  // Empty is as good as missing, and a worker that inherited no DISPLAY at all is left alone.
+  assert.equal(chromiumEnv({ DISPLAY: "" }).DISPLAY, undefined);
+  assert.deepEqual(chromiumEnv({ PATH: "/bin" }), { PATH: "/bin" });
+});
+
 test("frames are encoded to muted H.264 yuv420p with faststart; a shared burn runs before the pixel format", () => {
   const plain = htmlCaptureFfmpegArgs({ fps: 30, frames: 720, output: "html.part.mp4", burn: null });
   assert.deepEqual(plain.slice(plain.indexOf("-f"), plain.indexOf("-i") + 2), ["-f", "image2pipe", "-framerate", "30", "-c:v", "mjpeg", "-i", "pipe:0"]);
@@ -256,6 +272,14 @@ function pageContext(o: { realTimers?: boolean } = {}) {
   const value = (code: string) => JSON.parse(run(`JSON.stringify(${code})`) as string) as unknown;
   return { ctx, anims, calls, run, value };
 }
+
+test("capture forwards degraded and world notes to the init gate", async () => {
+  const { run } = pageContext();
+  run(`globalThis.VENSTUDIO = { init(p) { return { ...p, degraded: true, world: ["pixel mismatch"] }; }, renderFrame() {} };`);
+  const size = { width: 64, height: 64, fps: 10, totalFrames: 1 };
+  const meta = await run(`__venstudio.init(${JSON.stringify(size)})`) as Record<string, unknown>;
+  assert.match(htmlInitIssue(meta, size) ?? "", /pixel mismatch/);
+});
 
 test("the virtual clock: time moves only between frames, by exactly one frame, and timers and frame callbacks follow it", async () => {
   const { run, value } = pageContext();
@@ -421,6 +445,12 @@ test("pack:<id>@<version> for an html-capture pack needs html-capture and that e
   };
   const installed = [{ id: "probe-line-graph", version: "0.1.0", drawsCaptions: false, sha256: "c".repeat(64) }];
   assert.deepEqual(packCapabilitiesFor(idx, ["ffmpeg", "html-capture"], [], VERSION, installed), ["pack:probe-line-graph@0.1.0"]);
+  const ids = ["blocky-story", "voxel-build", "probe-line-graph"];
+  const mixed = { ...idx, packs: ids.map(id => ({ ...idx.packs[0], id })) };
+  const pages = ids.map(id => ({ ...installed[0], id }));
+  const caps = ["html-capture"];
+  assert.deepEqual(packCapabilitiesFor(mixed, caps, [], VERSION, pages, [], false), ["pack:probe-line-graph@0.1.0"]);
+  assert.deepEqual(packCapabilitiesFor(mixed, caps, [], VERSION, pages, [], true), ids.map(id => `pack:${id}@0.1.0`));
   assert.deepEqual(packCapabilitiesFor(idx, ["ffmpeg"], [], VERSION, installed), [], "the probe did not pass");
   assert.deepEqual(packCapabilitiesFor(idx, ["ffmpeg", "html-capture"], [], VERSION, []), [], "not installed");
   assert.deepEqual(packCapabilitiesFor(idx, ["ffmpeg", "html-capture"], [], VERSION, [{ ...installed[0], version: "0.0.9" }]), [], "another version");

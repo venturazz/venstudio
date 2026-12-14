@@ -48,7 +48,7 @@ import type {
 } from "../../packages/protocol/src/index.ts";
 import type { TemplateProps } from "../render-remotion/src/props.ts";
 
-export const VERSION = "0.27.0";
+export const VERSION = "0.27.1";
 
 // ---------------------------------------------------------------------------
 // Config
@@ -336,7 +336,10 @@ export async function detectCapabilities(home?: string, onProbe: (name: string) 
   const ready = await readyEnvironments(home ?? defaultHome(), envPacks, await readEnvState(home ?? defaultHome()));
   for (const k of ready) caps.push(`env:${k}` as Capability);
   const envReady = envPacks.filter((p) => ready.has(envKey(p.recipe))).map((p) => `${p.id}@${p.version}`);
-  for (const c of packCapabilitiesFor(index, caps, probed, VERSION, html, envReady)) if (!caps.includes(c as Capability)) caps.push(c as Capability);
+  const needsGL = html.some(p => WEBGL_PACKS.has(p.id));
+  const glIssue = needsGL ? await webglUnavailableReason(remotionDir(home)) : null;
+  if (glIssue !== null) log(`WebGL2 unavailable; withholding ${[...WEBGL_PACKS].join(", ")}: ${glIssue.slice(0, 500)}`);
+  for (const c of packCapabilitiesFor(index, caps, probed, VERSION, html, envReady, needsGL && glIssue === null)) if (!caps.includes(c as Capability)) caps.push(c as Capability);
   // Agent skills (0.17.0+): skill:<id>@<version> for each installed skill, only where the Muse agent takes tasks.
   if (process.env.VENSTUDIO_AGENT_TASKS === "1") {
     onProbe("agent skills");
@@ -5165,7 +5168,9 @@ export const VIRTUAL_CLOCK_SOURCE = String.raw`(() => {
         pumping = false;
       }
       syncAnimations();
-      return meta && typeof meta === "object" ? { totalFrames: meta.totalFrames, fps: meta.fps, width: meta.width, height: meta.height } : null;
+      return meta && typeof meta === "object" ? { totalFrames: meta.totalFrames, fps: meta.fps, width: meta.width, height: meta.height,
+        ...(meta.degraded === true ? { degraded: true } : {}),
+        ...(Array.isArray(meta.world) ? { world: meta.world.slice(0, 24).filter(n => typeof n === "string").map(n => n.slice(0, 512)) } : {}) } : null;
     },
     async frame(f, fps) {
       runTimers((f * 1000) / fps);
@@ -5186,6 +5191,13 @@ export function captureUrlAllowed(url: string, origin: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** A stale X display makes ANGLE try XCB instead of headless SwiftShader. Only change the child. */
+export function chromiumEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const child = { ...env };
+  delete child.DISPLAY;
+  return child;
 }
 
 /**
@@ -5617,7 +5629,7 @@ export function chromiumSandboxWorks(chrome: string): Promise<boolean> {
   if (!p) {
     p = (async () => {
       const dir = await mkdtemp(path.join(os.tmpdir(), "vs-sandbox-probe-"));
-      const b = spawn(chrome, chromiumArgs({ width: 64, height: 64, userDataDir: dir, sandbox: true }), { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"], detached: true });
+      const b = spawn(chrome, chromiumArgs({ width: 64, height: 64, userDataDir: dir, sandbox: true }), { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"], detached: true, env: chromiumEnv() });
       const cdp = new CdpPipe(b.stdio[3] as Writable, b.stdio[4] as Readable);
       b.on("exit", () => cdp.fail(new Error("exited")));
       b.on("error", (err) => cdp.fail(err));
@@ -5711,7 +5723,7 @@ export async function captureHtml(o: HtmlCaptureOptions): Promise<HtmlCaptureRes
   const userDataDir = await mkdtemp(path.join(os.tmpdir(), "vs-html-capture-"));
   // A page Hermes wrote runs with Chromium's own sandbox wherever this machine supports it (probed once per process).
   const sandbox = pageMode ? await chromiumSandboxWorks(o.chrome) : false;
-  const browser = spawn(o.chrome, chromiumArgs({ width: o.width, height: o.height, userDataDir, sandbox }), { stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"], detached: true });
+  const browser = spawn(o.chrome, chromiumArgs({ width: o.width, height: o.height, userDataDir, sandbox }), { stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"], detached: true, env: chromiumEnv() });
   let browserTail = "";
   browser.stderr?.setEncoding("utf8");
   browser.stderr?.on("data", (c: string) => {
@@ -6066,6 +6078,57 @@ async function probeHtmlCapture(dir: string): Promise<string | null> {
   }
 }
 
+// Only these bundled pages require WebGL2. Canvas2D must stay available if the GL driver fails.
+const WEBGL_PACKS = new Set(["blocky-story", "voxel-build"]);
+const webglProbes = new Map<string, Promise<string | null>>();
+const WEBGL_PAGE = `<!doctype html><canvas width="64" height="64"></canvas><script>
+window.VENSTUDIO = {
+  init(p) {
+    const gl = document.querySelector("canvas").getContext("webgl2");
+    if (!gl) throw new Error("WebGL2 context unavailable");
+    gl.clearColor(0.2, 0.6, 0.9, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    const pixel = new Uint8Array(4);
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+    if (gl.isContextLost() || gl.getError() !== gl.NO_ERROR ||
+        pixel.some((v, i) => Math.abs(v - [51, 153, 230, 255][i]) > 1)) {
+      throw new Error("WebGL2 pixel mismatch: " + pixel.join(","));
+    }
+    return { ...p, world: ["WebGL2 pixel OK"] };
+  },
+  renderFrame() {}
+};
+</script>`;
+
+export function webglUnavailableReason(dir: string): Promise<string | null> {
+  let probe = webglProbes.get(dir);
+  if (!probe) {
+    probe = probeWebgl(dir).catch((e: unknown) => e instanceof Error ? e.message : String(e));
+    webglProbes.set(dir, probe);
+  }
+  return probe;
+}
+
+async function probeWebgl(dir: string): Promise<string | null> {
+  const chrome = await findChromium(dir);
+  if (!chrome) return "no Chromium for WebGL2";
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "vs-gl-"));
+  try {
+    const root = path.join(tmp, "pack");
+    await mkdir(root);
+    await writeFile(path.join(root, "index.html"), WEBGL_PAGE);
+    const size = { width: 64, height: 64, fps: 10, totalFrames: 1 };
+    const result = await captureHtml({
+      chrome, root, inDir: null, props: size, ...size, cwd: tmp, burn: null,
+      output: path.join(tmp, "unused.mp4"), timeoutMs: 30_000, signal: AbortSignal.timeout(35_000),
+      stills: { frames: [0], onStill: async () => {} },
+    });
+    return result.pageNotes?.includes("WebGL2 pixel OK") ? null : "missing WebGL2 readback";
+  } finally {
+    await rm(tmp, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 const previewProbes = new Map<string, Promise<string | null>>();
 
 /**
@@ -6119,6 +6182,7 @@ async function probePreviewFrames(dir: string): Promise<string | null> {
 export function clearHtmlCaptureCache() {
   htmlProbes.clear();
   previewProbes.clear();
+  webglProbes.clear();
   htmlPackLists.clear();
 }
 
@@ -9422,10 +9486,12 @@ export function packCapabilitiesFor(
   version: string = VERSION,
   html: readonly HtmlPackRef[] = [],
   envReady: readonly string[] = [],
+  webglReady = false,
 ): string[] {
   if (!index) return [];
   const out: string[] = [];
   for (const p of index.packs) {
+    if (p.engine === "html-capture" && WEBGL_PACKS.has(p.id) && !webglReady) continue;
     if (!(compareVersions(p.minWorkerVersion, version) <= 0)) continue;
     // A pack with an environment (0.12.0+) also needs that exact pack installed from env-packs.json and its
     // environment's probe passed here (envReady lists <pack id>@<pack version>).
