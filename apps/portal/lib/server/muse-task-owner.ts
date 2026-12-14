@@ -94,11 +94,13 @@ export async function ownerTaskDetail(codeOrId: string) {
   const artifacts = await sql`
     SELECT id, job_id, name, content_type, bytes FROM artifacts WHERE job_id = ANY(${jobIds}::uuid[]) ORDER BY created_at
   `;
+  const [prog] = task.currentJobId ? await sql`SELECT max(created_at) AS at FROM job_events WHERE job_id = ${task.currentJobId}` : [];
   const result = task.result && typeof task.result === "object" ? (task.result as Record<string, unknown>) : null;
 
   return {
     task: taskView(task, view),
     createdBy: createdByLabel({ userName: (who?.user_name as string | null) ?? null, keyName: (who?.key_name as string | null) ?? null }),
+    lastProgressAt: iso(prog?.at) ?? iso(task.updatedAt),
     ownedByPortal: task.createdByUser !== null,
     request: task.request,
     run: run ? { id: String(run.id), code: (run.code as string | null) ?? null, topic: String(run.topic ?? ""), state: String(run.state ?? "") } : null,
@@ -130,3 +132,10 @@ export async function ownerTaskDetail(codeOrId: string) {
 
 export type OwnerTaskDetail = NonNullable<Awaited<ReturnType<typeof ownerTaskDetail>>>;
 
+
+/** The Muse tasks that name a run, newest first, for the run page. Status is as stored (the task page syncs it). */
+export async function ownerTasksOfRun(runId: string) {
+  if (!/^[0-9a-f-]{36}$/i.test(runId)) return [];
+  const rows = await db()`SELECT code, objective, status, created_at FROM muse_tasks WHERE run_id = ${runId} ORDER BY created_at DESC LIMIT 20`;
+  return rows.map((r) => ({ code: String(r.code), objective: String(r.objective ?? ""), status: String(r.status), createdAt: iso(r.created_at) ?? "" }));
+}
