@@ -817,13 +817,22 @@ export interface LateAsk {
  * The asks Muse could not have used: still open when the job ended, or settled after it. An ask answered before the
  * job ended was available to Muse through hermes-answer, so it is Muse's to use, not a reason to run again. Pure.
  */
-export function lateAsksOf(asks: readonly AskFact[], jobFinishedAt: Date | null): LateAsk[] {
+export function lateAsksOf(asks: readonly AskFact[], jobFinishedAt: Date | null, now: Date = new Date()): LateAsk[] {
   if (!jobFinishedAt) return [];
   const end = jobFinishedAt.getTime();
+  const gaveUp = now.getTime() - end > LATE_ASK_GIVE_UP_SEC * 1000;
   return asks
     .filter((a) => a.status === "queued" || a.status === "asking" || (a.resolvedAt !== null && a.resolvedAt.getTime() > end))
-    .map((a) => ({ ticket: a.ticket, status: a.status, error: a.error, continued: a.continuedAt !== null }));
+    .map((a): LateAsk => {
+      const open = a.status === "queued" || a.status === "asking";
+      // Nothing polls an ask after its job ended, so one still open this long lost its processor: treat it as failed.
+      if (open && gaveUp) return { ticket: a.ticket, status: "failed", error: "Hermes did not answer in time", continued: a.continuedAt !== null };
+      return { ticket: a.ticket, status: a.status, error: a.error, continued: a.continuedAt !== null };
+    });
 }
+
+/** How long after its job ended an ask may stay queued or asking before the task stops waiting for it (twice the stale-asking restart). */
+export const LATE_ASK_GIVE_UP_SEC = 40 * 60;
 
 /**
  * What a succeeded job whose asks were still open means for the task: it is not done, it is waiting. An open ask is the
@@ -844,7 +853,7 @@ export function hermesWaitView(late: readonly LateAsk[]): FacadeStatusView | nul
   return null;
 }
 
-export type AutoContinueSkip = "no_task" | "cancelled" | "superseded" | "not_late" | "already_continued" | "not_waiting" | "still_waiting" | "failed";
+export type AutoContinueSkip = "no_task" | "cancelled" | "superseded" | "not_late" | "already_continued" | "not_waiting" | "has_questions" | "still_waiting" | "failed";
 export type AutoContinueDecision = { action: "continue"; tickets: string[] } | { action: "skip"; reason: AutoContinueSkip };
 
 /**
@@ -854,7 +863,7 @@ export type AutoContinueDecision = { action: "continue"; tickets: string[] } | {
  * the ask that just settled; without it (the job finish hook) any unused late answer qualifies. Pure.
  */
 export function decideAutoContinue(i: {
-  task: { status: FacadeState; cancelRequested: boolean; currentJobId: string | null } | null;
+  task: { status: FacadeState; cancelRequested: boolean; currentJobId: string | null; questionCount?: number } | null;
   jobId: string;
   ticket?: string;
   late: readonly LateAsk[];
@@ -870,6 +879,8 @@ export function decideAutoContinue(i: {
     if (own.continued) return skip("already_continued");
   }
   if (t.status !== "needs_input") return skip("not_waiting");
+  // Muse asked VEN real questions: a reply here would clear them, so VEN answers those by hand.
+  if ((t.questionCount ?? 0) > 0) return skip("has_questions");
   if (i.late.some((a) => a.status === "queued" || a.status === "asking")) return skip("still_waiting");
   if (i.late.some((a) => a.status === "failed")) return skip("failed");
   const unused = i.late.filter((a) => a.status === "answered" && !a.continued).map((a) => a.ticket);

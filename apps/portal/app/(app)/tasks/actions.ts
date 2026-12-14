@@ -55,14 +55,15 @@ export async function replyTaskAction(code: string, _prev: FormState, fd: FormDa
   return { ok: "Answer sent. Muse is continuing." };
 }
 
-/** Cancels a task (the muse_task_cancel path). */
-export async function cancelTaskAction(code: string): Promise<void> {
+/** Cancels a task (the muse_task_cancel path). A failure comes back as the form's error. */
+export async function cancelTaskAction(code: string, _prev: FormState, _fd: FormData): Promise<FormState> {
   const user = await requireUser("editor");
   try {
     await ownerCancelTask(user.id, { task_id: code, reason: "Cancelled from the portal" });
   } catch (err) {
-    console.error("muse task cancel failed", err);
+    return { error: errorText(err) };
   }
   revalidatePath(`/tasks/${code}`);
   revalidatePath("/tasks");
+  return { ok: "Cancel requested." };
 }

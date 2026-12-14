@@ -12,6 +12,8 @@ import { createdByLabel, shapeTaskList, type TaskFilter, type TaskListInput } fr
  */
 
 const MAX_LIST = 200;
+/** Open tasks synced per page load, newest first. Older open rows show their stored status; their own page syncs them. */
+const MAX_SYNC = 20;
 const MAX_EVENTS = 300;
 const iso = (v: unknown) => (v instanceof Date ? v.toISOString() : typeof v === "string" ? v : null);
 
@@ -28,13 +30,15 @@ export async function ownerListTasks(filter: TaskFilter, now: Date = new Date())
     ORDER BY t.created_at DESC LIMIT ${MAX_LIST}
   `;
   const inputs: TaskListInput[] = [];
+  let synced = 0;
   for (const r of rows) {
     let status = String(r.status) as FacadeState;
     let message = "";
     let attempt = Number(r.attempt ?? 1);
     let hasResult = r.result !== null && r.result !== undefined;
     let updatedAt: unknown = r.updated_at;
-    if (!TERMINAL_STATES.has(status)) {
+    if (!TERMINAL_STATES.has(status) && synced < MAX_SYNC) {
+      synced++;
       const s = await ownerSyncTask(String(r.id));
       status = s.view.status;
       message = s.view.message;

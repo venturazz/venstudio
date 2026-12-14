@@ -200,12 +200,12 @@ const OLD_SAMPLES: Array<{ name: string; o: Parameters<typeof agentTaskMarkdown>
       bridge: true,
       hermesSkills: true,
     },
-    sha256: "1808096c69b579a89f074143caf86ae3af07ade85d76642c96d13989f9b533c0",
+    sha256: "eab60ca641229f18d4647a9d4d2acd66ba2639e3975e89b00afb4e3be694a55a",
   },
   {
     name: "facade task",
     o: { jobId: ART, payload: { mode: "hold", stage: "facade", museStage: "facade", facadeType: "review", outputs: ["result.json"] }, prompt: "Do it", context: [], inputs: [], bridge: true },
-    sha256: "a862b1cd4db246c16ddc074fa34f0ca56d1807a9986c826a813a6a97d67b706f",
+    sha256: "432d7523df764d65ac2c68588bf572ba2e4cfdff246be735d1d49f5217cd18ca",
   },
 ];
 

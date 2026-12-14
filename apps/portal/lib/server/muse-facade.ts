@@ -1030,7 +1030,7 @@ export async function continueAfterHermes(jobId: string, ticket?: string): Promi
     const { task } = await syncTask(taskId);
     const [fin] = await sql`SELECT finished_at FROM jobs WHERE id = ${jobId}`;
     const late: LateAsk[] = lateAsksOf(await asksOfJob(jobId), fin?.finished_at ? new Date(fin.finished_at as string | Date) : null);
-    const decision = decideAutoContinue({ task: { status: task.status, cancelRequested: task.cancelRequested, currentJobId: task.currentJobId }, jobId, ...(ticket ? { ticket } : {}), late });
+    const decision = decideAutoContinue({ task: { status: task.status, cancelRequested: task.cancelRequested, currentJobId: task.currentJobId, questionCount: Array.isArray(task.questions) ? task.questions.length : 0 }, jobId, ...(ticket ? { ticket } : {}), late });
     if (decision.action === "skip") return decision.reason;
 
     const asks = await sql`SELECT ticket, question, answer FROM hermes_asks WHERE job_id = ${jobId} AND ticket = ANY(${decision.tickets}::text[]) ORDER BY created_at`;
@@ -1038,8 +1038,9 @@ export async function continueAfterHermes(jobId: string, ticket?: string): Promi
     try {
       const out = await taskReply({ taskId: task.id, requestId: reply.requestId, message: reply.message, answers: reply.answers }, OWNER_CONTEXT, { userId: null, action: "muse_task.hermes_continue" });
       const attempt = isRecord(out.value) ? Number(out.value.attempt ?? 0) : 0;
-      await sql`UPDATE hermes_asks SET continued_at = now() WHERE job_id = ${jobId} AND ticket = ANY(${decision.tickets}::text[]) AND continued_at IS NULL`;
-      await appendEvent(task.id, "task.hermes_continued", jobId, { ok: true, tickets: decision.tickets, attempt });
+      // Only the call that marks the asks records the event: a racing call that got a replay marks nothing.
+      const marked = await sql`UPDATE hermes_asks SET continued_at = now() WHERE job_id = ${jobId} AND ticket = ANY(${decision.tickets}::text[]) AND continued_at IS NULL RETURNING ticket`;
+      if (marked.length > 0) await appendEvent(task.id, "task.hermes_continued", jobId, { ok: true, tickets: decision.tickets, attempt });
       return "continued";
     } catch (err) {
       // Not ready, or the task moved: it stays needs_input and VEN can reply by hand. The event says why.

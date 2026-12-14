@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { FACADE_EVENT_KINDS, FACADE_LIMITS, decideAutoContinue, deriveFacadeStatus, hermesContinueReply, hermesWaitView, lateAsksOf, type AskFact, type FacadeState, type LateAsk } from "./muse-facade.ts";
+import { FACADE_EVENT_KINDS, FACADE_LIMITS, decideAutoContinue, deriveFacadeStatus, hermesContinueReply, hermesWaitView, lateAsksOf, LATE_ASK_GIVE_UP_SEC, type AskFact, type FacadeState, type LateAsk } from "./muse-facade.ts";
 
 const END = new Date("2026-12-20T12:00:00Z");
 const before = new Date("2026-12-20T11:59:00Z");
@@ -89,4 +89,21 @@ test("continue reply: answers carry the question and answer within the reply lim
 
 test("the continue event kind is known to the facade", () => {
   assert.ok((FACADE_EVENT_KINDS as readonly string[]).includes("task.hermes_continued"));
+});
+
+test("late asks: an ask open long after the job ended counts as failed, so the task asks VEN to reply", () => {
+  const later = new Date(END.getTime() + (LATE_ASK_GIVE_UP_SEC + 1) * 1000);
+  const soon = new Date(END.getTime() + 60 * 1000);
+  assert.equal(lateAsksOf([ask({ status: "asking" })], END, soon)[0]!.status, "asking");
+  const stale = lateAsksOf([ask({ status: "queued" })], END, later)[0]!;
+  assert.equal(stale.status, "failed");
+  assert.match(stale.error ?? "", /did not answer in time/);
+  assert.match(hermesWaitView([stale])?.message ?? "", /Send a reply to continue/);
+  assert.equal(lateAsksOf([ask({ status: "answered", resolvedAt: after })], END, later)[0]!.status, "answered");
+});
+
+test("auto-continue skips a task that also has questions for VEN", () => {
+  const d = decideAutoContinue({ task: { ...task(), questionCount: 2 }, jobId: "job-1", ticket: "HA-AAAAAAAA", late: [late()] });
+  assert.deepEqual(d, { action: "skip", reason: "has_questions" });
+  assert.equal(decideAutoContinue({ task: { ...task(), questionCount: 0 }, jobId: "job-1", late: [late()] }).action, "continue");
 });

@@ -4,11 +4,10 @@ import { notFound } from "next/navigation";
 import { requireUser, hasRole } from "@/lib/server/auth.ts";
 import { ownerTaskDetail } from "@/lib/server/muse-task-owner.ts";
 import { Alert, Card, CardBody, CardHeader, LinkButton, PageHeader, timeAgo } from "@/components/ui.tsx";
-import { SubmitButton } from "@/components/client.tsx";
 import { AutoRefresh } from "@/components/auto-refresh.tsx";
 import { parseTaskCode, parseQuestions, TERMINAL_STATES, type FacadeState } from "@/lib/studio/muse-facade.ts";
 import { detailQuietText, eventLabel, formRequestId, sizeLabel, taskActions } from "@/lib/studio/muse-task-detail.ts";
-import { cancelTaskAction } from "../actions.ts";
+import { CancelForm } from "./cancel-form.tsx";
 import { ReplyForm } from "./reply-form.tsx";
 import { TaskStatusBadge } from "../task-status.tsx";
 
@@ -204,11 +203,7 @@ export default async function TaskPage({ params }: { params: Promise<{ code: str
 
         <div className="space-y-6">
           {actions.cancel && (
-            <form action={cancelTaskAction.bind(null, d.task.code as string)}>
-              <SubmitButton variant="danger" className="min-h-12 w-full" pendingLabel="Cancelling…">
-                Cancel task
-              </SubmitButton>
-            </form>
+            <CancelForm code={d.task.code as string} />
           )}
           <Card>
             <CardHeader title="Thread" description="What Muse and VEN have settled so far." />
