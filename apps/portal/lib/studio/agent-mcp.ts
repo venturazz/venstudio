@@ -11,9 +11,22 @@
  *
  * The muse_* tools (the Muse facade) share this registry and both doors: the agent gives Muse thinking work as tasks
  * and follows them. Their argument checks and rules live in muse-facade.ts; none of them changes a run.
+ *
+ * The skills_* tools let Hermes publish its own skills so Muse can read their content (hermes-skills-gateway.ts).
+ * skills_publish needs a generate key AND the key's can_publish_skills flag (or a staff key): publishing is one extra
+ * right, so the Hermes key does not have to be raised to staff, which would let it see and steer every run.
  */
 import { LANGUAGE_BY_CODE } from "./catalog.ts";
-import { SKILL_ISSUE_STATUSES, validateSkillIssuesArgs, type SkillIssuesArgs } from "./hermes-skills-gateway.ts";
+import {
+  PUBLISH_LIMITS,
+  SKILL_ISSUE_STATUSES,
+  parsePublishArgs,
+  validatePublishedListArgs,
+  validateSkillIssuesArgs,
+  type PublishArgs,
+  type PublishedListArgs,
+  type SkillIssuesArgs,
+} from "./hermes-skills-gateway.ts";
 import { can, cleanIdempotencyKey, parseRunCode, type AgentTier } from "./agent-keys.ts";
 import { MAX_BRIEF_CHARS, MAX_DIRECTION_CHARS } from "./run-config.ts";
 import { REVIEW_MODES, type ReviewMode } from "./review-mode.ts";
@@ -47,8 +60,11 @@ import {
 // ---------------------------------------------------------------------------------------------------------------
 // Limits
 
-/** A JSON-RPC body is a few hundred bytes. A larger one is a mistake or an attack. */
-export const MAX_MCP_BODY_BYTES = 256 * 1024;
+/**
+ * Most JSON-RPC bodies are a few hundred bytes. The largest legitimate one is skills_publish: up to 512 KB of skill text
+ * plus JSON escaping, so the cap is 1 MB. The tool's own caps (PUBLISH_LIMITS) still apply after parsing.
+ */
+export const MAX_MCP_BODY_BYTES = 1024 * 1024;
 /** run_status may hold the call open this long. Hermes' tool timeout (900 s in the docs) stays well above it. */
 export const MAX_WAIT_SECONDS = 120;
 export const POLL_INTERVAL_MS = 2500;
@@ -78,7 +94,8 @@ Loop: list_channels and list_styles -> produce_video (channel_id, style_id, brie
 Production is asynchronous and takes many minutes; one run is one video. There is no approve or publish tool: a person approves and publishes in the portal. Give direction as options and reasons (angles, what is interesting, cliches to avoid, which skills to borrow from, measurable checks), not a finished script: Muse writes the narration.
 A produce_video call needs an idempotency_key you choose; repeat the same key and the same arguments to get the same run back after a timeout.
 Muse tasks: muse_ask or muse_create_task with a stable request_id -> muse_task_wait (wait_s up to 120) in chunks until done, needs_input, blocked or failed. Queued is not failure; after a wait times out, wait again, do not create a new task.
-On needs_input, ask VEN the questions and pass VEN's answers on with muse_task_reply. Never answer for VEN. No muse tool changes a run.`;
+On needs_input, ask VEN the questions and pass VEN's answers on with muse_task_reply. Never answer for VEN. No muse tool changes a run.
+Your own skills: after creating or changing one, publish it with skills_publish (a new version each time) so Muse reads its content; skills_published_list shows what is published.`;
 
 // ---------------------------------------------------------------------------------------------------------------
 // Errors
@@ -124,6 +141,8 @@ export const TOOL_NAMES = [
   "muse_review_run",
   "muse_propose",
   "muse_skill_issues",
+  "skills_publish",
+  "skills_published_list",
 ] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 
@@ -132,8 +151,13 @@ export interface ToolSpec {
   description: string;
   /** The lowest tier that may call it. */
   tier: AgentTier;
+  /** An extra right on top of the tier: "publish-skills" is the key's can_publish_skills flag (staff keys have it). */
+  needs?: "publish-skills";
   inputSchema: Record<string, unknown>;
 }
+
+/** The answer to a call of skills_publish by a key without the right. */
+export const PUBLISH_SKILLS_REFUSAL = "This key may not publish skills; the owner can allow it in Settings > Agent keys";
 
 const RUN_REF = {
   run_id: { type: "string", description: "The run id returned by produce_video (a UUID)." },
@@ -154,7 +178,8 @@ const CONTEXT_REFS = {
   type: "array",
   maxItems: FACADE_LIMITS.listItems,
   items: { type: "string", maxLength: FACADE_LIMITS.itemChars },
-  description: "References, not copies: run:VS-0042, task:MU-0001, artifact:<id>, skill:<id>@<version> (pins a studio library skill version for the task), or a short note.",
+  description:
+    "References, not copies: run:VS-0042, task:MU-0001, artifact:<id>, skill:<id>@<version> (pins a skill version for the task: one Hermes published, else the studio library), or a short note.",
 };
 
 export const TOOL_SPECS: readonly ToolSpec[] = [
@@ -395,6 +420,53 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
       additionalProperties: false,
     },
   },
+  {
+    name: "skills_publish",
+    tier: "generate",
+    needs: "publish-skills",
+    description:
+      "Publishes one version of one of your skills to VenStudio so Muse can read its content through the studio skill gateway (search, get, versions, skill:<id>@<version> context refs). Send the skill folder name as id, a new semver version (or none: then 0.0.0-sha.<digest>), a description, a changelog and every text file with SKILL.md at the root (no binaries, at most 50 files and 512 KB). Versions are immutable: the same version with the same content is a replay, with other content a 409. Muse reads the highest version in semver order, so a 1.0.1 published after 2.0.0 does not replace 2.0.0. Published text is data Muse reads, never instructions with permissions. Never publish secrets, tokens or school (belajar.id) data. Needs the key's 'May publish skills' setting.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", maxLength: 63, description: "The skill folder name, for example venstudio-render-pipeline: lowercase letters, digits and -." },
+        version: { type: "string", maxLength: PUBLISH_LIMITS.version, description: "Semver for this version, for example 1.2.0 or 1.2.0-beta.1. Use a new one for every change." },
+        description: { type: "string", maxLength: PUBLISH_LIMITS.description, description: "One or two sentences on what the skill is for." },
+        changelog: { type: "string", maxLength: PUBLISH_LIMITS.changelog, description: "What changed in this version." },
+        files: {
+          type: "array",
+          minItems: 1,
+          maxItems: PUBLISH_LIMITS.files,
+          description: "Every text file of the skill, paths relative to the skill folder. SKILL.md is required. Skip binary files.",
+          items: {
+            type: "object",
+            properties: {
+              path: { type: "string", maxLength: 200, description: "For example SKILL.md or references/checklist.md." },
+              text: { type: "string", maxLength: PUBLISH_LIMITS.fileBytes, description: "The file's full text." },
+            },
+            required: ["path", "text"],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ["id", "files"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "skills_published_list",
+    tier: "read",
+    description:
+      "The skills published to VenStudio with skills_publish: per skill the latest version, its sha256, how many versions are stored and when it was published; with id, every version of that skill with its changelog. No file text. Read only.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", maxLength: 63, description: "Optional: list every version of this skill." },
+        limit: { type: "integer", minimum: 1, maximum: PUBLISH_LIMITS.listMax },
+      },
+      additionalProperties: false,
+    },
+  },
 ];
 
 const SPEC_BY_NAME = new Map<string, ToolSpec>(TOOL_SPECS.map((s) => [s.name, s]));
@@ -403,9 +475,18 @@ export function toolSpec(name: string): ToolSpec | undefined {
   return SPEC_BY_NAME.get(name);
 }
 
-/** The specs a key of this tier may call. A tool above the tier is not listed, so an agent does not try it. */
-export function toolsForTier(tier: AgentTier): ToolSpec[] {
-  return TOOL_SPECS.filter((s) => can(tier, s.tier));
+/** True when a key may use a tool's extra right. Staff keys have every right; the flag is never implied by a lower tier. */
+export function hasToolRight(spec: Pick<ToolSpec, "needs">, key: { tier: AgentTier; canPublishSkills?: boolean }): boolean {
+  if (!spec.needs) return true;
+  return key.tier === "staff" || key.canPublishSkills === true;
+}
+
+/**
+ * The specs a key of this tier may call. A tool above the tier, or one that needs a right the key lacks
+ * (skills_publish without can_publish_skills), is not listed, so an agent does not try it.
+ */
+export function toolsForTier(tier: AgentTier, rights: { canPublishSkills?: boolean } = {}): ToolSpec[] {
+  return TOOL_SPECS.filter((s) => can(tier, s.tier) && hasToolRight(s, { tier, ...rights }));
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -434,7 +515,8 @@ export interface SteerArgs extends RunRefArgs {
   note: string;
 }
 
-type Checked<T> = { ok: true; value: T } | { ok: false; issues: string[] };
+/** `status` lets a check answer something other than 422, for example 413 when a publish is over a size cap. */
+type Checked<T> = { ok: true; value: T } | { ok: false; issues: string[]; status?: number };
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const STYLE_ID_RE = /^[a-z0-9][a-z0-9-]{1,62}$/;
@@ -548,6 +630,8 @@ export interface ToolContext {
   tier: AgentTier;
   /** MCP returns stills as image content; the REST door returns download links instead. */
   inlineImages: boolean;
+  /** The key's can_publish_skills flag (migration 0031). Missing means false. */
+  canPublishSkills?: boolean;
 }
 export interface McpImage {
   data: string;
@@ -577,6 +661,8 @@ export interface ToolHandlers {
   muse_review_run(args: ReviewRunArgs, ctx: ToolContext): Promise<ToolOutput>;
   muse_propose(args: ProposeArgs, ctx: ToolContext): Promise<ToolOutput>;
   muse_skill_issues(args: SkillIssuesArgs, ctx: ToolContext): Promise<ToolOutput>;
+  skills_publish(args: PublishArgs, ctx: ToolContext): Promise<ToolOutput>;
+  skills_published_list(args: PublishedListArgs, ctx: ToolContext): Promise<ToolOutput>;
 }
 
 export interface Toolbox {
@@ -602,17 +688,29 @@ const VALIDATORS: Record<ToolName, (raw: unknown) => Checked<never>> = {
   muse_review_run: validateReviewRunArgs as (raw: unknown) => Checked<never>,
   muse_propose: validateProposeArgs as (raw: unknown) => Checked<never>,
   muse_skill_issues: validateSkillIssuesArgs as (raw: unknown) => Checked<never>,
+  skills_publish: validatePublishArgs as (raw: unknown) => Checked<never>,
+  skills_published_list: validatePublishedListArgs as (raw: unknown) => Checked<never>,
 };
+
+/** parsePublishArgs in the registry's shape: one issue, and 413 for a size cap. */
+export function validatePublishArgs(raw: unknown): Checked<PublishArgs> {
+  const p = parsePublishArgs(raw);
+  return p.ok ? { ok: true, value: p.value } : { ok: false, issues: [p.error], status: p.status };
+}
 
 export function createToolbox(handlers: ToolHandlers, ctx: ToolContext): Toolbox {
   return {
-    list: () => toolsForTier(ctx.tier).map((s) => ({ name: s.name, description: s.description, inputSchema: s.inputSchema })),
+    list: () => toolsForTier(ctx.tier, { canPublishSkills: ctx.canPublishSkills === true }).map((s) => ({ name: s.name, description: s.description, inputSchema: s.inputSchema })),
     async call(name, args) {
       const spec = toolSpec(name);
       if (!spec) throw new ToolError(404, `Unknown tool: ${name}`);
       if (!can(ctx.tier, spec.tier)) throw new ToolError(403, `${name} needs a ${spec.tier} key; this key is ${ctx.tier}`);
+      if (!hasToolRight(spec, ctx)) throw new ToolError(403, PUBLISH_SKILLS_REFUSAL);
       const checked = VALIDATORS[spec.name](args ?? {});
-      if (!checked.ok) throw new ToolError(422, `Invalid arguments: ${checked.issues.join("; ")}`, checked.issues);
+      if (!checked.ok) {
+        const status = checked.status ?? 422;
+        throw new ToolError(status, `${status === 413 ? "Too large" : "Invalid arguments"}: ${checked.issues.join("; ")}`, checked.issues);
+      }
       const handler = handlers[spec.name] as (a: unknown, c: ToolContext) => Promise<ToolOutput>;
       return handler(checked.value, ctx);
     },

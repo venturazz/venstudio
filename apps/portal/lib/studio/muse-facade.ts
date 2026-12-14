@@ -74,6 +74,9 @@ export const FACADE_EVENT_KINDS = [
   "task.cancelled",
   "task.superseded",
   "task.replied",
+  // Muse asks Hermes (worker 0.26.0, migration 0032): the ask and its outcome, on the task thread.
+  "task.hermes_asked",
+  "task.hermes_answered",
 ] as const;
 export type FacadeEventKind = (typeof FACADE_EVENT_KINDS)[number];
 
@@ -339,7 +342,8 @@ function waitOf(v: unknown, issues: string[], dflt: number): number {
 }
 
 const SKILL_REF_ID_RE = /^[a-z0-9][a-z0-9-]{1,62}$/;
-const SKILL_REF_VERSION_RE = /^\d+\.\d+\.\d+$/;
+/** x.y.z, or a Hermes-published pre-release such as 1.2.0-beta.1 (studio/hermes-skills-gateway.ts VERSION_RE). */
+const SKILL_REF_VERSION_RE = /^\d{1,6}\.\d{1,6}\.\d{1,6}(?:-[0-9a-z][0-9a-z.-]{0,40})?$/;
 
 /** Reads one context reference: run:<VS-code|uuid>, task:<MU-code>, artifact:<uuid>, skill:<id>[@<x.y.z>], or a short free note. Pure. */
 export function parseContextRef(input: string): { ok: true; value: ContextRef } | { ok: false; issue: string } {
@@ -933,12 +937,15 @@ export interface ResolvedRef {
   /** Set for a skill:<id>@<version> reference: the exact skill version and digest the task is pinned to. */
   skill?: PinnedSkill;
 }
-/** A skill version a task used or was pinned to. The digest is the library's (styles/lock.json), never Hermes's. */
+/**
+ * A skill version a task used or was pinned to. The digest is the library's (styles/lock.json) or the one the portal
+ * computed when Hermes published the version (hermes_published_skills), never a value Hermes asserts.
+ */
 export interface PinnedSkill {
   id: string;
   version: string;
   sha256: string;
-  source: "library";
+  source: "library" | "hermes-published";
 }
 export interface FacadeContextInput {
   task: {

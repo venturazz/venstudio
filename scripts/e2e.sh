@@ -493,6 +493,26 @@ if grep -qF '"muse_review_run"' <<<"$MCP_TOOLS"; then fail "MCP tools/list offer
 [ "$(muse_tool muse_review_run '{"request_id":"e2e-review-1","run_id":"VS-0001"}')" = "403" ] || fail "muse_review_run with a generate key is not 403"
 [ "$(muse_tool muse_create_task '{"request_id":"e2e-review-2","type":"review","objective":"Review it","run_id":"VS-0001"}')" = "403" ] || fail "a review task on a run with a generate key is not 403: $(cat "$WORK/muse-tool.json")"
 [ "$(q "SELECT count(*) FROM muse_tasks")" = "0" ] || fail "a refused call made a Muse task"
+# Hermes-published skills (0031): without "May publish skills" skills_publish is hidden and 403. With it a publish is
+# stored, the same call replays, other content under the same version is 409, the list shows it, and the audit rows
+# carry ids and digests, never the text.
+if grep -qF '"skills_publish"' <<<"$MCP_TOOLS"; then fail "MCP tools/list offers skills_publish to a key without May publish skills"; fi
+PUB_ARGS='{"id":"e2e-hermes-skill","version":"1.0.0","description":"E2E skill","changelog":"first","files":[{"path":"SKILL.md","text":"# E2E-PUBLISHED-TEXT\n"}]}'
+[ "$(muse_tool skills_publish "$PUB_ARGS")" = "403" ] || fail "skills_publish without the flag is not 403: $(cat "$WORK/muse-tool.json")"
+q "UPDATE agent_keys SET can_publish_skills = true WHERE name = 'e2e-hermes'" >/dev/null
+[ "$(muse_tool skills_publish "$PUB_ARGS")" = "200" ] || fail "skills_publish: $(cat "$WORK/muse-tool.json")"
+[ "$(mt replayed)" = "false" ] || fail "a first publish says replayed"
+PUB_SHA=$(mt sha256)
+[ "$(muse_tool skills_publish "$PUB_ARGS")" = "200" ] || fail "replaying skills_publish: $(cat "$WORK/muse-tool.json")"
+[ "$(mt replayed) $(mt sha256)" = "true $PUB_SHA" ] || fail "the same publish did not replay"
+[ "$(muse_tool skills_publish '{"id":"e2e-hermes-skill","version":"1.0.0","files":[{"path":"SKILL.md","text":"# other\n"}]}')" = "409" ] || fail "other content under a published version is not 409"
+[ "$(muse_tool skills_publish '{"id":"breakdown","version":"9.0.0","files":[{"path":"SKILL.md","text":"# x\n"}]}')" = "409" ] || fail "publishing a studio library id is not 409"
+[ "$(muse_tool skills_published_list '{"id":"e2e-hermes-skill"}')" = "200" ] || fail "skills_published_list: $(cat "$WORK/muse-tool.json")"
+[ "$(mt versions.0.version) $(mt versions.0.sha256)" = "1.0.0 $PUB_SHA" ] || fail "skills_published_list does not show the version"
+[ "$(q "SELECT count(*) FROM hermes_published_skills WHERE skill_id = 'e2e-hermes-skill'")" = "1" ] || fail "the publish rows are wrong"
+[ "$(q "SELECT count(*) FROM audit_log WHERE action = 'agent.skills_publish'")" -ge 3 ] || fail "skills_publish is not audited"
+[ "$(q "SELECT count(*) FROM audit_log WHERE action = 'agent.skills_publish' AND detail::text LIKE '%E2E-PUBLISHED-TEXT%'")" = "0" ] || fail "the audit log holds skill text"
+q "UPDATE agent_keys SET can_publish_skills = false WHERE name = 'e2e-hermes'" >/dev/null
 # Deferred types are refused with the reason.
 [ "$(muse_tool muse_create_task '{"request_id":"e2e-prod","type":"production","objective":"Make a video"}')" = "422" ] || fail "type production is not 422"
 grep -qF "produce_video" "$WORK/muse-tool.json" || fail "the production refusal does not point at produce_video"
@@ -530,6 +550,16 @@ FACADE_JOB1=$(q "SELECT current_job_id FROM muse_tasks WHERE id = '$FACADE_TASK'
           printf '{"questions":[{"question":"Which colour does VEN want?","why":"The objective does not say","options":["blue","green","red"]}]}\n' > "$D/out/QUESTIONS.json"
           # Run workspace (worker 0.25.0): a note kept for the next attempt.
           mkdir -p "$D/keep" && printf 'E2E-KEEP\n' > "$D/keep/notes.md"
+          # Asking Hermes (worker 0.26.0): school data is 422, three asks are taken, the fourth is 429. With the
+          # task's own bridge token, as tools/venstudio sends it. The HTTP codes go to a file the checks below read.
+          if [ -f "$D/bridge.json" ] && [ ! -e "$WORK/hermes-ask-codes.txt" ]; then
+            ASK_TOKEN=$(node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).token))' "$D/bridge.json")
+            for ASK in '{"question":"Mail budi@belajar.id the draft?"}' '{"question":"E2E-ASK-1 which colour?"}' '{"question":"E2E-ASK-2 which colour?"}' '{"question":"E2E-ASK-3 which colour?"}' '{"question":"E2E-ASK-4 which colour?"}'; do
+              curl -s -o /dev/null -w '%{http_code} ' -X POST "$APP_URL/api/bridge/call" -H "authorization: Bearer $ASK_TOKEN" \
+                -H 'content-type: application/json' -d "{\"tool\":\"hermes-ask\",\"args\":$ASK}" >> "$WORK/hermes-ask-codes.tmp"
+            done
+            mv "$WORK/hermes-ask-codes.tmp" "$WORK/hermes-ask-codes.txt"
+          fi
         fi
         touch "$D/out/DONE"
       fi
@@ -547,6 +577,29 @@ mt_wait "$FACADE_TASK" needs_input
 grep -qF "## Muse task (from an outside agent)" "$INBOX/$FACADE_JOB1/TASK.md" || fail "TASK.md has no Muse task section"
 [ "$(q "SELECT status FROM muse_tasks WHERE id = '$FACADE_TASK'")" = "needs_input" ] || fail "the stored status is not needs_input"
 [ "$(q "SELECT count(*) FROM muse_task_events WHERE task_id = '$FACADE_TASK' AND kind = 'task.needs_input'")" = "1" ] || fail "no single task.needs_input event"
+# Asking Hermes (worker 0.26.0, migration 0032). No Hermes is configured here, so every taken ask fails in the
+# background with the portal's own words; that still runs the claim, the earlier-answers query, the failure update and
+# the task events under 0032's kind check. A worker without the hermes-ask capability gets 403 for all five.
+[ -s "$WORK/hermes-ask-codes.txt" ] || fail "the pretend agent did not ask Hermes (no bridge.json in the facade inbox?)"
+if [ "$(q "SELECT 'hermes-ask' = ANY(capabilities) FROM workers WHERE id = '$WORKER'")" = "t" ]; then
+  [ "$(cat "$WORK/hermes-ask-codes.txt")" = "422 200 200 200 429 " ] || fail "hermes-ask codes: $(cat "$WORK/hermes-ask-codes.txt") (want 422, three 200, then 429)"
+  [ "$(q "SELECT count(*) FROM hermes_asks WHERE job_id = '$FACADE_JOB1'")" = "3" ] || fail "hermes_asks does not hold the three taken asks"
+  [ "$(q "SELECT count(*) FROM hermes_asks WHERE question LIKE '%belajar.id%'")" = "0" ] || fail "a question with school data was stored"
+  # processAsk marks the row failed before it writes the task event, so wait for both, not only the status.
+  for i in $(seq 1 40); do
+    [ "$(q "SELECT count(*) FROM hermes_asks WHERE job_id = '$FACADE_JOB1' AND status = 'failed'")" = "3" ] \
+      && [ "$(q "SELECT count(*) FROM muse_task_events WHERE task_id = '$FACADE_TASK' AND kind = 'task.hermes_answered'")" = "3" ] && break
+    sleep 0.5
+  done
+  [ "$(q "SELECT count(*) FROM hermes_asks WHERE job_id = '$FACADE_JOB1' AND status = 'failed' AND error LIKE '%not set up%'")" = "3" ] || fail "the asks did not fail with the portal's words: $(q "SELECT string_agg(status || ' ' || coalesce(error,''), '; ') FROM hermes_asks WHERE job_id = '$FACADE_JOB1'")"
+  [ "$(q "SELECT count(*) FROM muse_task_events WHERE task_id = '$FACADE_TASK' AND kind = 'task.hermes_asked'")" = "3" ] || fail "no task.hermes_asked events"
+  [ "$(q "SELECT count(*) FROM muse_task_events WHERE task_id = '$FACADE_TASK' AND kind = 'task.hermes_answered'")" = "3" ] || fail "no task.hermes_answered events"
+  [ "$(q "SELECT count(*) FROM audit_log WHERE action = 'muse_bridge.hermes-ask' AND target = '$FACADE_JOB1'")" = "3" ] || fail "the asks are not audited"
+  [ "$(q "SELECT count(*) FROM audit_log WHERE action LIKE 'muse_bridge.hermes-ask%' AND detail::text LIKE '%E2E-ASK-%'")" = "0" ] || fail "the audit log holds question text"
+else
+  [ "$(cat "$WORK/hermes-ask-codes.txt")" = "403 403 403 403 403 " ] || fail "hermes-ask without the capability: $(cat "$WORK/hermes-ask-codes.txt") (want 403)"
+  [ "$(q "SELECT count(*) FROM hermes_asks")" = "0" ] || fail "a worker without hermes-ask stored a question"
+fi
 # VEN's answer, passed on: a new attempt with the answer in THREAD.md. The same reply again is a replay.
 REPLY_ARGS="{\"task_id\":\"$FACADE_CODE\",\"request_id\":\"e2e-reply-1\",\"message\":\"VEN says: E2E-ANSWER-BLUE\",\"answers\":[{\"question\":\"Which colour does VEN want?\",\"answer\":\"blue\"}]}"
 [ "$(muse_tool muse_task_reply "$REPLY_ARGS")" = "200" ] || fail "muse_task_reply: $(cat "$WORK/muse-tool.json")"

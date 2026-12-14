@@ -3,13 +3,13 @@ import { db } from "./db.ts";
 import { audit } from "./audit.ts";
 import { addJobEvent, cancelJob, createJob } from "./jobs.ts";
 import { findRunByCode } from "./agent-keys.ts";
-import { loadLibrary, pinsForJob } from "./hermes-skills-gateway.ts";
+import { loadLibrary, loadPublished, pinsForJob } from "./hermes-skills-gateway.ts";
 import { museFlagOn, readArtifactText } from "./muse-tasks.ts";
 import { STAGE_ORDER } from "./runs.ts";
 import { contentTypeFor } from "./storage.ts";
 import { can, type AgentTier } from "../studio/agent-keys.ts";
 import { artifactPath, canSeeRun, POLL_INTERVAL_MS, ToolError, type ToolContext, type ToolOutput } from "../studio/agent-mcp.ts";
-import { mergePins } from "../studio/hermes-skills-gateway.ts";
+import { mergePins, publishedVersionsOf } from "../studio/hermes-skills-gateway.ts";
 import { resolveSuccessor } from "../studio/muse-retry.ts";
 import { artifactRole, withWorkspaceRestore } from "../studio/run-workspace.ts";
 import { taskWorkspaceOfLastFinished } from "./run-workspace.ts";
@@ -165,7 +165,7 @@ function toThread(r: Record<string, unknown>): ThreadRecord {
   const refs = Array.isArray(r.refs)
     ? r.refs.flatMap((x: unknown) =>
         isRecord(x) && typeof x.ref === "string"
-          ? [{ ref: x.ref, ...(typeof x.summary === "string" ? { summary: x.summary } : {}), ...(isRecord(x.skill) && typeof x.skill.id === "string" && typeof x.skill.version === "string" && typeof x.skill.sha256 === "string" ? { skill: { id: x.skill.id, version: x.skill.version, sha256: x.skill.sha256, source: "library" as const } } : {}) }]
+          ? [{ ref: x.ref, ...(typeof x.summary === "string" ? { summary: x.summary } : {}), ...(isRecord(x.skill) && typeof x.skill.id === "string" && typeof x.skill.version === "string" && typeof x.skill.sha256 === "string" ? { skill: { id: x.skill.id, version: x.skill.version, sha256: x.skill.sha256, source: x.skill.source === "hermes-published" ? ("hermes-published" as const) : ("library" as const) } } : {}) }]
           : [],
       )
     : [];
@@ -320,9 +320,21 @@ async function resolveRefs(refs: readonly ContextRef[], ctx: ToolContext): Promi
     } else if (r.kind === "skill") {
       const lib = await loadLibrary();
       const s = lib.skills.find((x) => x.id === r.skillId);
+      // A skill Hermes published comes first (a published id is never a library id, see publishIdClash).
+      const pubs = s ? [] : publishedVersionsOf(await loadPublished(), r.skillId);
+      if (pubs.length > 0) {
+        const p = r.version ? pubs.find((x) => x.version === r.version) : pubs[0];
+        if (!p) throw new ToolError(422, `context_refs: ${contextRefText(r).slice(0, 80)}: ${pubs[0]!.id} is published at ${pubs.slice(0, 10).map((x) => x.version).join(", ")}`);
+        out.push({
+          ref: `skill:${p.id}@${p.version}`,
+          summary: `Skill ${p.id}@${p.version} (published by Hermes ${p.createdAt.slice(0, 10)}, sha256 ${p.sha256.slice(0, 12)}): ${p.description.slice(0, 200)}`,
+          skill: { id: p.id, version: p.version, sha256: p.sha256, source: "hermes-published" },
+        });
+        continue;
+      }
       if (!s) {
-        const note = "Skills only in Hermes have no content or version here, so they cannot be pinned. Name a skill from the studio library.";
-        throw new ToolError(422, `context_refs: ${contextRefText(r).slice(0, 80)} is not a skill in the studio library. ${note}`);
+        const note = "Skills only listed by Hermes have no content or version here, so they cannot be pinned. Name a skill from the studio library or one Hermes published with skills_publish.";
+        throw new ToolError(422, `context_refs: ${contextRefText(r).slice(0, 80)} is not a skill in the studio library or a published one. ${note}`);
       }
       if (r.version && r.version !== s.version) throw new ToolError(422, `context_refs: ${contextRefText(r).slice(0, 80)}: ${s.id} is vendored at version ${s.version} only`);
       out.push({
