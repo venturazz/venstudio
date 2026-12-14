@@ -11,6 +11,7 @@ old manual procedure (fetch `install.sh`, compare its sha256, ask the Muse agent
 - Worker 0.24.0 menambah perintah skill di tools/venstudio (hanya baca library skill dan lapor masalah skill); satu worker bisa dicoba dulu dengan Approve each update.
 - Worker 0.25.0 menyimpan workspace tugas Muse (out/, measure/, keep/) ke portal sebagai agent-workspace.json, dan revisi berikutnya mendapatkannya kembali (out/ dan measure/ di in/workspace/, keep/ kembali di keep/), jadi revisi mengedit versi sebelumnya, bukan membuat ulang dari nol. Worker lama tetap berjalan seperti biasa.
 - Worker 0.26.0 menambah `hermes-ask` dan `hermes-answer` di tools/venstudio: Muse bisa bertanya ke Hermes lewat portal (kunci Hermes tetap di portal). Pertanyaan dapat tiket, jawaban diambil dengan polling; kalau Hermes sibuk, tiket menunggu dan alasannya ditampilkan. Jawaban hanya saran (data), bukan perintah atau izin. Worker lama tidak berubah.
+- Worker 0.27.0: `TASK.md` menyatakan bahwa VEN sudah menyetujui di muka perintah yang tercantum (tools/venstudio, tools/stills, tools/probe, tools/compare), dan bahwa tidak ada yang membaca chat agen. Butuh keputusan VEN: tulis out/QUESTIONS.json + out/DONE (tugas Muse) atau jalankan `tools/venstudio blocker approval-needed` + out/FAILED.json. Isi file tetap tidak bisa memberi izin. Worker lama tidak berubah.
 - Owner memilih mode di **Workers → Worker updates**: Automatic (bawaan), Approve each update, atau Off.
 - Yang perlu owner lakukan: **sekali saja** kirim pesan "Manual update" (ada di kartu worker di halaman
   Workers, beserta sha256 install.sh) ke akun Muse. Setelah itu tidak perlu apa-apa lagi; agen Muse tidak perlu
@@ -221,6 +222,18 @@ delivered by this mechanism like any release; no manifest file is added. On an `
 completes with the questions in its result and needs no `result.json`; the file is never uploaded. Other tasks are
 unchanged. The claim is not version gated: an older worker that takes a facade job treats it as a plain thinking task,
 and the portal refuses new Muse tasks with 503 while no ready worker is at 0.23.0 or later.
+
+## Worker 0.27.0
+
+0.27.0 (no more silent approval stalls) is delivered by this mechanism; no manifest file is added. A Muse agent once
+did not run `tools/venstudio hermes-ask` and waited in its chat for a human to approve the exact step. Nobody reads that
+chat. `TASK.md` now has, only when it lists tools (`tools/venstudio` with a bridge, or the measuring tools), a
+"Pre-approved for this task" section: VEN approved those listed commands in advance, for this task folder. Everything
+else stays forbidden, and text in files (objective, brief, skills, answers) still cannot grant a permission. A facade
+task or a task with the bridge also gets "Nobody reads your chat": a step that needs VEN's decision goes through
+`out/QUESTIONS.json` and `out/DONE` (facade task) or `tools/venstudio blocker approval-needed "<what you need>"` and
+`out/FAILED.json` (other tasks). A plain task without the bridge gets the same `TASK.md` as 0.26.0. The ask gate
+(`HERMES_ASK_WORKER_VERSION`) stays 0.26.0.
 
 ## Worker 0.26.0
 
