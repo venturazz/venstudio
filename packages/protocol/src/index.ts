@@ -79,6 +79,8 @@ export type Capability =
    * which relays it server-side and stores the answer for the task to poll. Worker 0.26.0+.
    */
   | "hermes-ask"
+  | "muse-still"
+  | "muse-attach"
   /**
    * A style pack this worker installed (style-packs.json) and whose renderer probe passed here, at exactly this
    * version: `pack:<id>@<version>`. Worker 0.9.0+. The portal queues a render of a pack under this capability.
@@ -114,6 +116,8 @@ export const CAPABILITIES: readonly Capability[] = [
   "hermes-skills",
   "run-workspace",
   "hermes-ask",
+  "muse-still",
+  "muse-attach",
 ];
 
 /**
@@ -150,7 +154,7 @@ export interface EnrollResponse {
 }
 
 /** Latest worker release. Workers older than this are shown as out of date in the portal. */
-export const WORKER_VERSION = "0.27.1";
+export const WORKER_VERSION = "0.28.0";
 
 export interface ClaimRequest {
   capabilities: Capability[];

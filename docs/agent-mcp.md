@@ -11,6 +11,17 @@ Both check the same key and call the same functions (`apps/portal/lib/studio/age
 `startRun` with Muse producing the video, so the readiness checks, quality gates, Muse memory and review modes apply as
 for a person who clicked New Video.
 
+## One still and cross-session results (worker 0.28.0+)
+
+These generate-tier operations create dedicated tasks, never a production run. They do not grant render or filesystem access to a thinking task. Use a stable request_id and poll muse_task_wait on the returned child task_id. As with other tasks, reusing the request with different arguments is a conflict. A new capture requires a new request, not a reply.
+
+* `muse_capture_still` takes `{"request_id":"plaza-01","pack":"blocky-story","scene":"plaza"}`. This first preset is two figures, 540×960 JPEG, frame 6 at 4 fps, signed pack 0.1.2. Only workers advertising `muse-still` qualify: the agent-task flag, ffmpeg, preview and WebGL pack must be ready. No arbitrary browser, URL, HTML, command or video. Use the optional `task_id` to link this capture to an existing task of the same key.
+* To export a previous image, VEN authorizes the exact file and original task in the main Muse chat. On that task's worker, in the worker account, run `node "$VENSTUDIO_HOME/app/venstudio-worker.ts" approve-still --home "$VENSTUDIO_HOME" --task <original-task-uuid> --file <approved-local-image>`. This is a local action, not an instruction in a facade prompt. It stages a JPEG/PNG up to 8 MiB and prints its SHA-256. Delete the staged copy under `approved-stills/<uuid>/<digest>` to revoke future imports; this does not remove previously uploaded artifacts.
+* `muse_attach_artifact` takes `{"request_id":"import-01","task_id":"MU-0018","sha256":"<64 lowercase hex characters>"}`. The worker that handled the source task must advertise `muse-attach`. A digest alone cannot authorize access to a file. Both operations accept `wait_s` up to 120 seconds.
+* Fetch the child result's `artifacts[].url` with the same bearer key. Verify the SHA-256. `muse_task_status` and `muse_task_wait` on the parent expose up to 20 newest `linked_results` (child task_id, code, operation, status, artifacts, error). Parent status and original result stay intact; wait on the child for completion. There is no background scan of other chats or inference by timestamps.
+
+Smoke: set VENSTUDIO_CHROMIUM_PATH and run `node scripts/still-smoke.mjs /path/to/output.jpg` from repo root. It removes the test pack before importing so a rerender cannot masquerade as a successful import.
+
 ## What an agent cannot do
 
 There is no approve, publish or run cancel tool, and none is planned for the `generate` tier. A person approves and
@@ -33,7 +44,7 @@ below it may call.
 | Tier | May call |
 | --- | --- |
 | `read` | `list_channels`, `list_styles`, `run_status`, `run_result` (only runs this key started), `muse_capabilities`, `muse_task_status`, `muse_task_wait`, `muse_list_tasks` (only tasks this key made), `skills_published_list` |
-| `generate` | everything in `read`, plus `produce_video`, `steer_run`, `muse_ask`, `muse_create_task`, `muse_propose`, `muse_task_reply`, `muse_task_cancel` |
+| `generate` | everything in `read`, plus `produce_video`, `steer_run`, `muse_capture_still`, `muse_attach_artifact`, `muse_ask`, `muse_create_task`, `muse_propose`, `muse_task_reply`, `muse_task_cancel` |
 | `review` | everything in `generate`, plus `muse_review_run`, and a `review` task on a run through `muse_create_task` or `muse_ask` (`type: "review"` with a `run_id`) |
 | `repair` | the same as `review` for now. It is reserved for `muse_repair_job`, which is not built yet. |
 | `staff` | everything; `run_status`, `run_result`, `steer_run` and the `muse_task_*` tools work on any run and any task; `skills_publish` without the flag |

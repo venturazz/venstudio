@@ -58,6 +58,8 @@ function handlers(log: string[] = []): ToolHandlers {
     run_result: () => Promise.resolve({ value: { called: "run_result" }, images: [{ data: "AAAA", mimeType: "image/jpeg" }] }),
     steer_run: () => out("steer_run"),
     muse_capabilities: () => out("muse_capabilities"),
+    muse_capture_still: () => out("capture"),
+    muse_attach_artifact: () => out("attach"),
     muse_ask: () => out("muse_ask"),
     muse_create_task: () => out("muse_create_task"),
     muse_task_status: () => out("muse_task_status"),
@@ -76,9 +78,24 @@ function handlers(log: string[] = []): ToolHandlers {
 // --- registry and tiers
 
 const RUN_TOOLS = ["list_channels", "list_styles", "produce_video", "run_result", "run_status", "steer_run"];
+test("still tools require generation access and never accept paths, shell or unrelated tasks", async () => {
+  const log: string[] = [];
+  const box = createToolbox(handlers(log), ctx("generate"));
+  const capture = { request_id: "s1", pack: "blocky-story", scene: "plaza" };
+  const attach = { request_id: "a1", task_id: RUN, sha256: "a".repeat(64) };
+  await assert.rejects(createToolbox(handlers(), ctx("read")).call("muse_capture_still", capture), (e: unknown) => e instanceof ToolError && e.status === 403);
+  await box.call("muse_capture_still", capture);
+  await box.call("muse_attach_artifact", attach);
+  for (const args of [{...attach, path: "/tmp/x"}, {...attach, sha256: "bad"}, {...attach, task_id: null}])
+    await assert.rejects(box.call("muse_attach_artifact", args));
+  await assert.rejects(box.call("muse_capture_still", {...capture, command: "x"}));
+  await assert.rejects(box.call("muse_capture_still", {...capture, scene: "unknown"}));
+  assert.deepEqual(log, ["capture", "attach"]);
+});
+
 const MUSE_READ = ["muse_capabilities", "muse_task_status", "muse_task_wait", "muse_list_tasks"];
 const MUSE_REVIEW = ["muse_review_run", "muse_skill_issues"];
-const MUSE_GENERATE = ["muse_ask", "muse_create_task", "muse_task_reply", "muse_task_cancel", "muse_propose"];
+const MUSE_GENERATE = ["muse_capture_still", "muse_attach_artifact", "muse_ask", "muse_create_task", "muse_task_reply", "muse_task_cancel", "muse_propose"];
 const SKILL_TOOLS = ["skills_publish", "skills_published_list"];
 
 test("there is no approve, publish or run cancel tool; the only cancel is for a Muse task", () => {

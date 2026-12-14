@@ -623,6 +623,18 @@ grep -qF "## Your previous version" "$INBOX/$FACADE_JOB2/TASK.md" || fail "the r
 [ "$(q "SELECT count(*) FROM jobs WHERE payload->>'facadeTaskId' = '$FACADE_TASK'")" = "2" ] || fail "the task should have exactly two jobs"
 grep -qF "$FACADE_CODE" <<<"$(q "SELECT summary FROM muse_threads t JOIN muse_tasks m ON m.thread_id = t.id WHERE m.id = '$FACADE_TASK'")" || fail "the thread summary does not name the task"
 [ "$(q "SELECT count(*) FROM work_orders WHERE job_id IN ('$FACADE_JOB1','$FACADE_JOB2')")" = "0" ] || fail "a facade job is tied to a work order"
+# A second session exports a specific file; the original answer is not rewritten.
+STILL_SHA=$(node "$WORK/worker/app/venstudio-worker.ts" approve-still --home "$WORK/worker" --task "$FACADE_TASK" --file "$ARTIFACT_DIR/assets/$IMG_A/a.png")
+[ "$STILL_SHA" = "$(sha256sum "$ARTIFACT_DIR/assets/$IMG_A/a.png" | cut -d' ' -f1)" ] || fail "export digest mismatch"
+STILL_ARGS="{\"task_id\":\"$FACADE_CODE\",\"request_id\":\"e2e-attach\",\"sha256\":\"$STILL_SHA\"}"
+[ "$(muse_tool muse_attach_artifact "$STILL_ARGS")" = "200" ] || fail "attach failed: $(cat "$WORK/muse-tool.json")"
+LINKED_TASK=$(mt task_id)
+mt_wait "$LINKED_TASK" done
+[ "$(mt result.artifacts.0.sha256)" = "$STILL_SHA" ] || fail "uploaded image changed"
+curl -fsS -H "Authorization: Bearer $FACADE_KEY" "$APP_URL$(mt result.artifacts.0.url)" -o "$WORK/download.png"
+cmp "$WORK/download.png" "$ARTIFACT_DIR/assets/$IMG_A/a.png" || fail "download mismatch"
+[ "$(muse_tool muse_task_status "{\"task_id\":\"$FACADE_TASK\"}")" = "200" ] || fail "parent lookup failed"
+[ "$(mt linked_results.0.task_id)" = "$LINKED_TASK" ] && [ "$(mt result.summary)" = "The test card should be blue" ] || fail "parent link lost or answer rewritten"
 wait $MUSE_HOLD_PID || fail "the facade hold run exited non-zero"
 kill $NYX_PID 2>/dev/null || true
 
@@ -638,7 +650,7 @@ CANCEL_JOB=$(q "SELECT current_job_id FROM muse_tasks WHERE id = '$CANCEL_TASK'"
 [ "$(muse_tool muse_task_cancel "{\"task_id\":\"$CANCEL_TASK\"}")" = "200" ] && [ "$(mt cancel.outcome)" = "already_final" ] || fail "a second cancel is not already_final"
 [ "$(muse_tool muse_task_reply "{\"task_id\":\"$CANCEL_TASK\",\"request_id\":\"e2e-reply-2\",\"message\":\"go on\"}")" = "409" ] || fail "a reply on a cancelled task is not 409"
 [ "$(q "SELECT count(*) FROM jobs WHERE payload->>'facadeTaskId' = '$CANCEL_TASK'")" = "1" ] || fail "the refused reply made a job"
-[ "$(muse_tool muse_list_tasks '{}')" = "200" ] && [ "$(mt count)" = "2" ] || fail "muse_list_tasks: $(cat "$WORK/muse-tool.json")"
+[ "$(muse_tool muse_list_tasks '{}')" = "200" ] && [ "$(mt count)" = "3" ] || fail "muse_list_tasks: $(cat "$WORK/muse-tool.json")"
 
 # Migration 0033 and visibility of owner-created tasks. The owner's create, reply and cancel are server actions of the
 # Tasks page (no HTTP door), and the late Hermes answer needs a live Hermes, so neither can be driven from this script;
@@ -652,7 +664,7 @@ OWN_TASK=$(q "INSERT INTO muse_tasks (created_by_user, request_id, request_hash,
 q "INSERT INTO muse_task_events (task_id, kind) VALUES ('$OWN_TASK', 'task.hermes_continued')" >/dev/null 2>&1 || fail "muse_task_events refused task.hermes_continued after migration 0033"
 q "INSERT INTO muse_tasks (created_by_user, request_id, request_hash, type, objective, request, thread_id) VALUES ('$OWNER', 'e2e-owner-1', 'h', 'general', 'again', '{}', '$OWN_THREAD')" >/dev/null 2>&1 && fail "two owner tasks with the same (user, request_id)"
 [ "$(muse_tool muse_task_status "{\"task_id\":\"$OWN_TASK\"}")" = "404" ] || fail "a non-staff key can see an owner-created task: $(cat "$WORK/muse-tool.json")"
-[ "$(muse_tool muse_list_tasks '{}')" = "200" ] && [ "$(mt count)" = "2" ] || fail "muse_list_tasks shows an owner-created task to a non-staff key"
+[ "$(muse_tool muse_list_tasks '{}')" = "200" ] && [ "$(mt count)" = "3" ] || fail "muse_list_tasks shows an owner-created task to a non-staff key"
 q "DELETE FROM muse_tasks WHERE id = '$OWN_TASK'" >/dev/null
 q "DELETE FROM muse_threads WHERE id = '$OWN_THREAD'" >/dev/null
 

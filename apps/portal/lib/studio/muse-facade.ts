@@ -641,7 +641,37 @@ export function validateNoFacadeArgs(raw: unknown): Checked<Record<string, never
 // From a tool's arguments to the task it creates
 
 /** What a new facade task holds, whichever tool made it. */
+export type StillOperation =
+  | { kind: "capture"; pack: "blocky-story"; scene: "plaza"; parent?: string }
+  | { kind: "attach"; parent: string; sha256: string };
+
+export interface StillArgs extends TaskRef {
+  requestId: string;
+  waitSeconds: number;
+  sha256?: string;
+}
+
+export function validateStill(raw: unknown, attach: boolean): Checked<StillArgs> {
+  const a = isRecord(raw) ? raw : {};
+  const issues = unknownKeys(a, ["request_id", "task_id", "wait_s", ...(attach ? ["sha256"] : ["pack", "scene"])]);
+  const requestId = requestIdOf(a.request_id, issues);
+  const waitSeconds = waitOf(a.wait_s, issues, 0);
+  const ref = attach || a.task_id !== undefined ? taskRefOf(a, issues) : {};
+  if (attach) {
+    if (typeof a.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(a.sha256)) issues.push("Expected an approved SHA-256 digest");
+  } else if (a.pack !== "blocky-story" || a.scene !== "plaza") issues.push("Expected blocky-story / plaza");
+  return finish(issues, [], { requestId, waitSeconds, ...ref, ...(attach ? { sha256: String(a.sha256) } : {}) });
+}
+
+export function stillRequest(still: StillOperation): FacadeTaskRequest {
+  const capture = still.kind === "capture";
+  const req = base("general", capture ? "Capture one blocky-story plaza still (540×960)" : `Import approved image for ${still.parent}`);
+  return { ...req, still, capabilities: [capture ? "muse-still" : "muse-attach"],
+    permissions: { ...DEFAULT_PERMISSIONS, readRun: false, writeArtifacts: true } };
+}
+
 export interface FacadeTaskRequest {
+  still?: StillOperation;
   type: FacadeTaskType;
   objective: string;
   run?: RunRef;
@@ -1623,6 +1653,7 @@ export function readTaskRequest(raw: unknown, fallback: { type: FacadeTaskType; 
   const p = isRecord(r.permissions) ? r.permissions : {};
   const priority = r.priority === "low" || r.priority === "high" ? r.priority : "normal";
   return {
+    ...(isRecord(r.still) ? { still: r.still as StillOperation } : {}),
     type: asFacadeType(r.type ?? fallback.type),
     objective: typeof r.objective === "string" && r.objective ? r.objective : fallback.objective,
     ...(isRecord(r.run) ? { run: r.run as RunRef } : {}),

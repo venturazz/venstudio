@@ -314,6 +314,7 @@ export async function claimJob(workerId: string, capabilities: Capability[], job
           AND j.run_after <= now()
           AND j.capability = ANY(${capabilities}::text[])
           AND j.type = ANY(${types}::text[])
+          AND (j.capability <> 'muse-attach' OR j.preferred_worker_id = ${workerId})
           AND (
             j.preferred_worker_id IS NULL
             OR j.preferred_worker_id = ${workerId}

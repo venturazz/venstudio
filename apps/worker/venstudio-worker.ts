@@ -48,7 +48,7 @@ import type {
 } from "../../packages/protocol/src/index.ts";
 import type { TemplateProps } from "../render-remotion/src/props.ts";
 
-export const VERSION = "0.27.1";
+export const VERSION = "0.28.0";
 
 // ---------------------------------------------------------------------------
 // Config
@@ -342,6 +342,10 @@ export async function detectCapabilities(home?: string, onProbe: (name: string) 
   for (const c of packCapabilitiesFor(index, caps, probed, VERSION, html, envReady, needsGL && glIssue === null)) if (!caps.includes(c as Capability)) caps.push(c as Capability);
   // Agent skills (0.17.0+): skill:<id>@<version> for each installed skill, only where the Muse agent takes tasks.
   if (process.env.VENSTUDIO_AGENT_TASKS === "1") {
+    if (caps.includes("ffmpeg")) {
+      caps.push("muse-attach");
+      if (caps.includes("preview-frames") && caps.includes("pack:blocky-story@0.1.2")) caps.push("muse-still");
+    }
     onProbe("agent skills");
     for (const sk of await installedAgentSkills(home ?? defaultHome())) {
       const c = `skill:${sk.id}@${sk.version}` as Capability;
@@ -8913,11 +8917,109 @@ export async function sweepUnackedInbox(home: string, client: PortalClient, nowM
   return { looked, reported };
 }
 
+// Still operations are typed jobs. The agent inbox, shell and browser paths are never MCP inputs.
+const STILL_TASK = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
+const stillHash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+
+async function imageBytes(file: string) {
+  const st = await lstat(file);
+  if (!st.isFile() || st.size > 8 * 1024 * 1024) throw new NonRetryableError("Expected a regular image up to 8 MiB");
+  const bytes = await readFile(file);
+  const type = sniffMedia(bytes)?.ext;
+  if (bytes.length !== st.size || (type !== "png" && type !== "jpg")) throw new NonRetryableError("Expected PNG or JPEG");
+  return bytes;
+}
+
+// Decode a bounded sample from the actual uploaded bytes, not the page's drawing buffer.
+function checkStill(bytes: Buffer, capture: boolean) {
+  const decoded = spawnSync(ffmpegPath(), ["-v", "error", "-xerror", "-threads", "1", "-max_pixels", "16777216",
+    "-f", sniffMedia(bytes)?.ext === "png" ? "png_pipe" : "jpeg_pipe", "-i", "pipe:0", "-frames:v", "1",
+    "-vf", "scale=64:64", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"], { input: bytes, timeout: 8000, maxBuffer: 65536 });
+  const pixels = decoded.stdout;
+  if (decoded.status !== 0 || pixels?.length !== 64 * 64 * 3) throw new NonRetryableError("Image decode failed");
+  if (!capture) return;
+  const counts = new Map<number, number>();
+  for (let i = 0; i < pixels.length; i += 3) {
+    const rgb = pixels.readUIntBE(i, 3) & 0xf0f0f0;
+    counts.set(rgb, (counts.get(rgb) ?? 0) + 1);
+  }
+  if (Math.max(...counts.values()) >= 4096 * 0.9) throw new NonRetryableError("Blank plaza frame");
+}
+
+/** Local chat/owner only: copy precisely the approved bytes into a task-specific export slot. */
+export async function approveStill(home: string, parent: string, file: string) {
+  if (!STILL_TASK.test(parent)) throw new NonRetryableError("Use the original task UUID");
+  const bytes = await imageBytes(file);
+  checkStill(bytes, false);
+  const digest = stillHash(bytes);
+  const dir = path.join(home, "approved-stills", parent);
+  await mkdir(dir, { mode: 0o700, recursive: true });
+  const temp = await mkdtemp(path.join(dir, ".stage-"));
+  try {
+    await writeFile(path.join(temp, "image"), bytes, { mode: 0o600 });
+    await rename(path.join(temp, "image"), path.join(dir, digest));
+  } finally { await rm(temp, { recursive: true, force: true }); }
+  return digest;
+}
+
+export async function readApprovedStill(home: string, parent: string, digest: string) {
+  if (!STILL_TASK.test(parent) || !/^[a-f0-9]{64}$/.test(digest)) throw new NonRetryableError("Bad export reference");
+  const file = path.join(await realpath(home), "approved-stills", parent, digest);
+  if (await realpath(file).catch(() => null) !== file) throw new NonRetryableError("No approved image for this task and digest");
+  const bytes = await imageBytes(file);
+  if (stillHash(bytes) !== digest) throw new NonRetryableError("Approved image changed");
+  return bytes;
+}
+
+export async function stillOperation(ctx: JobContext) {
+  const p = ctx.job.payload;
+  const op = p.stillOperation;
+  if (!isRecord(op) || p.museStage !== "facade" || typeof p.facadeTaskId !== "string" || !STILL_TASK.test(p.facadeTaskId) || p.runId)
+    throw new NonRetryableError("Expected a standalone still task");
+  let bytes: Buffer;
+  let summary: string;
+  if (op.kind === "attach" && ctx.job.capability === "muse-attach" && typeof op.parent === "string" && typeof op.sha256 === "string") {
+    bytes = await readApprovedStill(ctx.home ?? defaultHome(), op.parent, op.sha256);
+    summary = `Imported approved image for ${op.parent} without rendering`;
+  } else if (op.kind === "capture" && ctx.job.capability === "muse-still" && op.pack === "blocky-story" && op.scene === "plaza") {
+    const dir = remotionDir(ctx.home);
+    const pack = (await installedHtmlPacks(dir)).packs.find(x => x.id === "blocky-story" && x.version === "0.1.2" && !x.designed);
+    const chrome = await findChromium(dir);
+    if (!pack || !chrome) throw new NonRetryableError("Missing blocky-story@0.1.2 or Chromium");
+    const issue = await webglUnavailableReason(dir);
+    if (issue) throw new NonRetryableError(issue);
+    const size = {width: 540, height: 960, fps: 4, totalFrames: 8};
+    const shot = {shotRef: "shot-01", assetId: "asset-shot-01", seconds: 2, motion: "zoom-in", beat: "two figures in the plaza"};
+    const frames: Buffer[] = [];
+    const result = await captureHtml({ chrome, root: pack.dir, inDir: null, ...size, cwd: ctx.workDir,
+      props: {...size, shots: [shot], captions: [{text: "Di alun-alun", start: 0, end: 2}]},
+      output: path.join(ctx.workDir, "unused.mp4"), burn: null, timeoutMs: 90000, signal: ctx.signal,
+      stills: {frames: [6], onStill: async (_i, _f, jpeg) => { frames.push(Buffer.from(jpeg)); }} });
+    if (frames.length !== 1 || result.violations.length || result.consoleErrors.length) throw new NonRetryableError("Plaza capture failed validation");
+    bytes = frames[0]!;
+    summary = "blocky-story@0.1.2 / plaza, two characters, 540×960, frame 6";
+  } else throw new NonRetryableError("Still operation does not match the job");
+  checkStill(bytes, op.kind === "capture");
+  const info = sniffMedia(bytes)!;
+  const name = `still.${info.ext}`;
+  const file = path.join(ctx.workDir, name);
+  await writeFile(file, bytes);
+  ctx.signal.throwIfAborted();
+  const image = await ctx.upload(`agent-${name}`, file, info.mime);
+  if (image.sha256 !== stillHash(bytes)) throw new NonRetryableError("Still upload digest mismatch");
+  const json = path.join(ctx.workDir, "result.json");
+  await writeFile(json, JSON.stringify({ summary, answer: `${summary}; SHA-256 ${image.sha256}`, confidence: "high",
+    artifacts: [name], verification: {passed: true, performed: ["Image decoded", "Upload SHA-256 matched"], notes: []} }));
+  const result = await ctx.upload("agent-result.json", json, "application/json");
+  return { files: [{name, ...image, mime: info.mime}], result: {name: "result.json", ...result} };
+}
+
 async function agentTaskHandler(ctx: JobContext): Promise<Record<string, unknown>> {
   const p = ctx.job.payload;
   if (process.env.VENSTUDIO_AGENT_TASKS !== "1") throw new NonRetryableError("Agent tasks are off on this worker (VENSTUDIO_AGENT_TASKS is not 1)");
   if (p.mode !== "hold") throw new NonRetryableError("agent-task only runs in hold mode");
   if (!UUID_RE.test(ctx.job.id)) throw new NonRetryableError("Bad job id");
+  if (p.stillOperation !== undefined) return stillOperation(ctx);
   const prompt = typeof p.prompt === "string" ? p.prompt.trim().slice(0, 1500) : "";
   if (!prompt) throw new NonRetryableError("agent-task needs a prompt");
   const startedAt = new Date();
@@ -10902,6 +11004,11 @@ export async function main(argv: string[]) {
       if (!flags.file) throw new Error("install-packs needs --file");
       const index = await installPacksIndex(home, await readFile(flags.file));
       log(`installed style packs: ${index.packs.map((p) => `${p.id}@${p.version}`).join(", ") || "none"} into ${stylePacksPath(home)}`);
+      return;
+    }
+    case "approve-still": {
+      if (!flags.task || !flags.file) throw new Error("approve-still needs --task <UUID> --file <approved image>");
+      console.log(await approveStill(home, flags.task, flags.file));
       return;
     }
     case "capture-html": {
