@@ -37,6 +37,8 @@ import {
   FACADE_TASK_TYPES,
   MAX_FACADE_WAIT_SECONDS,
   validateAskArgs,
+  validateStill,
+  type StillArgs,
   validateCancelArgs,
   validateCreateTaskArgs,
   validateListArgs,
@@ -131,6 +133,8 @@ export const TOOL_NAMES = [
   "run_result",
   "steer_run",
   "muse_capabilities",
+  "muse_capture_still",
+  "muse_attach_artifact",
   "muse_ask",
   "muse_create_task",
   "muse_task_status",
@@ -258,6 +262,18 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
     description:
       "The Muse agents (workers) the studio knows: status (online, busy, offline), version, capabilities, job types, environment probes, running tasks, and whether each accepts Muse tasks. Quota is reported as unknown. Read only.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "muse_capture_still", tier: "generate",
+    description: "Capture one 540×960 JPEG of two characters in the blocky-story plaza without a video. Optional task_id links this result to your original task. Poll muse_task_wait.",
+    inputSchema: { type: "object", additionalProperties: false, required: ["request_id", "pack", "scene"],
+      properties: { request_id: REQUEST_ID, task_id: TASK_ID, wait_s: WAIT_S, pack: { type: "string", enum: ["blocky-story"] }, scene: { type: "string", enum: ["plaza"] } } },
+  },
+  {
+    name: "muse_attach_artifact", tier: "generate",
+    description: "Import one JPEG/PNG explicitly staged with approve-still on the original Muse worker. Use the original task_id and approved sha256. Poll muse_task_wait; original task status includes linked_results.",
+    inputSchema: { type: "object", additionalProperties: false, required: ["request_id", "task_id", "sha256"],
+      properties: { request_id: REQUEST_ID, task_id: TASK_ID, wait_s: WAIT_S, sha256: { type: "string", pattern: "^[0-9a-f]{64}$" } } },
   },
   {
     name: "muse_ask",
@@ -651,6 +667,8 @@ export interface ToolHandlers {
   run_result(args: RunRefArgs, ctx: ToolContext): Promise<ToolOutput>;
   steer_run(args: SteerArgs, ctx: ToolContext): Promise<ToolOutput>;
   muse_capabilities(args: Record<string, never>, ctx: ToolContext): Promise<ToolOutput>;
+  muse_capture_still(args: StillArgs, ctx: ToolContext): Promise<ToolOutput>;
+  muse_attach_artifact(args: StillArgs, ctx: ToolContext): Promise<ToolOutput>;
   muse_ask(args: AskArgs, ctx: ToolContext): Promise<ToolOutput>;
   muse_create_task(args: CreateTaskArgs, ctx: ToolContext): Promise<ToolOutput>;
   muse_task_status(args: TaskRefArgs, ctx: ToolContext): Promise<ToolOutput>;
@@ -678,6 +696,8 @@ const VALIDATORS: Record<ToolName, (raw: unknown) => Checked<never>> = {
   run_result: validateResultArgs as (raw: unknown) => Checked<never>,
   steer_run: validateSteerArgs as (raw: unknown) => Checked<never>,
   muse_capabilities: validateNoFacadeArgs as (raw: unknown) => Checked<never>,
+  muse_capture_still: (raw: unknown) => validateStill(raw, false) as Checked<never>,
+  muse_attach_artifact: (raw: unknown) => validateStill(raw, true) as Checked<never>,
   muse_ask: validateAskArgs as (raw: unknown) => Checked<never>,
   muse_create_task: ((raw: unknown) => validateCreateTaskArgs(raw)) as (raw: unknown) => Checked<never>,
   muse_task_status: validateTaskRefArgs as (raw: unknown) => Checked<never>,

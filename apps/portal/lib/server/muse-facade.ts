@@ -18,6 +18,8 @@ import {
   answerDecisions,
   appendThreadSummary,
   askToTask,
+  stillRequest,
+  type StillArgs,
   asFacadeState,
   asFacadeType,
   buildFacadeContext,
@@ -435,10 +437,13 @@ async function startAttempt(task: TaskRecord, preferredWorkerId: string | null):
       deadline: task.deadlineAt,
       attempt: task.attempt,
     });
+    // A typed worker operation never goes into the agent inbox or a free-form prompt.
+    if (req.still) payload.stillOperation = req.still;
     // A reply (attempt 2 and later) starts from what the last finished attempt made (run workspace, worker 0.25.0),
     // and from nothing when that attempt kept no workspace: an older one is not the version being revised.
     const previous = task.attempt > 1 ? await taskWorkspaceOfLastFinished(task.id).catch(() => null) : null;
-    const jobId = await createJob({ type: "agent-task", payload: withWorkspaceRestore(payload, previous), priority: FACADE_JOB_PRIORITY[req.priority], preferredWorkerId, createdBy: null });
+    const jobId = await createJob({ type: "agent-task", payload: withWorkspaceRestore(payload, previous),
+      ...(req.still ? { capability: req.still.kind === "capture" ? "muse-still" as const : "muse-attach" as const } : {}), priority: FACADE_JOB_PRIORITY[req.priority], preferredWorkerId, createdBy: null });
     const attached = await sql.begin(async (tx) => {
       // Under the row lock this UPDATE takes, a cancel either landed first (no attach) or sees this job and stops it.
       const rows = await tx`
@@ -708,7 +713,15 @@ async function createFacadeTask(
     if (!thread || !canSeeRun(ctx.tier, ctx.keyId, thread.agentKeyId)) throw new ToolError(404, "No such thread for this key");
   }
   const refs = await resolveRefs(req.contextRefs, ctx);
-  const preferred = await workerIdByName(req.agent, true);
+  let preferred = await workerIdByName(req.agent, true);
+  if (req.still?.kind === "attach") {
+    const [source] = await db()`SELECT j.worker_id FROM muse_tasks t JOIN jobs j ON j.id = t.current_job_id
+      WHERE t.id = ${req.still.parent} AND t.agent_key_id = ${ctx.keyId}`;
+    preferred = source?.worker_id ? String(source.worker_id) : null;
+    const workers = (await facadeWorkers()).filter(w => w.id === preferred);
+    const reasons = museFacadeRefusals({ portalFlag: museFlagOn(), workers, capabilities: ["muse-attach"] });
+    if (!preferred || !workers.length || reasons.length) throw new ToolError(503, "Original worker unavailable for approved attachment", reasons);
+  }
 
   let created: TaskRecord;
   try {
@@ -795,14 +808,35 @@ async function museCapabilities(): Promise<ToolOutput> {
   };
 }
 
+async function stillTool(args: StillArgs, ctx: ToolContext): Promise<ToolOutput> {
+  const parent = args.taskId || args.taskCode ? await findTask(args, ctx) : null;
+  if (parent && parent.agentKeyId !== ctx.keyId) throw new ToolError(404, NOT_FOUND);
+  if (args.sha256) {
+    if (!parent) throw new ToolError(422, "A source task is required");
+    return createAndWait("muse_attach_artifact", stillRequest({kind: "attach", parent: parent.id, sha256: args.sha256}), args, ctx);
+  }
+  return createAndWait("muse_capture_still", stillRequest({kind: "capture", pack: "blocky-story", scene: "plaza", parent: parent?.id}), args, ctx);
+}
+
+// Read through the authorised parent. Preserve its original transcript and outcome.
+async function linkedView(task: TaskRecord, value: Record<string, unknown>) {
+  if (!task.agentKeyId) return value;
+  const children = await db()`SELECT id, code, status, request->'still'->>'kind' AS operation,
+      CASE WHEN status = 'done' THEN result->'artifacts' END AS artifacts, error
+    FROM muse_tasks WHERE agent_key_id = ${task.agentKeyId} AND request->'still'->>'parent' = ${task.id}
+    ORDER BY created_at DESC LIMIT 20`;
+  return children.length ? { ...value, linked_results: children.map(c => ({task_id: c.id, code: c.code,
+    operation: c.operation, status: c.status, artifacts: c.artifacts ?? [], error: c.error})) } : value;
+}
+
 async function taskStatus(args: TaskRef, ctx: ToolContext): Promise<ToolOutput> {
   const task = await findTask(args, ctx);
-  return { value: viewOf(await syncTask(task.id)) };
+  return { value: await linkedView(task, viewOf(await syncTask(task.id))) };
 }
 
 async function taskWait(args: WaitArgs, ctx: ToolContext): Promise<ToolOutput> {
   const task = await findTask(args, ctx);
-  const value = await waitView(task.id, args.waitSeconds);
+  const value = await linkedView(task, await waitView(task.id, args.waitSeconds));
   const settled = SETTLED_STATES.has(asFacadeState(value.status));
   return { value: settled ? value : { ...value, wait_ended: true, note: "The wait ended before the task settled. This is not a failure: call muse_task_wait again." } };
 }
@@ -829,6 +863,7 @@ interface Actor {
 async function taskReply(args: ReplyArgs, ctx: ToolContext, actor?: Actor): Promise<ToolOutput> {
   const sql = db();
   const found = await findTask(args, ctx);
+  if (found.request.still) throw new ToolError(409, "Still operations cannot be resumed by a message. Use a new explicit request.");
   const hash = replyHash(args);
   const replay = await priorReply(found.id, args.requestId, hash);
   if (replay) return replay;
@@ -953,6 +988,8 @@ async function listTasks(args: ListArgs, ctx: ToolContext): Promise<ToolOutput> 
 
 /** The ten muse_* handlers, merged into agentToolHandlers in server/agent-tools.ts. */
 export const facadeHandlers = {
+  muse_capture_still: stillTool,
+  muse_attach_artifact: stillTool,
   muse_capabilities: (_args: Record<string, never>, _ctx: ToolContext) => museCapabilities(),
   muse_ask: (args: AskArgs, ctx: ToolContext) => createAndWait("muse_ask", askToTask(args), args, ctx),
   muse_create_task: (args: CreateTaskArgs, ctx: ToolContext) => createAndWait("muse_create_task", createArgsToTask(args), args, ctx),
