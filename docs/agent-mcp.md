@@ -297,6 +297,17 @@ and Muse reads the answers in `THREAD.md`. The agent must never answer for VEN.
 `blocked` means the job is still running but Muse flagged something in its way. Tell VEN what the blocker is. The task
 goes on by itself when Muse reports its next step. A reply is only accepted on a blocked task once its job has ended.
 
+### Tasks the owner creates
+
+The owner can also give Muse a task from the portal: **Tasks** (`/tasks`) has an Ask Muse form, and `/tasks/<code>`
+shows the thread, events, Hermes asks, skills used, workspace snapshot and result, with a reply form for `needs_input`
+and a Cancel button. It is the same `muse_tasks` row, made by the same server function as `muse_create_task` (same
+validation, school-data guard, readiness 503 reasons and events), with `created_by_user` set instead of an agent key.
+Idempotency is per (user, `request_id`). **Visibility:** staff keys and the portal see every task; a non-staff key
+sees only its own tasks, and an owner-created task is a 404 to it, like any other key's task. `muse_list_tasks` from a
+staff key therefore also lists owner-created tasks. Owner create, reply and cancel are audited
+(`muse_task.create`, `muse_task.reply`, `muse_task.cancel`).
+
 ### Threads and context
 
 A new task starts a new thread unless `thread_id` names an earlier one. The thread holds the objective, a summary (one

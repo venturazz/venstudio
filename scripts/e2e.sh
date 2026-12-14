@@ -640,6 +640,22 @@ CANCEL_JOB=$(q "SELECT current_job_id FROM muse_tasks WHERE id = '$CANCEL_TASK'"
 [ "$(q "SELECT count(*) FROM jobs WHERE payload->>'facadeTaskId' = '$CANCEL_TASK'")" = "1" ] || fail "the refused reply made a job"
 [ "$(muse_tool muse_list_tasks '{}')" = "200" ] && [ "$(mt count)" = "2" ] || fail "muse_list_tasks: $(cat "$WORK/muse-tool.json")"
 
+# Migration 0033 and visibility of owner-created tasks. The owner's create, reply and cancel are server actions of the
+# Tasks page (no HTTP door), and the late Hermes answer needs a live Hermes, so neither can be driven from this script;
+# both are covered by the unit tests of lib/studio/muse-facade.ts and muse-tasks-view.ts. What is checked here: the
+# schema, and that a task with created_by_user and no agent key is invisible to a non-staff key (same 404 as any other
+# key's task).
+[ "$(q "SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'muse_tasks' AND column_name = 'created_by_user'")" = "1" ] || fail "column muse_tasks.created_by_user missing after migration 0033"
+[ "$(q "SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'hermes_asks' AND column_name = 'continued_at'")" = "1" ] || fail "column hermes_asks.continued_at missing after migration 0033"
+OWN_THREAD=$(q "INSERT INTO muse_threads (objective) VALUES ('e2e owner task') RETURNING id")
+OWN_TASK=$(q "INSERT INTO muse_tasks (created_by_user, request_id, request_hash, type, objective, request, thread_id) VALUES ('$OWNER', 'e2e-owner-1', 'h', 'general', 'e2e owner task', '{}', '$OWN_THREAD') RETURNING id")
+q "INSERT INTO muse_task_events (task_id, kind) VALUES ('$OWN_TASK', 'task.hermes_continued')" >/dev/null 2>&1 || fail "muse_task_events refused task.hermes_continued after migration 0033"
+q "INSERT INTO muse_tasks (created_by_user, request_id, request_hash, type, objective, request, thread_id) VALUES ('$OWNER', 'e2e-owner-1', 'h', 'general', 'again', '{}', '$OWN_THREAD')" >/dev/null 2>&1 && fail "two owner tasks with the same (user, request_id)"
+[ "$(muse_tool muse_task_status "{\"task_id\":\"$OWN_TASK\"}")" = "404" ] || fail "a non-staff key can see an owner-created task: $(cat "$WORK/muse-tool.json")"
+[ "$(muse_tool muse_list_tasks '{}')" = "200" ] && [ "$(mt count)" = "2" ] || fail "muse_list_tasks shows an owner-created task to a non-staff key"
+q "DELETE FROM muse_tasks WHERE id = '$OWN_TASK'" >/dev/null
+q "DELETE FROM muse_threads WHERE id = '$OWN_THREAD'" >/dev/null
+
 echo "== migration 0014: update signing key, settings and worker columns, additive only"
 for T in update_signing_keys worker_update_settings; do
   [ "$(q "SELECT to_regclass('public.$T') IS NOT NULL")" = "t" ] || fail "table $T missing after migration 0014"
