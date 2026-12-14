@@ -108,6 +108,17 @@ machine time, not authoring work.
 - Ask limits by task type (today 3 per job for every type), once the follow-on answers show how many a task needs.
 - Hermes publishing on every skill change by itself (a hook on its skills folder), so the gateway never falls behind.
 
+## The portal as a delegator, visibility, approval stalls (December 2026)
+
+- **The portal can delegate.** The owner gives Muse a task from `/tasks`, through the same server function Hermes uses
+  (`muse_create_task`). One task model, two doors; the row records who made it.
+- **Visibility.** Every Muse task is visible in the portal, with its events, asks, skills and workspace. Staff keys see
+  all tasks; a non-staff key sees only its own.
+- **Approval stalls.** A Muse agent waiting in its own chat for a human to approve a step is invisible to the studio.
+  Worker 0.27.0 states the pre-approval of the listed tools in `TASK.md` and tells the agent that nobody reads its chat.
+  The portal shows a quiet task with a hint, and cancel stays available. A late Hermes answer continues the task once
+  instead of leaving it done without the answer.
+
 ## Parked (do not build until the above has proven itself)
 
 - `apps/portal/lib/studio/agent-run.ts` (PR #56): unused. It repeats PR #55 with the old per-stage prompts.

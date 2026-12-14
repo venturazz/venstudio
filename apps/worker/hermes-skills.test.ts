@@ -20,8 +20,8 @@ type After = { after: (fn: () => Promise<void> | void) => void };
 
 const call = (tool: string, args: Record<string, unknown>) => ({ ok: true, call: { kind: "call", tool, args } });
 
-test("worker 0.24.0 or newer reports its version (0.26.1 now)", () => {
-  assert.equal(VERSION, "0.26.1");
+test("worker 0.24.0 or newer reports its version (0.27.1 now)", () => {
+  assert.equal(VERSION, "0.27.1");
 });
 
 test("hermes-search-skills: words become the query, --limit is 1 to 20", () => {

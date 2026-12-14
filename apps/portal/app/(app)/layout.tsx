@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Clapperboard, Cpu, FolderOpen, Inbox, LayoutDashboard, ListVideo, LogOut, Settings, Sparkles, Tv } from "lucide-react";
+import { Clapperboard, Cpu, FolderOpen, Inbox, LayoutDashboard, ListChecks, ListVideo, LogOut, Settings, Sparkles, Tv } from "lucide-react";
 import { requireUser } from "@/lib/server/auth.ts";
 import { BottomNav, SideNav, type NavItem } from "@/components/client.tsx";
 import { countOpenReviews } from "@/lib/server/reviews.ts";
@@ -18,6 +18,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     { href: "/", label: "Overview", icon: <LayoutDashboard className={icon} aria-hidden /> },
     { href: "/review", label: "Review", icon: <Inbox className={icon} aria-hidden />, badge: open },
     { href: "/studio", label: "Studio", icon: <Sparkles className={icon} aria-hidden /> },
+    { href: "/tasks", label: "Tasks", icon: <ListChecks className={icon} aria-hidden /> },
     { href: "/assets", label: "Assets", icon: <FolderOpen className={icon} aria-hidden /> },
     { href: "/channels", label: "Channels", icon: <Tv className={icon} aria-hidden /> },
     { href: "/jobs", label: "Jobs", icon: <ListVideo className={icon} aria-hidden /> },

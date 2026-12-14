@@ -150,7 +150,7 @@ export interface EnrollResponse {
 }
 
 /** Latest worker release. Workers older than this are shown as out of date in the portal. */
-export const WORKER_VERSION = "0.26.1";
+export const WORKER_VERSION = "0.27.1";
 
 export interface ClaimRequest {
   capabilities: Capability[];

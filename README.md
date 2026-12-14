@@ -105,6 +105,9 @@ Approve each update, or Off). Older workers need one manual update first: see `d
   Publishing checks these notes. Reference videos can be analyzed for cuts, pacing, hook timing and loudness; they
   can never appear in a published video.
 - Design and sources: [docs/research/03-production-styles-and-muse-capabilities.md](docs/research/03-production-styles-and-muse-capabilities.md).
+- **Tasks** (`/tasks`): every task Muse has, from Hermes or from you. Ask Muse from the form, open a task
+  (`/tasks/<code>`) to see its thread, events and result, answer its questions or cancel it. See
+  [docs/agent-mcp.md](docs/agent-mcp.md).
 
 ## Agent access
 

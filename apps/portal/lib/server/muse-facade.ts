@@ -25,6 +25,7 @@ import {
   cancelOutcome,
   contextRefText,
   createArgsToTask,
+  decideAutoContinue,
   decideReplyIdempotency,
   decideTaskIdempotency,
   deriveFacadeStatus,
@@ -34,7 +35,9 @@ import {
   facadeTaskTier,
   facadePayload,
   facadeRunScope,
+  hermesContinueReply,
   isFacadePayload,
+  lateAsksOf,
   likePrefix,
   MAX_FACADE_WAIT_SECONDS,
   mergeDecisions,
@@ -54,8 +57,13 @@ import {
   TERMINAL_STATES,
   taskView,
   transitionEvents,
+  validateCancelArgs,
+  validateCreateTaskArgs,
+  validateReplyArgs,
   waitForFacade,
   type AskArgs,
+  type AskFact,
+  type AutoContinueSkip,
   type CancelArgs,
   type ContextRef,
   type CreateTaskArgs,
@@ -69,6 +77,8 @@ import {
   type FacadeTaskRow,
   type FacadeTaskType,
   type FacadeWorkerFacts,
+  type HermesAskState,
+  type LateAsk,
   type ListArgs,
   type ProposeArgs,
   type ReplyArgs,
@@ -92,6 +102,16 @@ import {
  * (facadeJobFinished from the job finish hook); a change is written to the task row and recorded in muse_task_events
  * when it is observed, not at the exact moment it happened. muse_task_reply appends VEN's answers to the thread and
  * starts the next attempt as a new job.
+ *
+ * The owner's door (migration 0033): a person in the portal creates, answers and cancels a task through the SAME
+ * functions the agent tools use (createFacadeTask, taskReply, taskCancel), so validation, idempotency, the context bundle,
+ * the readiness 503 and the events are one code path. An owner task has created_by_user instead of agent_key_id, so it
+ * matches no agent key: staff keys and the portal see it, a non-staff key gets the same 404 as for any task not its own.
+ * The owner acts as a staff context (OWNER_CONTEXT) and each owner action is audited with the user.
+ *
+ * Hermes answering late: a job that ends while a hermes-ask is still open leaves its task needs_input ("waiting for
+ * Hermes's answer to HA-xxxx") instead of done. When the answer arrives, continueAfterHermes starts the follow-up attempt
+ * through the reply path, at most once per ask (decideAutoContinue), never for a cancelled task, and records it.
  *
  * Nothing here touches pipeline_runs or pipeline_stages: a facade task reads a run, it never changes one.
  */
@@ -120,6 +140,7 @@ interface TaskRecord extends FacadeTaskRow {
   requestHash: string;
   request: FacadeTaskRequest;
   deadlineAt: string | null;
+  createdByUser: string | null;
 }
 
 function toTask(r: Record<string, unknown>): TaskRecord {
@@ -146,6 +167,7 @@ function toTask(r: Record<string, unknown>): TaskRecord {
     requestHash: String(r.request_hash ?? ""),
     request: readTaskRequest(r.request, { type, objective }),
     deadlineAt: r.deadline_at instanceof Date ? r.deadline_at.toISOString() : null,
+    createdByUser: (r.created_by_user as string | null) ?? null,
   };
 }
 
@@ -448,6 +470,18 @@ async function startAttempt(task: TaskRecord, preferredWorkerId: string | null):
 // ---------------------------------------------------------------------------------------------------------------
 // Status
 
+/** The asks to Hermes a job made, as lateAsksOf reads them. */
+async function asksOfJob(jobId: string): Promise<AskFact[]> {
+  const rows = await db()`SELECT ticket, status, error, answered_at, continued_at FROM hermes_asks WHERE job_id = ${jobId} ORDER BY created_at`;
+  return rows.map((r) => ({
+    ticket: String(r.ticket),
+    status: String(r.status) as HermesAskState,
+    error: (r.error as string | null) ?? null,
+    resolvedAt: r.answered_at ? new Date(r.answered_at as string | Date) : null,
+    continuedAt: r.continued_at ? new Date(r.continued_at as string | Date) : null,
+  }));
+}
+
 /** The answer of a finished job: result.json read back and normalised, with the job's other files as artifacts. */
 async function readResult(jobId: string, type: FacadeTaskType, required: boolean): Promise<FacadeResult | null> {
   const rows = await db()`SELECT id, name, sha256, storage_path FROM artifacts WHERE job_id = ${jobId} ORDER BY created_at`;
@@ -496,7 +530,7 @@ export async function syncTask(taskId: string): Promise<{ task: TaskRecord; view
     task = { ...task, currentJobId: jobId };
   }
 
-  const [j] = await sql`SELECT status, progress, message, error, cancel_requested, result FROM jobs WHERE id = ${jobId}`;
+  const [j] = await sql`SELECT status, progress, message, error, cancel_requested, result, finished_at FROM jobs WHERE id = ${jobId}`;
   if (!j) return { task, view: plain() };
   // Only the events the status needs, newest first then put back in order: blockers and progress steps can come late in
   // a long job, after hundreds of other events. "TASK.md written" comes early, so it is checked on its own.
@@ -520,7 +554,14 @@ export async function syncTask(taskId: string): Promise<{ task: TaskRecord; view
     supersededBy: null,
     result: j.result ?? null,
   };
-  const view = deriveFacadeStatus({ task: { status: task.status, cancelRequested: task.cancelRequested }, job: facts, events, taskWritten });
+  // Asks to Hermes still open when the job ended keep a succeeded job from being done.
+  const lateAsks = facts.status === "succeeded" ? lateAsksOf(await asksOfJob(jobId), j.finished_at ? new Date(j.finished_at as string | Date) : null) : [];
+  const view = deriveFacadeStatus({ task: { status: task.status, cancelRequested: task.cancelRequested }, job: facts, events, taskWritten, lateAsks });
+  if (view.status === task.status && view.status === "needs_input" && (view.error ?? null) !== task.error && lateAsks.length > 0) {
+    // Still waiting, but the ask failed (or the failure was cleared): the error shown with the task follows the ask.
+    await sql`UPDATE muse_tasks SET error = ${view.error ?? null}, updated_at = now() WHERE id = ${task.id} AND status = 'needs_input'`;
+    return { task: { ...task, error: view.error ?? null }, view };
+  }
   if (view.status === task.status || view.status === "superseded") return { task, view };
 
   const next = view.status;
@@ -529,7 +570,7 @@ export async function syncTask(taskId: string): Promise<{ task: TaskRecord; view
   let questions: ReturnType<typeof parseQuestions> = [];
   if (next === "done" || next === "needs_input") result = await readResult(jobId, task.type, next === "done");
   if (next === "needs_input") questions = parseQuestions(isRecord(facts.result) ? facts.result.questions : null);
-  const error = next === "failed" || next === "timed_out" ? (facts.error ?? view.message) : null;
+  const error = next === "failed" || next === "timed_out" ? (facts.error ?? view.message) : (view.error ?? null);
   if (next === "done" && result) {
     // The skill versions this task read, plus the ones it was pinned to by a skill: reference. Only when there are any.
     const pinned = (await loadThread(task.threadId)).refs.flatMap((r) => (r.skill ? [r.skill] : []));
@@ -587,7 +628,11 @@ export async function facadeJobFinished(jobId: string): Promise<void> {
     if (!j || !isFacadePayload(payload)) return;
     const taskId = String((payload as Record<string, unknown>).facadeTaskId);
     const [t] = await db()`SELECT id FROM muse_tasks WHERE id = ${taskId}`;
-    if (t) await syncTask(taskId);
+    if (t) {
+      await syncTask(taskId);
+      // An answer that came in before the task was seen waiting still starts the follow-up.
+      await continueAfterHermes(jobId);
+    }
   } catch (err) {
     console.error("Muse task finish hook failed", jobId, errorText(err));
   }
@@ -621,8 +666,16 @@ async function replayOrConflict(prior: TaskRecord, hash: string): Promise<{ task
   return { task: prior, replayed: true };
 }
 
-async function priorTask(keyId: string, requestId: string): Promise<TaskRecord | null> {
-  const [r] = await db()`SELECT * FROM muse_tasks WHERE agent_key_id = ${keyId} AND request_id = ${requestId}`;
+/** Who makes a task: an agent key (the default) or a person in the portal. */
+interface Creator {
+  userId: string | null;
+}
+const KEY_CREATOR: Creator = { userId: null };
+
+async function priorTask(keyId: string, requestId: string, creator: Creator): Promise<TaskRecord | null> {
+  const [r] = creator.userId
+    ? await db()`SELECT * FROM muse_tasks WHERE created_by_user = ${creator.userId} AND request_id = ${requestId}`
+    : await db()`SELECT * FROM muse_tasks WHERE agent_key_id = ${keyId} AND request_id = ${requestId}`;
   return r ? toTask(r) : null;
 }
 
@@ -631,12 +684,19 @@ async function priorTask(keyId: string, requestId: string): Promise<TaskRecord |
  * when Muse is not ready now); a different request is a 409. Muse not ready is a 503 with the reasons, before anything
  * is written.
  */
-async function createFacadeTask(tool: string, req: FacadeTaskRequest, requestId: string, canonical: Record<string, unknown>, ctx: ToolContext): Promise<{ task: TaskRecord; replayed: boolean }> {
+async function createFacadeTask(
+  tool: string,
+  req: FacadeTaskRequest,
+  requestId: string,
+  canonical: Record<string, unknown>,
+  ctx: ToolContext,
+  creator: Creator = KEY_CREATOR,
+): Promise<{ task: TaskRecord; replayed: boolean }> {
   // A review of a named run is the review tier's, through any tool; the toolbox only checked the tool's own tier.
   const needed = facadeTaskTier(req);
   if (!can(ctx.tier, needed)) throw new ToolError(403, `A review task on a run needs a ${needed} key; this key is ${ctx.tier}. Leave out run_id, or use a ${needed} key.`);
   const hash = requestHash(canonical);
-  const prior = await priorTask(ctx.keyId, requestId);
+  const prior = await priorTask(ctx.keyId, requestId, creator);
   if (prior) return replayOrConflict(prior, hash);
 
   await refuseUnlessReady(req.capabilities);
@@ -657,18 +717,26 @@ async function createFacadeTask(tool: string, req: FacadeTaskRequest, requestId:
       if (!threadId) {
         const [th] = await tx`
           INSERT INTO muse_threads (agent_key_id, objective, permissions)
-          VALUES (${ctx.keyId}, ${req.objective}, ${JSON.stringify(req.permissions)}::text::jsonb)
+          VALUES (${creator.userId ? null : ctx.keyId}, ${req.objective}, ${JSON.stringify(req.permissions)}::text::jsonb)
           RETURNING id
         `;
         threadId = String(th!.id);
       }
-      const [t] = await tx`
-        INSERT INTO muse_tasks (agent_key_id, request_id, request_hash, type, objective, request, run_id, thread_id, deadline_at)
-        VALUES (${ctx.keyId}, ${requestId}, ${hash}, ${req.type}, ${req.objective}, ${JSON.stringify(req)}::text::jsonb,
-          ${run?.id ?? null}::uuid, ${threadId}, ${req.deadlineAt ?? null}::timestamptz)
-        ON CONFLICT (agent_key_id, request_id) DO NOTHING
-        RETURNING *
-      `;
+      const [t] = creator.userId
+        ? await tx`
+            INSERT INTO muse_tasks (agent_key_id, created_by_user, request_id, request_hash, type, objective, request, run_id, thread_id, deadline_at)
+            VALUES (NULL, ${creator.userId}::uuid, ${requestId}, ${hash}, ${req.type}, ${req.objective}, ${JSON.stringify(req)}::text::jsonb,
+              ${run?.id ?? null}::uuid, ${threadId}, ${req.deadlineAt ?? null}::timestamptz)
+            ON CONFLICT (created_by_user, request_id) WHERE created_by_user IS NOT NULL DO NOTHING
+            RETURNING *
+          `
+        : await tx`
+            INSERT INTO muse_tasks (agent_key_id, request_id, request_hash, type, objective, request, run_id, thread_id, deadline_at)
+            VALUES (${ctx.keyId}, ${requestId}, ${hash}, ${req.type}, ${req.objective}, ${JSON.stringify(req)}::text::jsonb,
+              ${run?.id ?? null}::uuid, ${threadId}, ${req.deadlineAt ?? null}::timestamptz)
+            ON CONFLICT (agent_key_id, request_id) DO NOTHING
+            RETURNING *
+          `;
       if (!t) throw new RaceLost();
       if (refs.length > 0) {
         await tx`UPDATE muse_threads SET refs = ${JSON.stringify(mergeRefs(thread?.refs ?? [], refs))}::text::jsonb, updated_at = now() WHERE id = ${threadId}`;
@@ -678,14 +746,16 @@ async function createFacadeTask(tool: string, req: FacadeTaskRequest, requestId:
     });
   } catch (err) {
     if (!(err instanceof RaceLost)) throw err;
-    const winner = await priorTask(ctx.keyId, requestId);
+    const winner = await priorTask(ctx.keyId, requestId, creator);
     if (!winner) throw new ToolError(409, "This request_id is being used by a call that is still running; try again in a moment.");
     return replayOrConflict(winner, hash);
   }
   await startAttempt(created, preferred);
-  await audit({ userId: null, action: `agent.${tool}`, target: created.id, detail: { agentKeyId: ctx.keyId, keyName: ctx.keyName, code: created.code, type: created.type, runId: created.runId } }).catch((err) =>
-    console.error("audit failed", errorText(err)),
-  );
+  await audit(
+    creator.userId
+      ? { userId: creator.userId, action: "muse_task.create", target: created.id, detail: { code: created.code, type: created.type, runId: created.runId } }
+      : { userId: null, action: `agent.${tool}`, target: created.id, detail: { agentKeyId: ctx.keyId, keyName: ctx.keyName, code: created.code, type: created.type, runId: created.runId } },
+  ).catch((err) => console.error("audit failed", errorText(err)));
   return { task: created, replayed: false };
 }
 
@@ -750,7 +820,13 @@ async function priorReply(taskId: string, requestId: string, hash: string): Prom
   return null;
 }
 
-async function taskReply(args: ReplyArgs, ctx: ToolContext): Promise<ToolOutput> {
+/** Who sent a reply or a cancel when it is not an agent key: the owner (userId) or the portal itself (Hermes's late answer). */
+interface Actor {
+  userId: string | null;
+  action: string;
+}
+
+async function taskReply(args: ReplyArgs, ctx: ToolContext, actor?: Actor): Promise<ToolOutput> {
   const sql = db();
   const found = await findTask(args, ctx);
   const hash = replyHash(args);
@@ -795,9 +871,11 @@ async function taskReply(args: ReplyArgs, ctx: ToolContext): Promise<ToolOutput>
   const preferred = await workerIdByName(claimed.request.agent, false);
   const jobId = await startAttempt(claimed, preferred);
   if (jobId && oldJobId) await appendEvent(task.id, "task.superseded", oldJobId, { from: oldJobId, to: jobId, reason: "reply" });
-  await audit({ userId: null, action: "agent.muse_task_reply", target: task.id, detail: { agentKeyId: ctx.keyId, keyName: ctx.keyName, code: task.code, attempt: claimed.attempt } }).catch((err) =>
-    console.error("audit failed", errorText(err)),
-  );
+  await audit(
+    actor
+      ? { userId: actor.userId, action: actor.action, target: task.id, detail: { code: task.code, attempt: claimed.attempt } }
+      : { userId: null, action: "agent.muse_task_reply", target: task.id, detail: { agentKeyId: ctx.keyId, keyName: ctx.keyName, code: task.code, attempt: claimed.attempt } },
+  ).catch((err) => console.error("audit failed", errorText(err)));
   return { value: { ...viewOf(await syncTask(task.id)), replayed: false } };
 }
 
@@ -807,7 +885,7 @@ async function taskReply(args: ReplyArgs, ctx: ToolContext): Promise<ToolOutput>
  * job left to stop is cancelled in that same statement; a queued or running job is cancelled after it (cancelJob: a
  * queued job at once, a running one at its next heartbeat), and a job attached later is refused by the attach guard.
  */
-async function taskCancel(args: CancelArgs, ctx: ToolContext): Promise<ToolOutput> {
+async function taskCancel(args: CancelArgs, ctx: ToolContext, actor?: Actor): Promise<ToolOutput> {
   const sql = db();
   const found = await findTask(args, ctx);
   const before = await syncTask(found.id);
@@ -838,9 +916,11 @@ async function taskCancel(args: CancelArgs, ctx: ToolContext): Promise<ToolOutpu
   }
   if (plan.stopJob && plan.jobId) await cancelJob(plan.jobId);
   const after = await syncTask(found.id);
-  await audit({ userId: null, action: "agent.muse_task_cancel", target: found.id, detail: { agentKeyId: ctx.keyId, keyName: ctx.keyName, code: found.code, outcome: after.view.status, reason } }).catch((err) =>
-    console.error("audit failed", errorText(err)),
-  );
+  await audit(
+    actor
+      ? { userId: actor.userId, action: actor.action, target: found.id, detail: { code: found.code, outcome: after.view.status, reason } }
+      : { userId: null, action: "agent.muse_task_cancel", target: found.id, detail: { agentKeyId: ctx.keyId, keyName: ctx.keyName, code: found.code, outcome: after.view.status, reason } },
+  ).catch((err) => console.error("audit failed", errorText(err)));
   const cancelled = after.view.status === "cancelled";
   return {
     value: {
@@ -884,6 +964,95 @@ export const facadeHandlers = {
   muse_review_run: (args: ReviewRunArgs, ctx: ToolContext) => createAndWait("muse_review_run", reviewRunToTask(args), args, ctx),
   muse_propose: (args: ProposeArgs, ctx: ToolContext) => createAndWait("muse_propose", proposeToTask(args), args, ctx),
 };
+
+// ---------------------------------------------------------------------------------------------------------------
+// The owner's door and Hermes's late answers
+
+/**
+ * The context an owner action runs in: staff, so the owner sees every task and run, with no key behind it. The key id is
+ * empty on purpose: an owner task is stored with created_by_user and never with an agent key.
+ */
+const OWNER_CONTEXT: ToolContext = { keyId: "", keyName: "portal owner", tier: "staff", inlineImages: false };
+
+function refuseInput(issues: readonly string[]): never {
+  throw new ToolError(422, issues.join("; "), [...issues]);
+}
+
+/**
+ * The owner creates a task from the portal. Same function as muse_create_task, so the same validation (including the
+ * school-data guard on every text), idempotency on (user, request_id), readiness 503 and context bundle. `raw` has the
+ * muse_create_task fields (request_id, type, objective, ...). Returns the task handle as the tools do.
+ */
+export async function ownerCreateTask(userId: string, raw: unknown): Promise<Record<string, unknown>> {
+  const checked = validateCreateTaskArgs(raw);
+  if (!checked.ok) refuseInput(checked.issues);
+  const args = checked.value;
+  const { task, replayed } = await createFacadeTask("muse_create_task", createArgsToTask(args), args.requestId, canonicalRequest("muse_create_task", args), OWNER_CONTEXT, { userId });
+  return { ...(await waitView(task.id, 0)), replayed };
+}
+
+/** The owner answers a task that waits for input: the muse_task_reply path, with the owner as the sender. */
+export async function ownerReplyTask(userId: string, raw: unknown): Promise<Record<string, unknown>> {
+  const checked = validateReplyArgs(raw);
+  if (!checked.ok) refuseInput(checked.issues);
+  return (await taskReply(checked.value, OWNER_CONTEXT, { userId, action: "muse_task.reply" })).value as Record<string, unknown>;
+}
+
+/** The owner cancels a task: the muse_task_cancel path, with the owner as the sender. */
+export async function ownerCancelTask(userId: string, raw: unknown): Promise<Record<string, unknown>> {
+  const checked = validateCancelArgs(raw);
+  if (!checked.ok) refuseInput(checked.issues);
+  return (await taskCancel(checked.value, OWNER_CONTEXT, { userId, action: "muse_task.cancel" })).value as Record<string, unknown>;
+}
+
+/** The task a code names, with its status brought up to date: the owner's reads start here. */
+export async function ownerSyncTask(taskId: string): Promise<{ task: TaskRecord; view: FacadeStatusView }> {
+  return syncTask(taskId);
+}
+
+export type { TaskRecord };
+
+/**
+ * Hermes answered an ask (or a job ended): if the task waits for exactly this, start the follow-up attempt through the
+ * reply path. Returns "continued" or why not. Never throws. The decision is decideAutoContinue; the reply request_id is
+ * built from the tickets, so even two racing calls send one reply (the second replays or is refused as the task moved).
+ */
+export async function continueAfterHermes(jobId: string, ticket?: string): Promise<"continued" | AutoContinueSkip | "job_running" | "failed_to_start"> {
+  try {
+    const sql = db();
+    const [j] = await sql`SELECT status, payload FROM jobs WHERE id = ${jobId}`;
+    if (!j || !isFacadePayload(j.payload)) return "no_task";
+    if (!FINAL_JOB.has(String(j.status))) return "job_running";
+    const taskId = String((j.payload as Record<string, unknown>).facadeTaskId);
+    const [row] = await sql`SELECT id FROM muse_tasks WHERE id = ${taskId}`;
+    if (!row) return "no_task";
+    // Bring the task up to date first: it may be waiting only now.
+    const { task } = await syncTask(taskId);
+    const [fin] = await sql`SELECT finished_at FROM jobs WHERE id = ${jobId}`;
+    const late: LateAsk[] = lateAsksOf(await asksOfJob(jobId), fin?.finished_at ? new Date(fin.finished_at as string | Date) : null);
+    const decision = decideAutoContinue({ task: { status: task.status, cancelRequested: task.cancelRequested, currentJobId: task.currentJobId, questionCount: Array.isArray(task.questions) ? task.questions.length : 0 }, jobId, ...(ticket ? { ticket } : {}), late });
+    if (decision.action === "skip") return decision.reason;
+
+    const asks = await sql`SELECT ticket, question, answer FROM hermes_asks WHERE job_id = ${jobId} AND ticket = ANY(${decision.tickets}::text[]) ORDER BY created_at`;
+    const reply = hermesContinueReply(asks.map((a) => ({ ticket: String(a.ticket), question: String(a.question), answer: String(a.answer ?? "") })));
+    try {
+      const out = await taskReply({ taskId: task.id, requestId: reply.requestId, message: reply.message, answers: reply.answers }, OWNER_CONTEXT, { userId: null, action: "muse_task.hermes_continue" });
+      const attempt = isRecord(out.value) ? Number(out.value.attempt ?? 0) : 0;
+      // Only the call that marks the asks records the event: a racing call that got a replay marks nothing.
+      const marked = await sql`UPDATE hermes_asks SET continued_at = now() WHERE job_id = ${jobId} AND ticket = ANY(${decision.tickets}::text[]) AND continued_at IS NULL RETURNING ticket`;
+      if (marked.length > 0) await appendEvent(task.id, "task.hermes_continued", jobId, { ok: true, tickets: decision.tickets, attempt });
+      return "continued";
+    } catch (err) {
+      // Not ready, or the task moved: it stays needs_input and VEN can reply by hand. The event says why.
+      const error = err instanceof ToolError ? err.message : errorText(err);
+      await appendEvent(task.id, "task.hermes_continued", jobId, { ok: false, tickets: decision.tickets, error: error.slice(0, 300) });
+      return "failed_to_start";
+    }
+  } catch (err) {
+    console.error("Hermes follow-up failed", jobId, errorText(err));
+    return "failed_to_start";
+  }
+}
 
 // ---------------------------------------------------------------------------------------------------------------
 // Artifacts for the agent door
