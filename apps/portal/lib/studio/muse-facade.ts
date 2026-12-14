@@ -77,6 +77,8 @@ export const FACADE_EVENT_KINDS = [
   // Muse asks Hermes (worker 0.26.0, migration 0032): the ask and its outcome, on the task thread.
   "task.hermes_asked",
   "task.hermes_answered",
+  // Hermes answered after the Muse job ended and the portal started the follow-up attempt (migration 0033).
+  "task.hermes_continued",
 ] as const;
 export type FacadeEventKind = (typeof FACADE_EVENT_KINDS)[number];
 
@@ -774,6 +776,8 @@ export interface FacadeJobFacts {
 }
 export interface FacadeStatusInput {
   task: { status: FacadeState; cancelRequested: boolean; hasQuestions?: boolean };
+  /** The asks to Hermes that were still open when the job ended (see lateAsksOf). Only read for a job that succeeded. */
+  lateAsks?: readonly LateAsk[];
   /** The task's current job, after the server followed any supersededBy link; null when it has none. */
   job: FacadeJobFacts | null;
   /** The job's events, oldest first. The server may pass only the newest ones that matter (FACADE_EVENT_PREFIXES). */
@@ -784,6 +788,104 @@ export interface FacadeStatusInput {
 export interface FacadeStatusView {
   status: FacadeState;
   message: string;
+  /** Set only when a Hermes ask failed while the task waits for VEN: the task stays needs_input and shows this. */
+  error?: string;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Muse asked Hermes and the job ended before the answer came (migration 0033)
+
+export type HermesAskState = "queued" | "asking" | "answered" | "failed";
+
+/** One ask of a job, as the server reads it: when it was settled and whether a follow-up attempt was started for it. */
+export interface AskFact {
+  ticket: string;
+  status: HermesAskState;
+  error: string | null;
+  /** answered_at: set when the ask was answered or failed. */
+  resolvedAt: Date | null;
+  continuedAt: Date | null;
+}
+export interface LateAsk {
+  ticket: string;
+  status: HermesAskState;
+  error: string | null;
+  continued: boolean;
+}
+
+/**
+ * The asks Muse could not have used: still open when the job ended, or settled after it. An ask answered before the
+ * job ended was available to Muse through hermes-answer, so it is Muse's to use, not a reason to run again. Pure.
+ */
+export function lateAsksOf(asks: readonly AskFact[], jobFinishedAt: Date | null): LateAsk[] {
+  if (!jobFinishedAt) return [];
+  const end = jobFinishedAt.getTime();
+  return asks
+    .filter((a) => a.status === "queued" || a.status === "asking" || (a.resolvedAt !== null && a.resolvedAt.getTime() > end))
+    .map((a) => ({ ticket: a.ticket, status: a.status, error: a.error, continued: a.continuedAt !== null }));
+}
+
+/**
+ * What a succeeded job whose asks were still open means for the task: it is not done, it is waiting. An open ask is the
+ * wait ("waiting for Hermes's answer to HA-xxxx"); a failed ask keeps the task needs_input with the error; an answer
+ * that no follow-up attempt used yet also keeps it needs_input, so VEN can send the reply by hand. Null: nothing waits.
+ * Pure.
+ */
+export function hermesWaitView(late: readonly LateAsk[]): FacadeStatusView | null {
+  const open = late.find((a) => a.status === "queued" || a.status === "asking");
+  if (open) return { status: "needs_input", message: `waiting for Hermes's answer to ${open.ticket}` };
+  const failed = late.find((a) => a.status === "failed");
+  if (failed) {
+    const error = failed.error ?? "Hermes could not answer";
+    return { status: "needs_input", message: line(`Hermes could not answer ${failed.ticket}: ${error}. Send a reply to continue.`), error: line(error, 300) };
+  }
+  const unused = late.find((a) => a.status === "answered" && !a.continued);
+  if (unused) return { status: "needs_input", message: `Hermes answered ${unused.ticket}, but no follow-up attempt has started. Send a reply to continue.` };
+  return null;
+}
+
+export type AutoContinueSkip = "no_task" | "cancelled" | "superseded" | "not_late" | "already_continued" | "not_waiting" | "still_waiting" | "failed";
+export type AutoContinueDecision = { action: "continue"; tickets: string[] } | { action: "skip"; reason: AutoContinueSkip };
+
+/**
+ * Whether Hermes's answer starts a follow-up attempt of the task now. At most once per ask, and only for a task that
+ * waits for exactly this: a facade task (`task` null means the job was not one: nothing to continue), not cancelled,
+ * still on the job the ask belongs to, needs_input, with every late ask settled and none of them failed. `ticket` is
+ * the ask that just settled; without it (the job finish hook) any unused late answer qualifies. Pure.
+ */
+export function decideAutoContinue(i: {
+  task: { status: FacadeState; cancelRequested: boolean; currentJobId: string | null } | null;
+  jobId: string;
+  ticket?: string;
+  late: readonly LateAsk[];
+}): AutoContinueDecision {
+  const skip = (reason: AutoContinueSkip): AutoContinueDecision => ({ action: "skip", reason });
+  const t = i.task;
+  if (!t) return skip("no_task");
+  if (t.cancelRequested || t.status === "cancelled" || t.status === "cancel_requested") return skip("cancelled");
+  if (t.currentJobId !== i.jobId) return skip("superseded");
+  if (i.ticket !== undefined) {
+    const own = i.late.find((a) => a.ticket === i.ticket);
+    if (!own) return skip("not_late");
+    if (own.continued) return skip("already_continued");
+  }
+  if (t.status !== "needs_input") return skip("not_waiting");
+  if (i.late.some((a) => a.status === "queued" || a.status === "asking")) return skip("still_waiting");
+  if (i.late.some((a) => a.status === "failed")) return skip("failed");
+  const unused = i.late.filter((a) => a.status === "answered" && !a.continued).map((a) => a.ticket);
+  if (unused.length === 0) return skip(i.late.length === 0 ? "not_late" : "already_continued");
+  return { action: "continue", tickets: unused };
+}
+
+/** The reply the portal sends on VEN's behalf: Hermes's answers as thread answers. The request_id is the tickets, so a repeat replays. Pure. */
+export function hermesContinueReply(asks: ReadonlyArray<{ ticket: string; question: string; answer: string }>): { requestId: string; message: string; answers: ReplyAnswer[] } {
+  const list = asks.slice(0, FACADE_LIMITS.questions);
+  const tickets = list.map((a) => a.ticket);
+  return {
+    requestId: `hermes-${tickets.join("+")}`.slice(0, FACADE_LIMITS.requestId),
+    message: `Hermes answered ${tickets.join(", ")} after your last attempt ended. Continue the task using these answers.`,
+    answers: list.map((a) => ({ question: clipText(a.question, FACADE_LIMITS.itemChars), answer: clipText(a.answer, FACADE_LIMITS.answerChars) })),
+  };
 }
 
 const line = (t: string, max = 240) => {
@@ -836,6 +938,9 @@ export function deriveFacadeStatus(i: FacadeStatusInput): FacadeStatusView {
     case "succeeded": {
       const questions = parseQuestions(isRecord(j.result) ? j.result.questions : null);
       if (questions.length > 0) return { status: "needs_input", message: line(`Muse asks ${questions.length === 1 ? "a question" : `${questions.length} questions`} for VEN: ${questions[0]!.question}`) };
+      // A task already settled keeps its state (tasks finished before asks could wait are not reopened).
+      const waiting = TERMINAL_STATES.has(i.task.status) ? null : hermesWaitView(i.lateAsks ?? []);
+      if (waiting) return waiting;
       return { status: "done", message: messageFor("done") };
     }
     case "failed":

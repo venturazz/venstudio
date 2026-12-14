@@ -4,6 +4,7 @@ import { after } from "next/server";
 import { db } from "./db.ts";
 import { audit } from "./audit.ts";
 import { addJobEvent } from "./jobs.ts";
+import { continueAfterHermes } from "./muse-facade.ts";
 import { hermesText } from "./hermes-json.ts";
 import type { BridgeJob } from "./muse-bridge.ts";
 import { facadeTaskScope } from "../studio/muse-bridge.ts";
@@ -43,6 +44,10 @@ import {
  * not finish in time) fails the ticket, so the same question never runs twice. Each ask carries the earlier answered
  * asks of the same job, facade task or run, so Hermes can follow on. Every query is scoped by the job the bridge token
  * belongs to, so a task only ever reads its own tickets.
+ *
+ * An answer can come after the Muse job ended (Muse did not wait). The task is then needs_input, "waiting for Hermes's
+ * answer", and settleAfterJob below starts the follow-up attempt through the reply path (continueAfterHermes), at most
+ * once per ask. A job that is not a facade task only gets a job event: no pipeline stage is run again.
  */
 
 type Answer = { status: number; body: Record<string, unknown> };
@@ -77,6 +82,27 @@ function inBackground(id: string) {
 async function taskEvent(taskId: string | null, kind: "task.hermes_asked" | "task.hermes_answered", jobId: string, detail: Record<string, unknown>) {
   if (!taskId) return;
   await db()`INSERT INTO muse_task_events (task_id, kind, job_id, detail) VALUES (${taskId}::uuid, ${kind}, ${jobId}::uuid, ${JSON.stringify(detail)}::text::jsonb)`;
+}
+
+/**
+ * After an ask settled (answered or failed): if its job already ended, the answer came too late for Muse to use.
+ * A facade task continues from the answer (or stays needs_input with the error, see continueAfterHermes); any other job
+ * only gets an event that says so. Never throws: the ask itself is already recorded.
+ */
+async function settleAfterJob(jobId: string, ticket: string, taskId: string | null, outcome: "answered" | "failed") {
+  try {
+    const [j] = await db()`SELECT status FROM jobs WHERE id = ${jobId}`;
+    if (!j || !["succeeded", "failed", "cancelled"].includes(String(j.status))) return;
+    if (!taskId) {
+      await addJobEvent(jobId, "info", `Hermes ${outcome === "answered" ? "answered" : "could not answer"} ${ticket} after the job ended; nothing was run again`);
+      return;
+    }
+    const result = await continueAfterHermes(jobId, ticket);
+    const what = outcome === "answered" ? "Hermes's answer" : "Hermes's failure";
+    await addJobEvent(jobId, "info", result === "continued" ? `${what} to ${ticket} started a follow-up attempt of the task` : `${what} to ${ticket} came after the job ended; the task did not continue by itself (${result})`);
+  } catch (err) {
+    console.error("hermes ask follow-up failed", ticket, err);
+  }
 }
 
 async function workerAccess(job: BridgeJob): Promise<Answer | null> {
@@ -193,6 +219,7 @@ export async function processAsk(id: string): Promise<void> {
     await addJobEvent(jobId, "info", `Hermes answered ${ticket} (${answer.length} characters)`);
     await taskEvent(taskId, "task.hermes_answered", jobId, { ticket, status: "answered", answer_chars: answer.length });
     await audit({ workerId, action: "muse_bridge.hermes-ask.answered", target: jobId, detail: { ticket, attempts, answerChars: answer.length, earlierAsks: earlier.length } });
+    await settleAfterJob(jobId, ticket, taskId, "answered");
     return;
   }
   const slow = result.cause === "busy" && "slow" in result && result.slow !== undefined;
@@ -207,6 +234,7 @@ export async function processAsk(id: string): Promise<void> {
   await addJobEvent(jobId, "warn", `Hermes could not answer ${ticket}: ${error}`);
   await taskEvent(taskId, "task.hermes_answered", jobId, { ticket, status: "failed", error });
   await audit({ workerId, action: "muse_bridge.hermes-ask.failed", target: jobId, detail: { ticket, attempts, cause: slow ? "slow" : result.cause } });
+  await settleAfterJob(jobId, ticket, taskId, "failed");
 }
 
 /** hermes-answer: the ticket's state, for tickets of this job only. Starts a ticket again that nobody is working on. */
