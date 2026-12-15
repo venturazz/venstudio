@@ -14,6 +14,7 @@ import { resolveSuccessor } from "../studio/muse-retry.ts";
 import { artifactRole, withWorkspaceRestore } from "../studio/run-workspace.ts";
 import { taskWorkspaceOfLastFinished } from "./run-workspace.ts";
 import { MUSE_RESULT_MAX_BYTES } from "../studio/muse-task.ts";
+import { facadeTimeoutSec } from "../studio/muse-facade.ts";
 import {
   answerDecisions,
   appendThreadSummary,
@@ -436,6 +437,10 @@ async function startAttempt(task: TaskRecord, preferredWorkerId: string | null):
       priority: req.priority,
       deadline: task.deadlineAt,
       attempt: task.attempt,
+      // A still capture renders its scene in headless Chromium, and on a machine with no GPU that rasterises on the CPU:
+      // the conversation budget kills a capture that is merely slow, and the stall watchdog (worker 0.33.0) is what
+      // catches a stuck one. Anything that does not render keeps the conversation budget.
+      timeoutSec: facadeTimeoutSec(req.still),
     });
     // A typed worker operation never goes into the agent inbox or a free-form prompt.
     if (req.still) payload.stillOperation = req.still;
