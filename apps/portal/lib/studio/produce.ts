@@ -19,6 +19,7 @@ import { mergePageFiles } from "./muse-task.ts";
 import { storyboardGate, SCRIPT_LENGTH_TOLERANCE, type GateResult } from "./qc.ts";
 import type { Template } from "./templates.ts";
 import type { Idea, ResearchNote, ScriptOutput } from "./director.ts";
+import { prose, IDEA_ANGLE_MAX } from "./director.ts";
 
 export const PRODUCE_BRIEF_FILE = "BRIEF.md";
 export const PRODUCE_NOTES_FILE = "NOTES.md";
@@ -241,8 +242,9 @@ export function validateProduce(value: unknown, page: ReadonlyArray<{ path: stri
   const idea = isRecord(value.idea) ? value.idea : {};
   if (!isRecord(value.idea)) issues.push("idea must be {title, angle, why}");
   const title = str(idea.title, "idea.title", 140, issues);
-  const angle = str(idea.angle, "idea.angle", 400, issues);
-  const why = str(idea.why, "idea.why", 600, issues, false);
+  const angle = prose(idea.angle, "idea.angle", IDEA_ANGLE_MAX, issues);
+  // Optional, so absence stays silent; an overrun is cut rather than failing the produce answer.
+  const why = idea.why === undefined || idea.why === null || idea.why === "" ? "" : prose(idea.why, "idea.why", 600, issues);
   const script = str(value.script, "script", MAX_SCRIPT, issues);
   const note = typeof value.note === "string" ? value.note.trim() : "";
   const sources: ProduceResult["sources"] = [];

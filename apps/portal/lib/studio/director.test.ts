@@ -10,6 +10,8 @@ import {
   ideaPrompt,
   pickIdea,
   requiresSources,
+  IDEA_ANGLE_MAX,
+  IDEA_HOOK_MAX,
   researchPrompt,
   retryNote,
   scriptPrompt,
@@ -66,6 +68,22 @@ test("validateIdeas rejects missing fields, wrong types and bad scores", () => {
   bad(validateIdeas({ ideas: [...ideas(4).ideas, 7] }), "must be an object");
   const ok = validateIdeas({ ideas: [...ideas(4).ideas, { ...idea(5), title: "  Padded  " }] });
   assert.ok(ok.ok && ok.value.ideas[4].title === "Padded");
+});
+
+test("a long idea hook or angle is cut, not rejected: length is not a reason to lose the run", () => {
+  const long = { ideas: [...ideas(4).ideas, { ...idea(5), hook: "h ".repeat(500), angle: "a".repeat(5000) }] };
+  const r = validateIdeas(long);
+  assert.ok(r.ok, r.ok ? "" : JSON.stringify(r.issues));
+  if (!r.ok) return;
+  const got = r.value.ideas[4];
+  assert.ok(got.angle.length <= IDEA_ANGLE_MAX + 1, `angle kept ${got.angle.length}`);
+  assert.ok(got.angle.endsWith("…"), "a cut answer is marked");
+  assert.ok(got.hook.length <= IDEA_HOOK_MAX + 1, `hook kept ${got.hook.length}`);
+  // An answer inside the cap is untouched, and a title is still a hard limit.
+  const plain = validateIdeas(ideas(5));
+  assert.ok(plain.ok);
+  assert.equal(plain.value.ideas[0].angle, "Angle 1");
+  bad(validateIdeas({ ideas: [...ideas(4).ideas, { ...idea(5), title: "x".repeat(200) }] }), "longer than");
 });
 
 test("validateResearch accepts sourced and unsourced notes and rejects bad ones", () => {

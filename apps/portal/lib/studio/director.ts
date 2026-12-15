@@ -204,6 +204,31 @@ function text(v: unknown, label: string, max: number, issues: string[]): string 
   return s;
 }
 
+/** How much prose an idea's hook and angle may carry before it is cut. Generous: a good idea is worth keeping. */
+export const IDEA_HOOK_MAX = 600;
+export const IDEA_ANGLE_MAX = 1200;
+
+/**
+ * A descriptive field. Unlike `text`, overrunning the cap does not fail the stage: the answer is cut at a word boundary
+ * and marked with an ellipsis. A 400-character cap rejected an otherwise usable idea and cost the whole run; the length
+ * of a sentence is not a reason to throw away the thinking behind it.
+ */
+export function prose(v: unknown, label: string, max: number, issues: string[]): string {
+  if (typeof v !== "string") {
+    issues.push(`${label} must be text`);
+    return "";
+  }
+  const s = v.trim();
+  if (!s) {
+    issues.push(`${label} is empty`);
+    return "";
+  }
+  if (s.length <= max) return s;
+  const cut = s.slice(0, max);
+  const at = cut.lastIndexOf(" ");
+  return `${(at > max * 0.6 ? cut.slice(0, at) : cut).replace(/[\s,;:.!?–—-]+$/, "")}…`;
+}
+
 function httpUrl(v: string): boolean {
   try {
     const u = new URL(v);
@@ -230,8 +255,8 @@ export function validateIdeas(value: unknown): Validated<IdeaOutput> {
       return;
     }
     const title = text(r.title, `Idea ${n} title`, 140, issues);
-    const hook = text(r.hook, `Idea ${n} hook`, 300, issues);
-    const angle = text(r.angle, `Idea ${n} angle`, 400, issues);
+    const hook = prose(r.hook, `Idea ${n} hook`, IDEA_HOOK_MAX, issues);
+    const angle = prose(r.angle, `Idea ${n} angle`, IDEA_ANGLE_MAX, issues);
     let score = 0;
     if (typeof r.score !== "number" || !Number.isFinite(r.score) || r.score < 0 || r.score > 100) issues.push(`Idea ${n} score must be a number from 0 to 100`);
     else score = r.score;
@@ -692,7 +717,7 @@ export function researchPrompt(ctx: DirectorContext, idea: Pick<Idea, "title" | 
         ...(ctx.recipe === "scene-spec" ? SCENE_SPEC_RESEARCH_LINES : []),
         ...channelLines(ctx),
         'Schema: {"notes":[{"claim":string,"sourceUrl":string,"sourced":boolean,"summary":string}]}',
-        dataBlock("chosen idea", `Title: ${idea.title}\nHook: ${idea.hook}\nAngle: ${idea.angle}`, 1500),
+        dataBlock("chosen idea", `Title: ${idea.title}\nHook: ${idea.hook}\nAngle: ${idea.angle}`, 1500 + IDEA_HOOK_MAX + IDEA_ANGLE_MAX),
         dataBlock("owner plan", ctx.plan, MAX_PLAN_CHARS),
         ...runLines(ctx, "research"),
         skillBlock(skillHints),
@@ -738,7 +763,7 @@ export function scriptPrompt(
         ...templateLines(ctx),
         'Schema: {"hooks":[string],"chosenHook":number,"script":string}',
         "chosenHook is the zero-based index of the hook you used. The script is plain narration text with no stage directions.",
-        dataBlock("chosen idea", `Title: ${idea.title}\nHook: ${idea.hook}\nAngle: ${idea.angle}`, 1500),
+        dataBlock("chosen idea", `Title: ${idea.title}\nHook: ${idea.hook}\nAngle: ${idea.angle}`, 1500 + IDEA_HOOK_MAX + IDEA_ANGLE_MAX),
         dataBlock("research notes", notes, MAX_RESEARCH_PROMPT_CHARS),
         dataBlock("owner plan", ctx.plan, MAX_PLAN_CHARS),
         ...runLines(ctx, "script"),
