@@ -10,6 +10,7 @@ import {
   FACADE_EVENT_KINDS,
   FACADE_STATES,
   facadePayload,
+  facadeTimeoutSec,
   formatTaskCode,
   isFacadePayload,
   MAX_FACADE_WAIT_SECONDS,
@@ -67,6 +68,7 @@ import {
   type FacadeWorkerFacts,
 } from "./muse-facade.ts";
 import { contextIssues, MUSE_CONTEXT_LIMITS, MUSE_TIMEOUT_SEC } from "./muse-task.ts";
+import { MUSE_RENDER_TIMEOUT_SEC } from "./muse-stage.ts";
 import { isMuseThinkStage } from "./muse-stage.ts";
 import { blockerEventMessage, progressEvent, runScope } from "./muse-bridge.ts";
 import { can } from "./agent-keys.ts";
@@ -735,4 +737,28 @@ test("stored values read back softly; a stored request never widens permissions"
   assert.equal(tampered.objective, "o");
   assert.equal(tampered.priority, "normal");
   assert.equal(tampered.agent, "any");
+});
+
+test("a still capture gets the render budget; everything that only talks keeps the conversation budget", () => {
+  // The stage of a still is `facade`, so the old rule gave it 40 minutes — and a scene rasterised on the CPU produces
+  // frames for longer than that, which is a slow capture rather than a stuck one.
+  assert.equal(facadeTimeoutSec({ kind: "capture" }), MUSE_RENDER_TIMEOUT_SEC);
+  assert.equal(facadeTimeoutSec({ kind: "attach" }), MUSE_TIMEOUT_SEC);
+  assert.equal(facadeTimeoutSec(null), MUSE_TIMEOUT_SEC);
+  assert.equal(facadeTimeoutSec(undefined), MUSE_TIMEOUT_SEC);
+  // The two must not have collapsed into one number: the distinction is the whole point.
+  assert.notEqual(MUSE_RENDER_TIMEOUT_SEC, MUSE_TIMEOUT_SEC);
+});
+
+test("facadePayload passes the budget through and still defaults to the conversation one", () => {
+  const args = {
+    taskId: "11111111-1111-1111-1111-111111111111",
+    code: "MU-0001",
+    type: "general" as const,
+    runId: null,
+    files: [],
+    timeoutSec: facadeTimeoutSec({ kind: "capture" }),
+  };
+  assert.equal(facadePayload(args).timeoutSec, MUSE_RENDER_TIMEOUT_SEC);
+  assert.equal(facadePayload({ ...args, timeoutSec: undefined }).timeoutSec, MUSE_TIMEOUT_SEC);
 });

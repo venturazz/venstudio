@@ -50,7 +50,7 @@ import type {
 } from "../../packages/protocol/src/index.ts";
 import type { TemplateProps } from "../render-remotion/src/props.ts";
 
-export const VERSION = "0.35.0";
+export const VERSION = "0.36.0";
 
 /**
  * The operator's VENSTUDIO_AGENT_TASKS as this process inherited it, before the Full Agent profile below can set it to
@@ -6412,7 +6412,7 @@ export function webglUnavailableReason(dir: string): Promise<string | null> {
 }
 
 /**
- * This machine's WebGL2 verdict for the packs that draw with it (worker 0.35.0+). `detectCapabilities` withholds those
+ * This machine's WebGL2 verdict for the packs that draw with it (worker 0.36.0+). `detectCapabilities` withholds those
  * packs from the same probe, so reporting this in the claim lets the portal explain a missing `pack:*` instead of only
  * counting it. `needed` is false when no installed pack draws with WebGL2 — then nothing is withheld and there is
  * nothing to explain. The probe is memoised per Remotion directory, so this costs one browser launch at most.
@@ -9476,8 +9476,9 @@ async function agentTaskHandler(ctx: JobContext): Promise<Record<string, unknown
   log(`agent-task ${ctx.job.id}: wrote ${path.join(dir, "TASK.md")}`);
   await report(0.05, `TASK.md written (${context.length} context file${context.length === 1 ? "" : "s"}, ${written.length} input${written.length === 1 ? "" : "s"}); waiting for the Muse agent to create out/DONE`);
 
-  // A render task (0.16.0+) may take hours, like a Hermes project render; every other task waits at most 50 min.
-  const timeoutSec = clampInt(p.timeoutSec, 5, p.stage === "render" ? AGENT_RENDER_MAX_TIMEOUT_SEC : produce ? AGENT_PRODUCE_MAX_TIMEOUT_SEC : 3000, 2400);
+  // A task that renders on this machine may take hours, like a Hermes project render; every other task waits at most
+  // 50 min. What counts as rendering is in agentTaskBudget.
+  const { timeoutSec, rendersHere } = agentTaskBudget({ timeoutSec: p.timeoutSec, stage: p.stage, produce, still: p.stillOperation !== undefined, capability: ctx.job.capability });
   const pollMs = clampInt(p.pollMs, 200, 10_000, 5000);
   const deadline = Date.now() + timeoutSec * 1000;
   let lastProgress = "";
@@ -9499,7 +9500,15 @@ async function agentTaskHandler(ctx: JobContext): Promise<Record<string, unknown
         await report(r.fraction, r.message);
       }
     }
-    if (Date.now() > deadline) throw new NonRetryableError(`The Muse agent did not create out/DONE within ${timeoutSec >= 120 ? `${Math.round(timeoutSec / 60)} min` : `${timeoutSec} s`}`);
+    if (Date.now() > deadline) {
+      throw new NonRetryableError(
+        `The Muse agent did not create out/DONE within ${timeoutSec >= 120 ? `${Math.round(timeoutSec / 60)} min` : `${timeoutSec} s`}. ` +
+          "Nothing was uploaded, because out/ was never written. " +
+          (rendersHere
+            ? "A render that is still producing frames is slow rather than stuck: give the job a larger timeoutSec instead of retrying it unchanged."
+            : "Check what the agent left in its workspace before retrying."),
+      );
+    }
     await sleep(pollMs);
   }
   // DONE with a FAILED.json beside it is still a failure: the agent finished by saying it could not.
@@ -9581,6 +9590,28 @@ async function agentTaskHandler(ctx: JobContext): Promise<Record<string, unknown
 function clampInt(v: unknown, min: number, max: number, fallback: number) {
   const n = Number(v);
   return Number.isInteger(n) ? Math.max(min, Math.min(max, n)) : fallback;
+}
+
+/**
+ * The deadline an agent task gets, and whether that task renders on this machine (worker 0.36.0).
+ *
+ * A task that renders gets the render budget. A still capture counts as rendering even though its stage is `facade`: it
+ * runs its scene in headless Chromium, and on a machine with no GPU that rasterises on the CPU, so 40 minutes is not a
+ * stuck capture — it is a slow one. The stall watchdog (0.33.0) is what catches a capture that is genuinely stuck, and
+ * it does not need this deadline to do that. Everything else still waits at most 50 min.
+ *
+ * Pure, so the rule is testable on its own rather than only through a whole agent-task run.
+ */
+export function agentTaskBudget(o: {
+  timeoutSec: unknown;
+  stage: unknown;
+  produce: boolean;
+  still: boolean;
+  capability: string | null;
+}): { timeoutSec: number; rendersHere: boolean } {
+  const rendersHere = o.stage === "render" || o.still || o.capability === "muse-still";
+  const max = rendersHere ? AGENT_RENDER_MAX_TIMEOUT_SEC : o.produce ? AGENT_PRODUCE_MAX_TIMEOUT_SEC : 3000;
+  return { timeoutSec: clampInt(o.timeoutSec, 5, max, rendersHere ? max : 2400), rendersHere };
 }
 
 /** Runs ffmpeg with `-progress pipe:1` and reports progress as a fraction of `durationSeconds`. */
