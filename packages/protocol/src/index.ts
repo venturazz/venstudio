@@ -158,7 +158,7 @@ export interface EnrollResponse {
 }
 
 /** Latest worker release. Workers older than this are shown as out of date in the portal. */
-export const WORKER_VERSION = "0.36.0";
+export const WORKER_VERSION = "0.37.0";
 
 export interface ClaimRequest {
   capabilities: Capability[];
@@ -173,13 +173,13 @@ export interface ClaimRequest {
   /** The worker's Full Agent decision and why (worker 0.32.0+): the profile file, an environment override, and the
    * effective state. Lets the portal name the exact reason `agent-task` is not advertised. */
   agentStatus?: AgentStatusReport;
-  /** This machine's WebGL2 verdict (worker 0.36.0+): why the packs that draw with WebGL2 are withheld. The probe is the
+  /** This machine's WebGL2 verdict (worker 0.37.0+): why the packs that draw with WebGL2 are withheld. The probe is the
    * one `detectCapabilities` already runs, so the report and the advertised capabilities cannot disagree. */
   webglStatus?: WebglStatusReport;
 }
 
 /**
- * The WebGL2 verdict behind the `pack:*` capabilities that need a GPU-less Chromium to draw (worker 0.36.0+).
+ * The WebGL2 verdict behind the `pack:*` capabilities that need a GPU-less Chromium to draw (worker 0.37.0+).
  * `needed` is false when no installed pack draws with WebGL2: then nothing is withheld and there is nothing to explain.
  * When `needed` and `!ready`, the portal can print `reason` and name the packs it costs.
  */

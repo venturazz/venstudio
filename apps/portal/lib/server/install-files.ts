@@ -11,6 +11,16 @@ import { ENV_PACKS_FILE_NAME, envPacksText } from "../env-packs.ts";
 import { publicSigningKey } from "./update-key.ts";
 
 /**
+ * The Chrome for Testing build every worker installs and pins.
+ *
+ * 131 is the build that draws on these GPU-less VMs: a newer Chrome for Testing build starts SwANGLE there and still
+ * returns black frames, which costs every pack that uses WebGL2 and muse-still with them. The installer proves the build
+ * starts and reports this version; the worker's own WebGL2 probe is what proves it draws, so a build that regresses is
+ * reported as a black render rather than silently taking the packs away. Move the fleet by changing this line.
+ */
+export const WORKER_BROWSER_VERSION = "131.0.6778.264";
+
+/**
  * Public install files for workers. Muse VMs can't read the private GitHub repo,
  * so the portal serves the worker itself. These files contain no secrets.
  */
@@ -55,6 +65,9 @@ export async function renderInstallFile(name: string): Promise<string | null> {
   const body = await readFile(path.join(/*turbopackIgnore: true*/ dir, entry.source), "utf8");
   if (!entry.template) return body;
   let out = body.replaceAll("{{PORTAL_URL}}", portalUrl());
+  // The build the fleet renders with. One place decides it, as with the installer itself: a worker that picks its own
+  // browser is how one VM ends up drawing and another hands back black frames.
+  out = out.replaceAll("{{BROWSER_VERSION}}", WORKER_BROWSER_VERSION);
   // install.sh carries the update signing key, so the owner's one sha256 check of install.sh also pins the key the
   // worker will trust for automatic updates (docs/worker-updates.md). Creates the key pair on first use.
   // Without a usable key the script is still served, with an empty key: install.sh then warns that automatic updates
