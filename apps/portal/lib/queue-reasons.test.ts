@@ -5,14 +5,27 @@ import { queueReasons, type JobForReasons, type WorkerForReasons } from "./queue
 test("a channel home missing agent-task does not block another qualified worker or suggest a same-version update", () => {
   const ready = worker({id:"w2", name:"w2", jobTypes:["agent-task"]});
   const task = job({type:"agent-task", capability:"echo", channelId:"ch", preferredWorkerId:"w1",priority:0});
-  const msg = queueReasons(task,[worker(),ready],opts).join(" ");
-  assert.match(msg,/inbox/);
+  // w1 runs in hold mode but has no Full Agent profile: the reason names that requirement, not all three.
+  const blocked = worker({agentStatus:{profile:null, override:null, enabled:false}});
+  const msg = queueReasons(task,[blocked,ready],opts).join(" ");
+  assert.match(msg,/inbox-confirmed/);
   assert.match(msg,/compatible worker/);
   assert.doesNotMatch(msg,/Update it|more minutes/);
   const waiting = queueReasons(task,[worker({jobTypes:["agent-task"]}),ready],opts).join(" ");
   assert.match(waiting,/more minutes/);
   assert.doesNotMatch(waiting,/w2 is asking/);
   assert.match(queueReasons({...task,channelId:null},[worker(),ready],opts).join(" "),/more minutes/);
+});
+
+test("agent-task reasons name the one unmet requirement", () => {
+  const j = job({type:"agent-task", capability:"echo", channelId:null, priority:0, preferredWorkerId:"w1"});
+  const why = (w: WorkerForReasons) => queueReasons(j,[w],opts).join(" ");
+  assert.match(why(worker({mode:"tick"})), /runs in tick mode; Full Agent needs hold mode/);
+  assert.match(why(worker()), /has not reported its Full Agent profile yet/);
+  assert.match(why(worker({agentStatus:{profile:"muse-full", override:"0", enabled:false}})), /VENSTUDIO_AGENT_TASKS=0 .*overrides the profile file/);
+  assert.match(why(worker({agentStatus:{profile:"standard", override:null, enabled:false}})), /no "muse-full" profile/);
+  // A worker that advertises agent-task is never given an agent reason.
+  assert.match(why(worker({jobTypes:["agent-task"], agentStatus:{profile:"muse-full", override:null, enabled:true}})), /asking for work/);
 });
 
 const now = new Date("2026-11-19T12:00:00Z");
@@ -35,6 +48,7 @@ const worker = (over: Partial<WorkerForReasons> = {}): WorkerForReasons => ({
   capabilities: ["echo", "ffmpeg"],
   jobTypes: ["echo", "smoke-test", "analyze-video", "render-preview", "qc-video"],
   lastClaimAt: new Date("2026-11-19T11:59:30Z"),
+  mode: "hold",
   ...over,
 });
 

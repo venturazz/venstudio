@@ -158,7 +158,7 @@ export interface EnrollResponse {
 }
 
 /** Latest worker release. Workers older than this are shown as out of date in the portal. */
-export const WORKER_VERSION = "0.31.0";
+export const WORKER_VERSION = "0.32.0";
 
 export interface ClaimRequest {
   capabilities: Capability[];
@@ -170,6 +170,22 @@ export interface ClaimRequest {
   waitSeconds?: number;
   /** The environments this worker's packs need and how their installs stand (worker 0.12.0+). */
   environments?: EnvironmentReport[];
+  /** The worker's Full Agent decision and why (worker 0.32.0+): the profile file, an environment override, and the
+   * effective state. Lets the portal name the exact reason `agent-task` is not advertised. */
+  agentStatus?: AgentStatusReport;
+}
+
+/**
+ * The Full Agent decision a worker made on this start (worker 0.32.0+). `enabled` is what actually gates `agent-task`
+ * and the `muse-*`, `hermes-*` and `skill:*` capabilities; `profile` and `override` say why it came out that way.
+ */
+export interface AgentStatusReport {
+  /** What the `agent-profile` file holds, or null when the file is absent or names something else. */
+  profile: "muse-full" | "standard" | null;
+  /** The operator's `VENSTUDIO_AGENT_TASKS`, or null when it is unset. When set (even to "0") it overrides the file. */
+  override: string | null;
+  /** The effective decision: true only in hold mode, with the override unset, when the profile file says `muse-full`. */
+  enabled: boolean;
 }
 
 /**

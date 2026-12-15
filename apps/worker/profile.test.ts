@@ -33,3 +33,21 @@ test("installer refuses agent profile outside hold or without explicit inbox con
     assert.equal(p.status,2);
   }
 });
+
+test("readAgentStatus reports the profile file, the environment override and the effective decision", async () => {
+  const home = await mkdtemp(join(tmpdir(), "agent-status-"));
+  try {
+    // No profile file: nothing to report, off, and no override.
+    assert.deepEqual(await w.readAgentStatus(home, "hold", undefined), { profile: null, override: null, enabled: false });
+    await writeFile(join(home, "agent-profile"), "muse-full\n");
+    assert.deepEqual(await w.readAgentStatus(home, "hold", undefined), { profile: "muse-full", override: null, enabled: true });
+    // An override, even "0", wins and is named in the report.
+    assert.deepEqual(await w.readAgentStatus(home, "hold", "0"), { profile: "muse-full", override: "0", enabled: false });
+    // Not hold: off, but the profile and the override are still reported so the portal can explain why.
+    assert.deepEqual(await w.readAgentStatus(home, "tick", undefined), { profile: "muse-full", override: null, enabled: false });
+    await writeFile(join(home, "agent-profile"), "standard\n");
+    assert.deepEqual(await w.readAgentStatus(home, "hold", undefined), { profile: "standard", override: null, enabled: false });
+    await writeFile(join(home, "agent-profile"), "garbage\n");
+    assert.deepEqual(await w.readAgentStatus(home, "hold", undefined), { profile: null, override: null, enabled: false });
+  } finally { await rm(home,{recursive:true,force:true}); }
+});

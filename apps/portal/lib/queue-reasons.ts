@@ -1,6 +1,7 @@
 /**
  * Explains, in plain words, why a queued job has not started. Pure: the caller loads the job and workers.
  */
+import { fullAgentReason, type AgentStatus } from "./studio/worker-agent-status.ts";
 export interface JobForReasons {
   channelId?: string | null;
   type: string;
@@ -20,6 +21,10 @@ export interface WorkerForReasons {
   capabilities: string[];
   jobTypes: string[];
   lastClaimAt: Date | null;
+  /** The mode the worker last reported (hold/tick/daemon); Full Agent only runs in hold. */
+  mode?: string | null;
+  /** The Full Agent decision the worker last reported (worker 0.32.0+); null when it has not reported one. */
+  agentStatus?: AgentStatus | null;
 }
 
 export interface ReasonOptions {
@@ -73,6 +78,14 @@ export function queueReasons(job: JobForReasons, workers: WorkerForReasons[], op
     }
     const types = w.jobTypes.length ? w.jobTypes : opts.legacyJobTypes;
     if (!types.includes(job.type)) {
+      // agent-task: name the one requirement that is unmet (mode, environment override, profile), not all three.
+      if (job.type === "agent-task") {
+        const why = fullAgentReason(w.name, w.mode ?? null, w.agentStatus ?? null);
+        if (why) {
+          reasons.push(`${w.name} (v${w.version ?? "unknown"}) can't run "agent-task" yet. ${why}`);
+          continue;
+        }
+      }
       const hint = job.type === "agent-task" ? "Check hold mode, the Full Agent opt-in and the inbox hook on Workers."
         : w.version === opts.latestVersion ? "Check the worker configuration and probes." : `Update it to v${opts.latestVersion} on the Workers page.`;
       reasons.push(`${w.name} (v${w.version ?? "unknown"}) can't run "${job.type}" yet. ${hint}`);
