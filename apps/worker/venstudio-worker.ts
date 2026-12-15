@@ -27,7 +27,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { createHash, createPublicKey, verify as verifySignature, type KeyObject } from "node:crypto";
+import { randomBytes, createHash, createPublicKey, verify as verifySignature, type KeyObject } from "node:crypto";
 import { Readable, Transform, type Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeWebReadableStream } from "node:stream/web";
@@ -48,7 +48,7 @@ import type {
 } from "../../packages/protocol/src/index.ts";
 import type { TemplateProps } from "../render-remotion/src/props.ts";
 
-export const VERSION = "0.30.0";
+export const VERSION = "0.31.0";
 
 // ---------------------------------------------------------------------------
 // Config
@@ -119,6 +119,84 @@ export function normalizePortalUrl(url: string): string {
     throw new Error("Portal URL must use https:// (http:// is only allowed for localhost)");
   }
   return u.origin;
+}
+
+// Signed, data-only supplemental files. No executable or remote URL in a release.
+type LargeSet={kit:string;version:string;digest:string;files:Record<string,string>};
+const liveSets=new Map<string,{release:LargeSet;dir:string;until:number}>();
+export async function syncLargeAssets(client:PortalClient,home:string,publicKey:string,signal=AbortSignal.timeout(90_000)){
+  const root=path.join(home,"large-assets"),current=path.join(root,"current.json");
+  const nonce=randomBytes(16).toString("hex");
+  if(!client.token)throw Error("Missing worker identity");
+  const get=(query:string)=>fetch(`${client.base}/api/worker/large-assets?${query}`,{
+    redirect:"error",signal,headers:{authorization:`Bearer ${client.token}`,"accept-encoding":"identity"}
+  });
+  const response=await get(`nonce=${nonce}`);
+  if(response.status===204){await rm(current,{force:true});return null;}
+  if(!response.ok||!response.body)throw Error(`Asset manifest HTTP ${response.status}`);
+  const chunks:Buffer[]=[];let length=0;
+  for await(const b of Readable.fromWeb(response.body as unknown as NodeWebReadableStream)){
+    length+=b.length;if(length>2*1024**2)throw Error("Asset manifest oversized");chunks.push(b);
+  }
+  const {signature,message}=JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  if(typeof message!=="string"||typeof signature!=="string"||!verifySignature(null,Buffer.from(message),parseUpdateKey(publicKey),Buffer.from(signature,"base64")))throw Error("Asset signature mismatch");
+  const m=JSON.parse(message);
+  if(m.kind!=="venstudio-asset-set-v1"||m.nonce!==nonce||!isRecord(m.files)||!isRecord(m.sizes)||
+     typeof m.kit!=="string"||!/^[a-z0-9-]{2,63}$/.test(m.kit)||typeof m.version!=="string"||!ENV_SEMVER_RE.test(m.version))throw Error("Invalid asset manifest");
+  const files=m.files as Record<string,string>,names=Object.keys(files).sort();let total=0;
+  if(!names.length||names.length>2000)throw Error("Invalid asset count");
+  for(const name of names){
+    const id=files[name],size=m.sizes[id];
+    if(name.length>220||!/^(?:[a-zA-Z0-9_@+-][a-zA-Z0-9_@+.-]*\/)*[a-zA-Z0-9_@+-][a-zA-Z0-9_@+.-]*\.(glb|png|jpe?g|webp|woff2?|wav|mp3)$/i.test(name)||
+      typeof id!=="string"||!/^[a-f0-9]{64}$/.test(id)||!Number.isSafeInteger(size)||size<1||size>128*1024**2)throw Error("Invalid asset entry");
+    total+=size;
+  }
+  if(total>1024**3)throw Error("Asset set exceeds budget");
+  const release:LargeSet={kit:m.kit,version:m.version,digest:renderDigestOf(files),files};
+  const dir=path.join(root,"sets",release.digest),cache=path.join(root,"blobs");
+  const valid=async(file:string,id:string)=>{
+    const s=await lstat(file).catch(()=>null);
+    return !!s?.isFile()&&s.size===m.sizes[id]&&await sha256File(file)===id;
+  };
+  let downloads=0;
+  await mkdir(cache,{recursive:true,mode:0o700});
+  await mkdir(path.dirname(dir),{recursive:true,mode:0o700});
+  const tmp=await mkdtemp(path.join(root,"stage-"));
+  try{
+    let rebuild=!await lstat(dir).then(s=>s.isDirectory(),()=>false);
+    for(const name of names){
+      signal.throwIfAborted();
+      const id=files[name],blob=path.join(cache,id);
+      if(!await valid(blob,id)){
+        const res=await get(`blob=${id}`);
+        if(res.status!==200||!res.body)throw Error(`Asset HTTP ${res.status}`);
+        let n=0;
+        const limit=new Transform({transform(chunk,_encoding,cb){n+=chunk.length;if(n>m.sizes[id])cb(Error("Asset too long"));else cb(null,chunk);}});
+        const part=path.join(tmp,"download");
+        await pipeline(Readable.fromWeb(res.body as unknown as NodeWebReadableStream),limit,createWriteStream(part,{flags:"wx",mode:0o600}),{signal});
+        if(!await valid(part,id))throw Error("Asset checksum mismatch");
+        await rename(part,blob);downloads++;
+      }
+      if(!rebuild&&!await valid(path.join(dir,name),id))rebuild=true;
+    }
+    if(rebuild){
+      const stage=path.join(tmp,"set");
+      for(const name of names){
+        signal.throwIfAborted();
+        const dest=path.join(stage,name);
+        await mkdir(path.dirname(dest),{recursive:true});
+        await copyFile(path.join(cache,files[name]),dest);
+        if(!await valid(dest,files[name]))throw Error("Staged asset changed");
+      }
+      const old=path.join(tmp,"old");
+      if(existsSync(dir))await rename(dir,old);
+      try{await rename(stage,dir);}catch(err){if(existsSync(old))await rename(old,dir);throw err;}
+    }
+    const pointer=path.join(tmp,"release.json");
+    await writeFile(pointer,JSON.stringify(release),{mode:0o600});
+    await rename(pointer,current);
+    return {release,dir,downloads};
+  }finally{await rm(tmp,{recursive:true,force:true});}
 }
 
 export class PortalClient {
@@ -9305,6 +9383,11 @@ async function agentTaskHandler(ctx: JobContext): Promise<Record<string, unknown
         .sort((a, b) => Number(b.forThisStyle) - Number(a.forThisStyle) || a.id.localeCompare(b.id))
         .slice(0, AGENT_LIBRARY_MAX),
     };
+  }
+  const assets=liveSets.get(home);
+  if(assets && Date.now()<assets.until && (produce||skill) && isRecord(p.assetLock) && isRecord(p.assetLock.pack) &&
+     (p.assetLock.pack.id===assets.release.kit || skill?.id===assets.release.kit)){
+    await writeFile(path.join(dir,"VISUAL_ASSETS.json"),JSON.stringify({ ...assets.release,root:assets.dir }),{mode:0o600});
   }
   await writeFile(path.join(dir, "TASK.md"), agentTaskMarkdown({ jobId: ctx.job.id, payload: p, prompt, context, inputs: written, skill, measure: measureInfo, produce: produceInfo, bridge: bridgeOn, hermesSkills: hermesSkillsOn, hermesAsk: hermesAskOn, ...(previous ? { previous } : {}), ...(wsReq.upload ? { keepWork: true } : {}) }), "utf8");
   const taskWrittenAt = new Date();
