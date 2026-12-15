@@ -59,8 +59,8 @@ const thinking = { mode: "hold", prompt: "Write result.json", stage: "script", o
 // ---------------------------------------------------------------------------------------------------------------
 // Pure parts
 
-test("the worker is 0.29.0", () => {
-  assert.equal(VERSION, "0.29.0");
+test("the worker is 0.30.0", () => {
+  assert.equal(VERSION, "0.30.0");
 });
 
 test("parseAgentQuestions: the object or the bare list, trimmed, empty ones dropped", () => {

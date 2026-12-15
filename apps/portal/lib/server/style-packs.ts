@@ -1,4 +1,14 @@
 import "server-only";
+import { resolveAssets, assertAssets, type AssetLock } from "../studio/asset-registry.ts";
+
+export async function registryLock(pack: {id:string; version:string}, saved?:AssetLock) {
+  const root=stylesDir();
+  if(!root) throw Error("No vendored asset registry");
+  const index=JSON.parse(await readFile(path.join(/*turbopackIgnore: true*/ root,"lock.json"),"utf8")) as Lock;
+  const current=resolveAssets(index,pack.id,pack.version);
+  if(saved) assertAssets(saved,current);
+  return current;
+}
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";

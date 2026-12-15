@@ -54,7 +54,9 @@ export async function museProduceReadiness(recipe: string): Promise<string[]> {
 }
 
 /** Queues a produce task (produce.ts): BRIEF.md and PROMPT.md, the page and result.json back. Returns the job id. */
+import type { AssetLock } from "../studio/asset-registry.ts";
 export async function startMuseProduce(o: {
+  assetLock?:AssetLock;
   runId: string;
   channelId: string | null;
   project: string;
@@ -66,7 +68,7 @@ export async function startMuseProduce(o: {
   /** A revision: the run's last workspace (run workspace, worker 0.25.0), restored into in/workspace/. */
   workspace?: StoredWorkspace | null;
 }): Promise<string> {
-  const payload = museProducePayload(o);
+  const payload = {...museProducePayload(o), ...(o.assetLock ? {assetLock:o.assetLock} : {})};
   const issues = museStagePayloadIssues(payload);
   if (issues.length > 0) throw new Error(`The Muse produce task is not usable: ${issues.join("; ")}`);
   return createJob({ type: "agent-task", channelId: o.channelId, createdBy: null, payload });
@@ -126,8 +128,8 @@ export async function museRenderReadiness(packId: string): Promise<{ refusals: s
 }
 
 /** Queues the render of a Hermes-skill video on Muse, under the skill's capability so only a worker that has it claims it. */
-export async function startMuseRender(i: MuseRenderInput & { channelId: string | null }): Promise<string> {
-  const payload = museRenderPayload(i);
+export async function startMuseRender(i: MuseRenderInput & { channelId: string | null; assetLock?:AssetLock }): Promise<string> {
+  const payload = {...museRenderPayload(i), ...(i.assetLock ? {assetLock:i.assetLock} : {})};
   const issues = museStagePayloadIssues(payload);
   if (issues.length > 0) throw new Error(`The Muse render task is not usable: ${issues.join("; ")}`);
   return createJob({ type: "agent-task", channelId: i.channelId, createdBy: null, payload, capability: skillCapability(i.skillRef.id, i.skillRef.version) as `skill:${string}` });

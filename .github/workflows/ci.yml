@@ -69,6 +69,11 @@ jobs:
       - name: Unit tests (crypto)
         run: npm run test:unit
 
+      - name: Registry and skill staging
+        run: |
+          node --test scripts/hermes-candidates.test.mjs
+          node scripts/verify-asset-registry.mjs
+
       - name: Worker tests
         run: npm run test:worker
 

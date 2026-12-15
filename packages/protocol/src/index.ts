@@ -79,6 +79,8 @@ export type Capability =
    * which relays it server-side and stores the answer for the task to poll. Worker 0.26.0+.
    */
   | "hermes-ask"
+  | "asset-lock-v1"
+  | "visual-cell-v1"
   | "muse-still"
   | "muse-attach"
   /**
@@ -116,6 +118,8 @@ export const CAPABILITIES: readonly Capability[] = [
   "hermes-skills",
   "run-workspace",
   "hermes-ask",
+  "asset-lock-v1",
+  "visual-cell-v1",
   "muse-still",
   "muse-attach",
 ];
@@ -154,7 +158,7 @@ export interface EnrollResponse {
 }
 
 /** Latest worker release. Workers older than this are shown as out of date in the portal. */
-export const WORKER_VERSION = "0.29.0";
+export const WORKER_VERSION = "0.30.0";
 
 export interface ClaimRequest {
   capabilities: Capability[];

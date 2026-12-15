@@ -21,6 +21,15 @@ import { DURATION_CHOICES, defaultDurationSec, durationLabel, stepDuration } fro
 
 const base: RunRequest = { format: "short", language: "en", themeId: "", purposes: [], subtitles: [], brief: "" };
 const tpl = { styleId: "explainer-flat-vector" };
+test("cell pin survives storage; refusing a changed kit is not an optional prompt",()=>{
+ const req={...base,visualScene:"cell-v1" as const,thinkOnMuse:true};
+ assert.equal(buildRunConfig(req,{category:null},tpl).ok,false);
+ const result=buildRunConfig(req,{category:null},{styleId:"blocky-story"});
+ assert.ok(result.ok);
+ const stored=JSON.parse(JSON.stringify(result.config));
+ assert.equal(parseRunConfig(stored).visualContract?.cast,3);
+ assert.throws(()=>parseRunConfig({...stored,visualContract:{...stored.visualContract,sha256:"bad"}}));
+});
 
 test("buildRunConfig maps the form and keeps the channel theme by default", () => {
   const r = buildRunConfig({ ...base, purposes: ["affiliate", "series", "affiliate"], subtitles: ["id", "en", "es", "id"], brief: "  Roman roads  " }, { category: "history" }, tpl);

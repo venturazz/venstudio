@@ -63,7 +63,7 @@ import { STYLE_BY_ID, VIDEO_FORMATS, type Style } from "../studio/catalog.ts";
 import { DEFAULT_RENDER_ENGINE, isPortalEngine, transitionForWorker } from "../studio/render-engine.ts";
 import { gateCapabilities, mixFeaturesFor, packWaitNote, renderJobCapability, renderStageError, tempoReadyFor, tempoWorkerMessage, withFadeFallback } from "../studio/render-gate.ts";
 import { runStylePack, type RunStylePack } from "../studio/style-registry.ts";
-import { packContract, registryEntry } from "./style-packs.ts";
+import { packContract, registryEntry, registryLock } from "./style-packs.ts";
 import { askRenderCheck, askRenderStart, checkRenderBytes, downloadRender, probeRender, renderFileBase, renderMaker, type HermesRender } from "./executors/hermes-render.ts";
 import {
   RENDER_VOICE_ASKS,
@@ -1206,6 +1206,16 @@ async function runRenderStage(run: RunInfo, st: StageRow, template: Template): P
   // A run started with a style pack renders with the pack version this portal serves now (workers update to it) and
   // only on a worker that reports it. Runs started before packs keep the engine routing they had.
   const stylePack = await renderPackFor(run.config.stylePack ?? null);
+  const assetLock=run.config.assetLock;
+  if(assetLock){
+    try {
+      if(!stylePack) throw Error("Missing pinned style");
+      await registryLock(stylePack,assetLock);
+    } catch(err) {
+      await recordStageError(run.id,st.id,"render",String(err));
+      return;
+    }
+  }
   // A look that composes parts draws what the story asks. If the shots say nothing, this render would be a page with nothing
   // on it — refuse it here, naming the shots and the reason, instead of letting the page fall back to its own kit.
   const composingPack = stylePack ? (await registryEntry(stylePack.id).catch(() => undefined))?.pack ?? null : null;
@@ -1226,11 +1236,15 @@ async function runRenderStage(run: RunInfo, st: StageRow, template: Template): P
     WHERE NOT EXISTS (SELECT 1 FROM pipeline_stages WHERE run_id = ${run.id} AND stage = 'draft')
   `;
   const packCap = stylePack ? `pack:${stylePack.id}@${stylePack.version}` : null;
-  const preview = await previewWorkerPin(sql, run.id, packCap);
+  const lock = run.config.visualContract;
+  if (lock && (stylePack?.id !== lock.pack || stylePack.version !== lock.version || plan.payload.engine !== "html-capture"))
+    return void await recordStageError(run.id, st.id, "render", "Pinned visual kit unavailable or changed. Refusing substitution.");
+  const preview = await previewWorkerPin(sql, run.id, lock ? "visual-cell-v1" : packCap);
+  const payload = { ...plan.payload, ...(assetLock ? {assetLock} : {}), ...(lock ? { visualContract: lock } : {}) };
   const pin = preview.workerId;
   const jobId = await createJob({
     type: "render-video",
-    payload: { ...plan.payload },
+    payload,
     channelId: run.channelId,
     priority: URGENT_PRIORITY,
     createdBy: null,
@@ -1238,13 +1252,13 @@ async function runRenderStage(run: RunInfo, st: StageRow, template: Template): P
     // ships; a machine that went away is not pinned and the card says the render may be drawn elsewhere.
     ...(pin ? { preferredWorkerId: pin } : {}),
     // Queued under the pack's capability (or, for runs without a pack, the engine's), so only a worker that can run it claims it.
-    capability: renderJobCapability(plan.payload.engine, plan.payload.transitionSec, stylePack),
+    capability: lock ? "visual-cell-v1" : renderJobCapability(plan.payload.engine, plan.payload.transitionSec, stylePack),
   });
   const music = bedPick ? bedNote(bedPick, template.audio.musicPolicy) : null;
   const starts = payloadSceneStarts(plan.payload);
   // Frozen: the payload hash and the pack that draws it. `intent.parts` travels inside the payload, so a story composed
   // from primitives is covered by the same hash as a named one — a re-render can be compared, not remembered.
-  const frozen = frozenRender(plan.payload, stylePack ? { id: stylePack.id, version: stylePack.version } : null);
+  const frozen = frozenRender(payload, stylePack ? { id: stylePack.id, version: stylePack.version } : null);
   await mergeStageOutput(st.id, {
     jobId,
     frozen,
@@ -1330,8 +1344,19 @@ async function runPreviewStage(run: RunInfo, st: StageRow, template: Template): 
     return;
   }
   const stylePack = await renderPackFor(run.config.stylePack ?? null);
+  const assetLock=run.config.assetLock;
+  if(assetLock){
+    try {
+      if(!stylePack) throw Error("Missing pinned style");
+      await registryLock(stylePack,assetLock);
+    } catch(err) {
+      await recordStageError(run.id,st.id,"preview",String(err));
+      return;
+    }
+  }
   const packCap = stylePack ? `pack:${stylePack.id}@${stylePack.version}` : null;
-  const workers = previewWorkers(await workerCapabilityLists(sql), packCap);
+  const lock = run.config.visualContract;
+  const workers = previewWorkers(await workerCapabilityLists(sql), lock ? "visual-cell-v1" : packCap);
   if (workers === "no-worker") {
     if (recipe === "html-design") {
       await recordStageError(run.id, st.id, "preview", HTML_DESIGN_NEEDS_PREVIEW);
@@ -1406,12 +1431,12 @@ async function runPreviewStage(run: RunInfo, st: StageRow, template: Template): 
   const times = previewTimes(payloadSceneStarts(plan.payload), plan.payload.durationSec);
   const jobId = await createJob({
     type: "preview-frames",
-    payload: previewPayload(plan.payload, times, pageAssetId),
+    payload: { ...previewPayload(plan.payload, times, pageAssetId), ...(assetLock ? {assetLock} : {}), ...(lock ? { visualContract: lock } : {}) },
     channelId: run.channelId,
     priority: URGENT_PRIORITY,
     createdBy: null,
     // Only a worker that has this pack version (and runs preview-frames, 0.11.0+) takes it.
-    ...(packCap ? { capability: packCap as `pack:${string}` } : {}),
+    ...(lock ? { capability: "visual-cell-v1" as const } : packCap ? { capability: packCap as `pack:${string}` } : {}),
   });
   await mergeStageOutput(st.id, {
     jobId,
@@ -1742,6 +1767,7 @@ async function runMuseRender(
   const ext = type === "audio/mpeg" ? "mp3" : type === "audio/ogg" ? "ogg" : "wav";
   const ownerNote = text(st.output.ownerNote).trim();
   const jobId = await startMuseRender({
+    assetLock: run.config.assetLock,
     runId: run.id,
     skillRef: ready.skill,
     channelId: run.channelId,
