@@ -19,7 +19,7 @@
 import { createHash } from "node:crypto";
 import { cleanIdempotencyKey, parseRunCode, type AgentTier } from "./agent-keys.ts";
 import { BLOCKER_EVENT_PREFIX, currentBlockers, PROGRESS_EVENT_PREFIX } from "./muse-bridge.ts";
-import { museStageRefusals } from "./muse-stage.ts";
+import { museStageRefusals, MUSE_RENDER_TIMEOUT_SEC } from "./muse-stage.ts";
 import { clipText, MUSE_CONTEXT_LIMITS, MUSE_TIMEOUT_SEC, versionBefore, type ContextFile, type MuseWorkerFacts } from "./muse-task.ts";
 import { artifactRole, workspaceUploadFlag, type ArtifactRole } from "./run-workspace.ts";
 
@@ -1266,6 +1266,16 @@ const FACADE_PROMPT =
   "Do the work, then write out/result.json in the shape OBJECTIVE.md gives and create out/DONE. " +
   "If you cannot go on without an answer from VEN, do not guess: write out/QUESTIONS.json with your questions and create out/DONE. " +
   "If the task cannot be done, write out/FAILED.json with the reason. Never start a render, publish, approve or change a run.";
+
+/**
+ * The deadline a facade task gets. A still capture renders its scene in headless Chromium, and on a machine with no GPU
+ * that rasterises on the CPU, so it gets the render budget: the conversation budget kills a capture that is merely slow.
+ * The stall watchdog (worker 0.33.0) is what catches one that is genuinely stuck, and it does not need this deadline to
+ * do that. Everything that does not render keeps the conversation budget.
+ */
+export function facadeTimeoutSec(still: { kind: string } | null | undefined): number {
+  return still?.kind === "capture" ? MUSE_RENDER_TIMEOUT_SEC : MUSE_TIMEOUT_SEC;
+}
 
 /**
  * The agent-task payload of one attempt. stage and museStage are "facade", which is not a thinking stage, so the run

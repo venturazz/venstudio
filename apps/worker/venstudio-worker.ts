@@ -50,7 +50,7 @@ import type {
 } from "../../packages/protocol/src/index.ts";
 import type { TemplateProps } from "../render-remotion/src/props.ts";
 
-export const VERSION = "0.35.0";
+export const VERSION = "0.37.0";
 
 /**
  * The operator's VENSTUDIO_AGENT_TASKS as this process inherited it, before the Full Agent profile below can set it to
@@ -6412,7 +6412,7 @@ export function webglUnavailableReason(dir: string): Promise<string | null> {
 }
 
 /**
- * This machine's WebGL2 verdict for the packs that draw with it (worker 0.35.0+). `detectCapabilities` withholds those
+ * This machine's WebGL2 verdict for the packs that draw with it (worker 0.37.0+). `detectCapabilities` withholds those
  * packs from the same probe, so reporting this in the claim lets the portal explain a missing `pack:*` instead of only
  * counting it. `needed` is false when no installed pack draws with WebGL2 — then nothing is withheld and there is
  * nothing to explain. The probe is memoised per Remotion directory, so this costs one browser launch at most.
@@ -9476,8 +9476,9 @@ async function agentTaskHandler(ctx: JobContext): Promise<Record<string, unknown
   log(`agent-task ${ctx.job.id}: wrote ${path.join(dir, "TASK.md")}`);
   await report(0.05, `TASK.md written (${context.length} context file${context.length === 1 ? "" : "s"}, ${written.length} input${written.length === 1 ? "" : "s"}); waiting for the Muse agent to create out/DONE`);
 
-  // A render task (0.16.0+) may take hours, like a Hermes project render; every other task waits at most 50 min.
-  const timeoutSec = clampInt(p.timeoutSec, 5, p.stage === "render" ? AGENT_RENDER_MAX_TIMEOUT_SEC : produce ? AGENT_PRODUCE_MAX_TIMEOUT_SEC : 3000, 2400);
+  // A task that renders on this machine may take hours, like a Hermes project render; every other task waits at most
+  // 50 min. What counts as rendering is in agentTaskBudget.
+  const { timeoutSec, rendersHere } = agentTaskBudget({ timeoutSec: p.timeoutSec, stage: p.stage, produce, still: p.stillOperation !== undefined, capability: ctx.job.capability });
   const pollMs = clampInt(p.pollMs, 200, 10_000, 5000);
   const deadline = Date.now() + timeoutSec * 1000;
   let lastProgress = "";
@@ -9499,7 +9500,15 @@ async function agentTaskHandler(ctx: JobContext): Promise<Record<string, unknown
         await report(r.fraction, r.message);
       }
     }
-    if (Date.now() > deadline) throw new NonRetryableError(`The Muse agent did not create out/DONE within ${timeoutSec >= 120 ? `${Math.round(timeoutSec / 60)} min` : `${timeoutSec} s`}`);
+    if (Date.now() > deadline) {
+      throw new NonRetryableError(
+        `The Muse agent did not create out/DONE within ${timeoutSec >= 120 ? `${Math.round(timeoutSec / 60)} min` : `${timeoutSec} s`}. ` +
+          "Nothing was uploaded, because out/ was never written. " +
+          (rendersHere
+            ? "A render that is still producing frames is slow rather than stuck: give the job a larger timeoutSec instead of retrying it unchanged."
+            : "Check what the agent left in its workspace before retrying."),
+      );
+    }
     await sleep(pollMs);
   }
   // DONE with a FAILED.json beside it is still a failure: the agent finished by saying it could not.
@@ -9581,6 +9590,28 @@ async function agentTaskHandler(ctx: JobContext): Promise<Record<string, unknown
 function clampInt(v: unknown, min: number, max: number, fallback: number) {
   const n = Number(v);
   return Number.isInteger(n) ? Math.max(min, Math.min(max, n)) : fallback;
+}
+
+/**
+ * The deadline an agent task gets, and whether that task renders on this machine (worker 0.37.0).
+ *
+ * A task that renders gets the render budget. A still capture counts as rendering even though its stage is `facade`: it
+ * runs its scene in headless Chromium, and on a machine with no GPU that rasterises on the CPU, so 40 minutes is not a
+ * stuck capture — it is a slow one. The stall watchdog (0.33.0) is what catches a capture that is genuinely stuck, and
+ * it does not need this deadline to do that. Everything else still waits at most 50 min.
+ *
+ * Pure, so the rule is testable on its own rather than only through a whole agent-task run.
+ */
+export function agentTaskBudget(o: {
+  timeoutSec: unknown;
+  stage: unknown;
+  produce: boolean;
+  still: boolean;
+  capability: string | null;
+}): { timeoutSec: number; rendersHere: boolean } {
+  const rendersHere = o.stage === "render" || o.still || o.capability === "muse-still";
+  const max = rendersHere ? AGENT_RENDER_MAX_TIMEOUT_SEC : o.produce ? AGENT_PRODUCE_MAX_TIMEOUT_SEC : 3000;
+  return { timeoutSec: clampInt(o.timeoutSec, 5, max, rendersHere ? max : 2400), rendersHere };
 }
 
 /** Runs ffmpeg with `-progress pipe:1` and reports progress as a fraction of `durationSeconds`. */
@@ -10532,14 +10563,16 @@ function defaultProvisionRun(
 }
 
 /**
- * Called once at the start of a run, before any claim: if this worker cannot render html or 3D because no Remotion
- * project is installed, it installs one from the portal. Bounded (three attempts, six hours apart) and quiet on
- * success, so a box where Remotion genuinely cannot run stops instead of retrying every hour.
+ * Called once at the start of a run, before any claim: when this worker has a gap the portal's installer can fill — no
+ * Remotion project, or a Chromium that does not draw — it runs that installer itself. Bounded (three attempts, six hours
+ * apart) and quiet on success, so a box where the gap genuinely cannot be closed stops instead of retrying every hour.
  */
 async function provisionRenderer(opts: {
   home: string;
   cfg: { portalUrl: string; token: string };
   mode: WorkerMode;
+  /** What is missing, in the worker's own words: it goes into the log so the reason is not guessed from the outcome. */
+  gap: string;
   /** Recomputes the capabilities this run advertises, after a successful install. */
   refresh: () => Promise<void>;
 }): Promise<void> {
@@ -10548,8 +10581,8 @@ async function provisionRenderer(opts: {
   if (!provisionDue(state, Date.now())) {
     if (state.attempts >= PROVISION_MAX_ATTEMPTS) {
       log(
-        `no Remotion renderer here and ${PROVISION_MAX_ATTEMPTS} installs from the portal have failed (${state.lastError ?? "no reason recorded"}); ` +
-          `this worker can only take the stills jobs. Run the installer once as root on this machine to install Chromium's system libraries.`,
+        `${opts.gap}, and ${PROVISION_MAX_ATTEMPTS} installs from the portal have failed (${state.lastError ?? "no reason recorded"}); ` +
+          `this worker can only take the jobs that do not need it. Run the installer once on this machine to see why.`,
       );
     }
     return;
@@ -10563,7 +10596,7 @@ async function provisionRenderer(opts: {
   state.attempts += 1;
   state.lastAt = new Date().toISOString();
   await writeProvisionState(opts.home, state);
-  log(`no Remotion renderer here: running the portal's installer as ${process.env.USER ?? "this account"} (attempt ${state.attempts} of ${PROVISION_MAX_ATTEMPTS}); this takes a few minutes`);
+  log(`${opts.gap}: running the portal's installer as ${process.env.USER ?? "this account"} (attempt ${state.attempts} of ${PROVISION_MAX_ATTEMPTS}); this takes a few minutes`);
   const r = await runProvisioner({ home: opts.home, portalUrl: opts.cfg.portalUrl, mode: opts.mode, expectedSha256: info.installSha256 });
   if (r.ok) {
     log("installer finished: re-reading capabilities and environments");
@@ -10573,7 +10606,7 @@ async function provisionRenderer(opts: {
   }
   state.lastError = r.reason;
   await writeProvisionState(opts.home, state);
-  log(`could not install the renderer: ${r.reason}`);
+  log(`could not install what was missing: ${r.reason}`);
 }
 
 async function reportUpdate(client: PortalClient, body: UpdateReportRequest): Promise<void> {
@@ -11037,15 +11070,25 @@ export async function loop(opts: {
     // 0.22.0: a result left on disk that the portal never acknowledged is reported before anything new is claimed.
     await sweepUnackedInbox(opts.home, client).catch((err: unknown) => log(`inbox sweep: ${(err as Error).message}`));
 
-    // No Remotion project means no html or 3D looks on this worker. Before claiming anything, install one from the
-    // portal: the same install.sh the owner would run, as this account, bounded (see provisionRenderer).
-    if (!capabilities.includes("remotion-2d")) {
+    // Two gaps the portal's installer can close, and both must close before anything is claimed: no Remotion project
+    // means no html or 3D looks, and a Chromium that does not draw means every WebGL2 pack is withheld and muse-still
+    // with it. The probe is the same one detectCapabilities just ran, so asking costs nothing.
+    const webgl = await webglStatus(opts.home);
+    const gap = !capabilities.includes("remotion-2d")
+      ? "no Remotion renderer here"
+      : webgl.needed && !webgl.ready
+        ? `no Chromium that draws here (${webgl.reason ?? "the WebGL2 probe failed"})`
+        : null;
+    if (gap) {
       await provisionRenderer({
         home: opts.home,
         cfg,
         mode: opts.mode,
+        gap,
         refresh: async () => {
           clearRemotionProbeCache();
+          // The browser just changed, so both probes must be believed again rather than replayed from the cache.
+          clearHtmlCaptureCache();
           capabilities = await detectCapabilities(opts.home);
           await refreshEnvironments();
           log(`provisioned; capabilities now: ${capabilities.join(", ")}`);

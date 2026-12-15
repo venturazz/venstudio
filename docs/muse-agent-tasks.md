@@ -213,7 +213,8 @@ Muse when the run has its own voice stage and a worker has the skill.
    "skip any voiceover step"), `BRIEF.md` (the approved skill brief, shots, captions, script, and the owner's revision
    note when there is one), `CONTRACT.md` (the pack contract), `SPEC.json` (1080x1920 or the run's frame, fps, length)
    and the narration as `in/narration.wav`. The deliverable is `out/video.mp4`.
-3. The worker waits up to four hours for it (other tasks: 40 min), accepts `video.mp4` only on a render task, checks it
+3. The worker waits up to four hours for it — as it does for a still capture, which draws its scene in headless Chromium
+   and therefore also renders on this machine; other tasks wait 40 min — accepts `video.mp4` only on a render task, checks it
    is an MP4 of at most 200 MB, and uploads it as `agent-video.mp4`.
 4. The portal checks the bytes like a Hermes video, stores it (executor `muse-agent`, renderer `muse`), and queues the
    same `hermes-mux` job that lays the run's narration and mix on; then the quality check runs as for Hermes.
@@ -396,7 +397,7 @@ worker id (`workerId`), the prompt's SHA-256 (`promptSha256`) and the context fi
 | media out | 10 files, 25 MB each |
 | `result.json` | 256 KB, valid JSON |
 | page files | 20 files, 300 KB together (html-design only) |
-| wait for DONE | 40 min (`timeoutSec` 2400), polled every 5 s |
+| wait for DONE | 40 min (`timeoutSec` 2400); four hours on a render task or a still capture, polled every 5 s |
 
 The portal checks context with the same rules (`contextIssues`) before it queues a job, and cuts a long `PLAN.md` or
 `CONTRACT.md` to fit, so the worker never refuses a job the portal made.
@@ -417,7 +418,8 @@ The portal checks context with the same rules (`contextIssues`) before it queues
 
 The worker does not wake the agent. The owner's Muse agent has a first-party hook, `venstudio-inbox`, that looks in
 `/home/hatch/venstudio/inbox/` every 60 s and wakes the agent when a folder has a `TASK.md` and no `out/DONE`. Waking
-takes minutes. The worker holds the job (and its lease, through heartbeats) while it waits, up to 40 min.
+takes minutes. The worker holds the job (and its lease, through heartbeats) while it waits, up to 40 min — or up to four
+hours when the task renders (a render task, or a still capture).
 
 A hold run lasts about 59 minutes (worker 0.22.0; `--max-minutes N` changes it), which leaves about a minute between one
 hourly start and the next. A task claimed late in that window keeps the process running past the next hourly start; the
@@ -488,5 +490,5 @@ Nyx, this is how VenStudio inbox tasks work. Please keep it as a standing rule.
 6. Make the pictures yourself; do not copy images from the web. No real people, no logos, no brands unless SPEC.json asks for them.
 7. For a render task (Stage: render), render with the installed skill TASK.md names (its Skill folder and Kit folder; run the kit's setup.sh once if it is not set up), from BRIEF.md and CONTRACT.md, at the size and length in SPEC.json. Time the shots and burned-in captions to in/narration; skip the skill's own voiceover step, because the studio adds the narration afterwards. Save the finished video as out/video.mp4.
 8. While you work, keep out/PROGRESS.json current: {"step": 2, "of": 4, "note": "short text"}. It is optional and never uploaded.
-9. If you cannot make the deliverable, write out/FAILED.json with {"reason": "what went wrong"} (no DONE needed). The studio shows your reason at once. Do not leave a task without either DONE or FAILED.json: the job waits up to 40 minutes.
+9. If you cannot make the deliverable, write out/FAILED.json with {"reason": "what went wrong"} (no DONE needed). The studio shows your reason at once. Do not leave a task without either DONE or FAILED.json: the job does not wait forever (40 minutes, or four hours on a render task or a still capture).
 ```

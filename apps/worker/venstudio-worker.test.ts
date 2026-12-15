@@ -11,6 +11,7 @@ import {
   ffmpegPath,
   AlreadyRunningError,
   advertisedJobTypes,
+  agentTaskBudget,
   buildRenderArgs,
   enroll,
   handlers,
@@ -1037,4 +1038,50 @@ test("a shot's intent survives the payload, because the page draws it", () => {
     () => parseRenderSpec(renderPayload({ shots: [{ shotRef: "s1", assetId: A1, seconds: 2, motion: "zoom-in", intent: { structure: 7 } }, { shotRef: "s2", assetId: A2, seconds: 2.5, motion: "pan-left" }] })),
     /intent\.structure must be a word/,
   );
+});
+
+// A still capture renders its scene in headless Chromium, and on a machine with no GPU that rasterises on the CPU. The
+// 40-minute conversation budget killed captures that were merely slow (frames were being produced), so the budget has to
+// follow what the task actually does rather than its stage label.
+const RENDER = 4 * 3600;
+
+test("a still capture gets the render budget, whatever names it", () => {
+  // The bug this fixes: a still's stage is `facade`, so its ceiling was 50 minutes and a larger request was cut down to
+  // it. The capability is what a Muse still is routed under, so it now reaches the render ceiling.
+  assert.deepEqual(agentTaskBudget({ timeoutSec: 4 * 3600, stage: "facade", produce: false, still: false, capability: "muse-still" }), {
+    timeoutSec: RENDER,
+    rendersHere: true,
+  });
+  // The typed worker operation says the same thing a second way.
+  assert.deepEqual(agentTaskBudget({ timeoutSec: undefined, stage: "facade", produce: false, still: true, capability: null }), {
+    timeoutSec: RENDER,
+    rendersHere: true,
+  });
+  // An explicit, smaller deadline is still the caller's decision: the worker bounds a deadline, it does not overrule one.
+  assert.equal(agentTaskBudget({ timeoutSec: 2400, stage: "facade", produce: false, still: false, capability: "muse-still" }).timeoutSec, 2400);
+});
+
+test("a task that does not render keeps the 50-minute ceiling", () => {
+  // A larger request is still clamped: an agent that never writes out/ must not hold a worker for hours.
+  assert.deepEqual(agentTaskBudget({ timeoutSec: 7200, stage: "facade", produce: false, still: false, capability: null }), {
+    timeoutSec: 3000,
+    rendersHere: false,
+  });
+  assert.deepEqual(agentTaskBudget({ timeoutSec: undefined, stage: "ask", produce: false, still: false, capability: null }), {
+    timeoutSec: 2400,
+    rendersHere: false,
+  });
+});
+
+test("an explicit render deadline is honoured inside the render ceiling", () => {
+  assert.equal(agentTaskBudget({ timeoutSec: 600, stage: "render", produce: false, still: false, capability: null }).timeoutSec, 600);
+  assert.equal(agentTaskBudget({ timeoutSec: 99 * 3600, stage: "render", produce: false, still: false, capability: null }).timeoutSec, RENDER);
+  // Produce has its own, smaller ceiling.
+  assert.equal(agentTaskBudget({ timeoutSec: 99 * 3600, stage: "facade", produce: true, still: false, capability: null }).timeoutSec, 3 * 3600);
+});
+
+test("garbage in the payload falls back to the budget for what the task is", () => {
+  assert.equal(agentTaskBudget({ timeoutSec: "soon", stage: "render", produce: false, still: false, capability: null }).timeoutSec, RENDER);
+  assert.equal(agentTaskBudget({ timeoutSec: "soon", stage: "facade", produce: false, still: false, capability: null }).timeoutSec, 2400);
+  assert.equal(agentTaskBudget({ timeoutSec: 1, stage: "facade", produce: false, still: false, capability: null }).timeoutSec, 5);
 });
