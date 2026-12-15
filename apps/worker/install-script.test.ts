@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -363,4 +363,113 @@ test("--check names the browser the render path will run", async () => {
   const pinned = await box.installStatus(["--check", "--chromium", chrome]);
   assert.equal(pinned.code, 0, pinned.stdout);
   assert.match(pinned.stdout, /browser: +pinned to .*chrome-131 \(survives a reinstall/);
+});
+
+test("the installer fetches the browser the portal names, and pins it only once it runs", () => {
+  const box = sandbox();
+  const start = SCRIPT.indexOf("# --- the browser the render path runs");
+  const marker = "\nensure_browser\n";
+  const end = SCRIPT.indexOf(marker, start) + marker.length;
+  assert.ok(start > 0 && end > start, "the browser step must be findable in install.sh");
+  const block = SCRIPT.slice(start, end);
+
+  const home = path.join(box.root, "bhome");
+  const bin = path.join(box.root, "bbin");
+  mkdirSync(path.join(home, "browser"), { recursive: true });
+  mkdirSync(bin, { recursive: true });
+  // curl -o FILE URL: record the URL, write a placeholder archive.
+  const curlLog = path.join(box.root, "curl.log");
+  writeFileSync(
+    path.join(bin, "curl"),
+    `#!/bin/sh\nfor a in "$@"; do case "$a" in http*) echo "$a" >> ${curlLog} ;; esac; done\nprintf 'PK' > "$3"\nexit 0\n`,
+  );
+  // unzip lays down what the archive would contain: a binary that reports the version.
+  writeFileSync(
+    path.join(bin, "unzip"),
+    `#!/bin/sh\nD="$4"\nmkdir -p "$D/chrome-headless-shell-linux64"\nprintf '#!/bin/sh\\necho "Chromium 131.0.6778.99"\\n' > "$D/chrome-headless-shell-linux64/chrome-headless-shell"\nchmod +x "$D/chrome-headless-shell-linux64/chrome-headless-shell"\n`,
+  );
+  // The box this test runs on need not be x86_64; Chrome for Testing publishes linux64 only, and the guard that says so
+  // is exercised again at the end.
+  const uname = path.join(bin, "uname");
+  writeFileSync(uname, '#!/bin/sh\n[ "$1" = "-m" ] && { echo x86_64; exit 0; }\necho Linux\n');
+  chmodSync(path.join(bin, "curl"), 0o755);
+  chmodSync(path.join(bin, "unzip"), 0o755);
+  chmodSync(uname, 0o755);
+
+  const file = path.join(box.root, "browser-step.sh");
+  writeFileSync(
+    file,
+    [
+      "set -euo pipefail",
+      `HOME_DIR=${JSON.stringify(home)}`,
+      'CHROMIUM_PATH=""',
+      "BROWSER_VERSION=131.0.6778.99",
+      "NO_PROVISION=0",
+      "say() { printf '[venstudio] %s\\n' \"$*\"; }",
+      block,
+      'printf "PINNED=%s\\n" "$CHROMIUM_PATH"',
+    ].join("\n"),
+  );
+  const step = () => spawnSync("bash", [file], { encoding: "utf8", env: { ...box.env, PATH: `${bin}:/usr/bin:/bin` } });
+
+  const first = step();
+  assert.equal(first.status, 0, first.stderr);
+  assert.match(first.stdout, /installing Chrome for Testing 131\.0\.6778\.99/);
+  assert.match(
+    first.stdout,
+    new RegExp(`PINNED=${home}/browser/131\\.0\\.6778\\.99/chrome-headless-shell-linux64/chrome-headless-shell`),
+    "the install must pin what it installed, or the worker keeps rendering with the renderer's browser",
+  );
+  assert.match(readFileSync(curlLog, "utf8"), /chrome-for-testing-public\/131\.0\.6778\.99\/linux64\/chrome-headless-shell-linux64\.zip/);
+
+  // Second time round it is here and it runs, so nothing is fetched again.
+  rmSync(curlLog, { force: true });
+  const second = step();
+  assert.equal(second.status, 0, second.stderr);
+  assert.match(second.stdout, /already here/);
+  assert.equal(existsSync(curlLog), false, "a browser that is already here must not be downloaded again");
+
+  // And on a machine Chrome for Testing has no build for, it says so instead of downloading something that cannot run.
+  // The guard only matters when a download would be needed, so clear what is here first.
+  rmSync(path.join(home, "browser"), { recursive: true, force: true });
+  writeFileSync(uname, '#!/bin/sh\necho aarch64\n');
+  chmodSync(uname, 0o755);
+  const arm = step();
+  assert.equal(arm.status, 0, arm.stderr);
+  assert.match(arm.stdout, /no build for aarch64/);
+});
+
+test("an unsubstituted browser placeholder means no browser is fetched", () => {
+  const box = sandbox();
+  const start = SCRIPT.indexOf("# --- the browser the render path runs");
+  const marker = "\nensure_browser\n";
+  const block = SCRIPT.slice(start, SCRIPT.indexOf(marker, start) + marker.length);
+  const home = path.join(box.root, "bhome");
+  const bin = path.join(box.root, "bbin");
+  mkdirSync(home, { recursive: true });
+  mkdirSync(bin, { recursive: true });
+  const curlLog = path.join(box.root, "curl.log");
+  writeFileSync(path.join(bin, "curl"), `#!/bin/sh\necho "$@" >> ${curlLog}\nprintf 'PK' > "$3"\nexit 0\n`);
+  chmodSync(path.join(bin, "curl"), 0o755);
+
+  const file = path.join(box.root, "browser-step.sh");
+  writeFileSync(
+    file,
+    [
+      "set -euo pipefail",
+      `HOME_DIR=${JSON.stringify(home)}`,
+      'CHROMIUM_PATH=""',
+      'BROWSER_VERSION="{{BROWSER_VERSION}}"',
+      "NO_PROVISION=0",
+      "say() { printf '[venstudio] %s\\n' \"$*\"; }",
+      // The install body is reached through the same case that drops the placeholder in the real script.
+      'case "$BROWSER_VERSION" in *"{{"*) BROWSER_VERSION="" ;; esac',
+      block,
+      'printf "PINNED=%s\\n" "$CHROMIUM_PATH"',
+    ].join("\n"),
+  );
+  const r = spawnSync("bash", [file], { encoding: "utf8", env: { ...box.env, PATH: `${bin}:/usr/bin:/bin` } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), "PINNED=", "no browser is pinned when nobody named one");
+  assert.equal(existsSync(curlLog), false, "a literal placeholder must never reach curl");
 });

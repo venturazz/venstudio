@@ -19,6 +19,11 @@
 #   --no-provision  never install the renderer from the portal on this machine (a worker without --with-remotion would
 #                  otherwise fetch the portal's installer itself on its first run; use this on a box that must not
 #                  install a browser, and in a test that stands for one).
+#   --browser-version V
+#                  install and pin this Chrome for Testing build instead of the renderer's own browser. The portal fills
+#                  this in when it serves the file, so the fleet renders with one build without anyone choosing per
+#                  machine; passing it changes one machine. The build is verified by running it, and the WebGL2 probe is
+#                  what then proves it draws. --chromium PATH still wins over it.
 #   --chromium PATH
 #                  pin the browser the render path runs, instead of the one the renderer provisions. A Chrome-for-Testing
 #                  build can start SwANGLE and still hand back black frames on a GPU-less VM — it fails every probe, so
@@ -49,6 +54,12 @@ PORTAL="{{PORTAL_URL}}"
 # The portal's Ed25519 public key for signed worker updates, filled in by the portal that served this file. It is part
 # of what the owner's sha256 check of this file covers.
 UPDATE_KEY="{{UPDATE_PUBLIC_KEY}}"
+# The Chrome for Testing build the portal wants its workers to render with, filled in by the portal that served this
+# file. It matters because which build draws is not a per-machine decision: a Chrome-for-Testing build can initialise
+# SwANGLE and still hand back black frames where an older headless shell draws, and a worker that cannot draw loses
+# every WebGL2 pack. Empty means nobody named one (a copy of this file run from the repo, or a portal that does not pin
+# a browser), and then the renderer's own browser is left in place.
+BROWSER_VERSION="{{BROWSER_VERSION}}"
 CODE=""
 NAME="$(hostname)"
 MODE=""
@@ -70,6 +81,7 @@ while [ $# -gt 0 ]; do
     --with-remotion) WITH_REMOTION=1; shift ;;
     --no-provision) NO_PROVISION=1; shift ;;
     --chromium) CHROMIUM="${2:-}"; shift 2 ;;
+    --browser-version) BROWSER_VERSION="${2:-}"; shift 2 ;;
     --user) AS_USER="${2:-}"; AS_USER_SET=1; shift 2 ;;
     --stay-root) STAY_ROOT=1; shift ;;
     --check) CHECK_ONLY=1; shift ;;
@@ -114,6 +126,15 @@ if [ -n "$CHROMIUM" ]; then
   else
     echo "--chromium: no such file: $CHROMIUM (pass a path to the Chromium the render path should run)" >&2; exit 2
   fi
+fi
+
+# An unfilled placeholder means "nobody named a browser": a copy of this file run from the repo, or a portal that does
+# not pin one. Never let a literal "{{BROWSER_VERSION}}" reach curl.
+case "$BROWSER_VERSION" in *"{{"*) BROWSER_VERSION="" ;; esac
+if [ -n "$BROWSER_VERSION" ]; then
+  case "$BROWSER_VERSION" in
+    *[!0-9.]*) echo "--browser-version: not a Chrome for Testing version: $BROWSER_VERSION" >&2; exit 2 ;;
+  esac
 fi
 
 say0() { printf '[venstudio] %s\n' "$*"; }
@@ -219,6 +240,8 @@ if [ "$CHECK_ONLY" = 1 ]; then
   webgl=""
   if [ -n "$CHROMIUM_PATH" ]; then
     echo "  browser:        pinned to $CHROMIUM_PATH (survives a reinstall and every self-update)"
+  elif [ -n "$BROWSER_VERSION" ]; then
+    echo "  browser:        Chrome for Testing $BROWSER_VERSION, installed here on the next install (--chromium PATH chooses another)"
   else
     echo "  browser:        the renderer's own (pass --chromium PATH to pin a Chromium that draws on this machine)"
   fi
@@ -411,6 +434,72 @@ rm -f "$HOME_DIR/app/update-pending"
 if [ -f "$HOME_DIR/app/update-state.json" ]; then
   "$NODE_BIN" -e 'const fs=require("fs"); const f=process.argv[1]; try { const s=JSON.parse(fs.readFileSync(f,"utf8")); delete s.pending; fs.writeFileSync(f, JSON.stringify(s, null, 2)); } catch { fs.rmSync(f, { force: true }); }' "$HOME_DIR/app/update-state.json"
 fi
+
+# --- the browser the render path runs ---------------------------------------------
+# Which Chromium draws is not a per-machine decision. A Chrome-for-Testing build can initialise SwANGLE and still hand
+# back black frames where an older headless shell draws on the same box, and a worker that cannot draw loses every pack
+# that uses WebGL2 (blocky-story, voxel-build) and muse-still with them. So the portal names one build in the file it
+# serves and this installs it the way it installs Node: once, into $HOME_DIR/browser, then verified by running it.
+# What the download proves is that this build starts here and reports that version — Chrome for Testing publishes no
+# per-artifact checksum — and the WebGL2 probe is what proves it draws, so a build that passes this and fails that is
+# reported as a black render rather than silently withheld. Nothing here is fatal: a machine that cannot get the
+# browser keeps the renderer's own one and still does every job that does not draw.
+unzip_to() { # archive.zip target-dir
+  if command -v unzip >/dev/null 2>&1; then unzip -q "$1" -d "$2"
+  elif command -v bsdtar >/dev/null 2>&1; then bsdtar -xf "$1" -C "$2"
+  elif command -v python3 >/dev/null 2>&1; then python3 -c 'import sys,zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$1" "$2"
+  else return 1
+  fi
+}
+
+browser_runs() { # binary version
+  [ -x "$1" ] || return 1
+  "$1" --version 2>/dev/null | grep -qF "$2"
+}
+
+ensure_browser() {
+  # An explicit --chromium is the operator's word and wins; --no-provision means this machine installs nothing.
+  [ -n "$CHROMIUM_PATH" ] && return 0
+  [ -n "$BROWSER_VERSION" ] || return 0
+  [ "$NO_PROVISION" = 1 ] && return 0
+  BROWSER_BIN="$HOME_DIR/browser/$BROWSER_VERSION/chrome-headless-shell-linux64/chrome-headless-shell"
+  if browser_runs "$BROWSER_BIN" "$BROWSER_VERSION"; then
+    CHROMIUM_PATH="$BROWSER_BIN"
+    say "browser: $BROWSER_VERSION is already here"
+    return 0
+  fi
+  case "$(uname -m)" in
+    x86_64|amd64) ;;
+    *) say "browser: Chrome for Testing publishes no build for $(uname -m); the renderer's own browser stays in place"; return 0 ;;
+  esac
+  BROWSER_URL="https://storage.googleapis.com/chrome-for-testing-public/$BROWSER_VERSION/linux64/chrome-headless-shell-linux64.zip"
+  BROWSER_ZIP="/tmp/venstudio-browser-$$.zip"
+  say "browser: installing Chrome for Testing $BROWSER_VERSION into $HOME_DIR/browser"
+  if ! curl -fsSL -o "$BROWSER_ZIP" "$BROWSER_URL"; then
+    rm -f "$BROWSER_ZIP"
+    say "browser: could not download $BROWSER_URL; the renderer's own browser stays in place"
+    return 0
+  fi
+  rm -rf "$HOME_DIR/browser/$BROWSER_VERSION"
+  mkdir -p "$HOME_DIR/browser/$BROWSER_VERSION"
+  if ! unzip_to "$BROWSER_ZIP" "$HOME_DIR/browser/$BROWSER_VERSION"; then
+    rm -f "$BROWSER_ZIP"
+    rm -rf "$HOME_DIR/browser/$BROWSER_VERSION"
+    say "browser: cannot unpack a .zip here (no unzip, bsdtar or python3); the renderer's own browser stays in place"
+    return 0
+  fi
+  rm -f "$BROWSER_ZIP"
+  chmod +x "$BROWSER_BIN" 2>/dev/null || true
+  if browser_runs "$BROWSER_BIN" "$BROWSER_VERSION"; then
+    CHROMIUM_PATH="$BROWSER_BIN"
+    say "browser: $BROWSER_VERSION installed, and it starts here; run.sh will pin it"
+  else
+    rm -rf "$HOME_DIR/browser/$BROWSER_VERSION"
+    say "browser: $BROWSER_VERSION does not start on this machine; the renderer's own browser stays in place"
+  fi
+}
+
+ensure_browser
 
 # run.sh: the one entry point for schedulers. Idempotent and quiet on success.
 # After a self-update the worker starts the new version itself and rolls it back if it fails twice before its first
