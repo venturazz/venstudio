@@ -87,6 +87,7 @@ async function producibleStyles(): Promise<ProducibleStyle[]> {
       mode,
       info: {
         id: pack.id,
+        ...(pack.id === "blocky-story" ? {visual_scenes:["cell-v1"]} : {}),
         name: pack.name,
         version: pack.version,
         status: pack.status,
@@ -239,7 +240,13 @@ async function produceVideo(args: ProduceArgs, ctx: ToolContext) {
 
   const style = (await producibleStyles()).find((s) => s.id === args.styleId);
   if (!style) throw new ToolError(422, `style_id ${args.styleId} is not a style Muse can produce. Call list_styles for the ids.`);
+  if (args.visualScene) {
+    const [ready]=await db()`SELECT id FROM workers WHERE status='active' AND 'visual-cell-v1'=ANY(capabilities)
+      AND 'preview-frames'=ANY(job_types) AND 'render-video'=ANY(job_types) LIMIT 1`;
+    if (!ready) throw new ToolError(422,"No worker reports visual-cell-v1 with the pinned blocky-story kit. No substitute was queued.");
+  }
   const result = await startRun({
+    visualScene: args.visualScene,
     channelId: args.channelId,
     templateId: style.templateId,
     format: args.format,
@@ -409,8 +416,9 @@ async function runResult(args: RunRefArgs, ctx: ToolContext) {
     files: await runFiles(run.id),
   };
 
+  const visual = cfg.visualContract ? {visual_contract: cfg.visualContract} : {};
   const picked = pickStills(stills);
-  if (!ctx.inlineImages) return { value: shapeRunResult(input, { sentStills: picked, skippedStills: 0, inline: false }) };
+  if (!ctx.inlineImages) return { value: {...visual, ...shapeRunResult(input, { sentStills: picked, skippedStills: 0, inline: false })} };
 
   // MCP: the stills go as image content, each and all together under a size cap; one that is too big is skipped.
   const infos = await Promise.all(picked.map((s) => readStill(s.artifactId)));
@@ -425,7 +433,7 @@ async function runResult(args: RunRefArgs, ctx: ToolContext) {
     images.push({ data: bytes.toString("base64"), mimeType: info.contentType });
     sent.push(s);
   }
-  return { value: shapeRunResult(input, { sentStills: sent, skippedStills: picked.length - sent.length, inline: true }), images };
+  return { value: {...visual, ...shapeRunResult(input, { sentStills: sent, skippedStills: picked.length - sent.length, inline: true })}, images };
 }
 
 async function steerRun(args: SteerArgs, ctx: ToolContext) {

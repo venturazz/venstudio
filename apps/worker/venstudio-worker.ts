@@ -48,7 +48,7 @@ import type {
 } from "../../packages/protocol/src/index.ts";
 import type { TemplateProps } from "../render-remotion/src/props.ts";
 
-export const VERSION = "0.29.0";
+export const VERSION = "0.30.0";
 
 // ---------------------------------------------------------------------------
 // Config
@@ -340,6 +340,7 @@ export async function detectCapabilities(home?: string, onProbe: (name: string) 
   const glIssue = needsGL ? await webglUnavailableReason(remotionDir(home)) : null;
   if (glIssue !== null) log(`WebGL2 unavailable; withholding ${[...WEBGL_PACKS].join(", ")}: ${glIssue.slice(0, 500)}`);
   for (const c of packCapabilitiesFor(index, caps, probed, VERSION, html, envReady, needsGL && glIssue === null)) if (!caps.includes(c as Capability)) caps.push(c as Capability);
+  if (caps.includes("preview-frames") && caps.includes("pack:blocky-story@0.1.2") && html.some(p=>p.id === CELL.pack && p.sha256 === CELL.sha256)) caps.push("visual-cell-v1");
   // Agent skills (0.17.0+): skill:<id>@<version> for each installed skill, only where the Muse agent takes tasks.
   if (process.env.VENSTUDIO_AGENT_TASKS === "1") {
     if (caps.includes("ffmpeg")) {
@@ -2841,9 +2842,12 @@ const htmlCaptureRenderer: RendererPlugin = {
       drawsCaptions: pack.drawsCaptions,
     });
     r.ctx.progress(0.15, pageRoot ? `Rendering the page Hermes designed (${pack.id}) in headless Chromium` : `Rendering ${pack.id} in headless Chromium`);
+    const lock = r.ctx.job.payload.visualContract;
+    const root = lock === undefined ? pack.dir : await stageLockedScene(r.ctx.workDir, pack, lock);
+    if (lock !== undefined) await checkLockedPreview(chrome,root,props,r.ctx.workDir,r.ctx.signal);
     const got = await captureHtml({
       chrome,
-      root: pack.dir,
+      root,
       pageRoot,
       inDir: path.join(r.ctx.workDir, "in"),
       props,
@@ -2858,11 +2862,13 @@ const htmlCaptureRenderer: RendererPlugin = {
       signal: r.ctx.signal,
       onProgress: (f) => r.ctx.progress(0.15 + f * 0.65, `Rendering ${Math.round(f * 100)}%`),
     });
+    if (lock !== undefined && (got.violations.length || got.consoleErrors.length)) throw new NonRetryableError("Locked scene reported a capture error");
     const drawn = pack.drawsCaptions && r.spec.captions.length > 0;
     return {
       captionsBurned: drawn,
       captionNote: drawn && !r.spec.fontAssetId ? "no font in Assets; the template draws captions with its own font" : null,
       extra: {
+        ...(lock !== undefined ? {visualEvidence:{...CELL, checkedFrames:3}} : {}),
         htmlPack: { id: pack.id, version: pack.version },
         template: pack.id,
         frames: got.frames,
@@ -4870,6 +4876,133 @@ export const STILL_DRAW_BUDGET_MS = 3 * 60_000;
 export const STILL_FRAME_CEILING = 12_000;
 
 /** An entry of html/packs.json, written by the portal's bundle builder (apps/portal/lib/install-bundle.ts). */
+// Registry pins are mirrored in the self-contained worker. The test uses the actual vendored render tree.
+const CELL = { pack: "blocky-story", version: "0.1.2", sha256: "3c59200116b8a9f7fff526ad95ca66b7efa6f896c5d7156dbf30a3091fb33a11", scene: "cell-v1", cast: 3 } as const;
+
+export function checkVisualRoute(capability: string, lock: unknown, override: boolean) {
+  if ((lock !== undefined) !== (capability === "visual-cell-v1") || (lock !== undefined && override))
+    throw new NonRetryableError("Visual contract / renderer mismatch");
+}
+
+export async function stageLockedScene(workDir: string, pack: InstalledHtmlPack, lock: unknown) {
+  if (!isRecord(lock) || Object.entries(CELL).some(([k,v])=>lock[k]!==v) || pack.id!==CELL.pack ||
+      pack.version!==CELL.version || pack.sha256!==CELL.sha256 || pack.designed)
+    throw new NonRetryableError("Expected cell-v1 / blocky-story@0.1.2; kit substitution forbidden");
+  const root = await mkdtemp(path.join(workDir,"visual-"));
+  // Copy regular files only, verify the actual snapshot (not a cached capability).
+  for (const rel of Object.keys(await treeHashes(pack.dir))) {
+    const file = path.join(root,rel);
+    await mkdir(path.dirname(file),{recursive:true});
+    await copyFile(path.join(pack.dir,rel),file);
+  }
+  if (renderDigestOf(await treeHashes(root)) !== CELL.sha256) throw new NonRetryableError("Visual kit digest mismatch; restore the signed renderer");
+  const index = path.join(root,"index.html");
+  const html = await readFile(index,"utf8");
+  const entry = '<script src="page.js"></script>';
+  if (!html.includes(entry)) throw new NonRetryableError("Missing blocky entry");
+  await writeFile(index,html.replace(entry,()=>CELL_MODULE));
+  return root;
+}
+
+export async function checkLockedPreview(chrome:string, root:string, props:HtmlCaptureProps, cwd:string, signal:AbortSignal) {
+  const frames: Buffer[]=[];
+  const size={width:360,height:640,fps:1,totalFrames:6};
+  const audit=await captureHtml({chrome,root,props:{...props,...size,captions:[]},...size,inDir:null,cwd,signal,
+    output:path.join(cwd,"unused-cell.mp4"),burn:null,timeoutMs:90000,
+    stills:{frames:[0,3,5],onStill:async (_i,_f,jpeg)=>{frames.push(Buffer.from(jpeg));}}});
+  if (audit.consoleErrors.length || audit.violations.length || frames.length!==3 || new Set(frames.map(stillHash)).size!==3)
+    throw new NonRetryableError("Locked scene missing, static or degraded: "+audit.consoleErrors.slice(0,2).join("; "));
+  for(const frame of frames) checkStill(frame,true);
+  return frames;
+}
+
+// Trusted choreography only. The kit owns geometry, materials, rig, animation helpers and face textures.
+const CELL_MODULE = String.raw`<script type="module">
+import { THREE as T } from './assets/engine/core.js';
+import { Char, PRESETS, preloadFaces } from './assets/engine/chars.js';
+import { applyPose, basePose, idle } from './assets/engine/acting.js';
+const load=T.TextureLoader.prototype.load;
+T.TextureLoader.prototype.load=function(url,...args){
+  const atlas=window.__BLOCKY_ATLASES[url.slice(1)] || window.__BLOCKY_ATLASES[url.slice(8)];
+  if (!atlas) throw Error('Required face atlas unavailable: '+url);
+  return load.call(this,atlas,...args);
+};
+const world=new T.Scene(), cam=new T.PerspectiveCamera(39,9/16,.1,80);
+let view, props, caption;
+const cast=[];
+function block(parent,x,y,z,w,h,d,color){
+  const obj=new T.Mesh(new T.BoxGeometry(w,h,d),new T.MeshStandardMaterial({color}));
+  obj.position.set(x,y,z);parent.add(obj);return obj;
+}
+function build(){
+  world.background=new T.Color(0x18283c);
+  world.add(new T.HemisphereLight(0xd5ebff,0x827371,1.65));
+  const sun=new T.DirectionalLight(0xffe4c5,2.25);sun.position.set(-4,9,8);world.add(sun);
+  const blue=new T.PointLight(0x77ddff,70,16);blue.position.set(1,7,-3);world.add(blue);
+  block(world,0,0,-7,40,40,1,0x354761);
+  for(let i=-6;i<=6;i++) for(let j=-6;j<9;j++)block(world,i*2,-.12,j*2,1.98,.22,1.98,(i+j)%2?0x546275:0x647285);
+  for(const side of [-1,1]){
+    block(world,side*6.4,4,0,4,12,1,0x50647d);
+    block(world,side*4.65,4,0,.52,10,1.2,0x20344f);
+    block(world,side*4.65,7,.7,.3,1,.18,0xffb34e);
+    const light=new T.PointLight(0xff9944,26,6);light.position.set(side*4.6,7,1.35);world.add(light);
+    for(let j=0;j<4;j++)block(world,side*(1+j),4,0,.13,8,.17,0x1b3148);
+  }
+  for(const y of [.24,7.9])block(world,0,y,0,9,.33,.32,0x26394a);
+  block(world,0,10,0,18,4,1,0x334764);
+  block(world,0,8.45,.54,5,.19,.15,0xc2efff);
+  for(let i=-3;i<=3;i++)block(world,i,9.2,.56,.42,.24,.1,0xf6b032).rotation.z=.42;
+  const uniforms=[{...PRESETS.hero,face:'hero',hair:'messy',shirt:'#ff7318',pants:'#db4c15',stripe:'#fff2c4'},
+    ...['mustache','plain'].map((face,i)=>({...PRESETS.coach,face,skin:i?'#f9c486':'#bc7347',hair_color:'#142c56',shirt:i?'#3462a8':'#23509b',pants:'#122642',sleeves:'long',extras:['badge:#ffd22d']}))];
+  uniforms.forEach((look,i)=>{
+    const c=new Char({...look,name:['prisoner','left','right'][i]});
+    cast.push(c);world.add(c.root);
+    if(i){block(c.torso,0,.26,0,2.09,.27,1.09,0x122034);block(c.torso,0,.26,.57,.36,.2,.08,0xffbc29);
+      block(c.head,0,1.15,.66,.3,.25,.06,0xffcf46);}
+    const shadow=new T.Mesh(new T.CircleGeometry(1,36),new T.MeshBasicMaterial({color:0x102032,opacity:.42,transparent:true}));
+    shadow.rotation.x=-Math.PI/2;shadow.scale.set(1.9,.72,1);shadow.position.y=.015;c.root.add(shadow);
+  });
+}
+const ramp=x=>Math.min(1,Math.max(0,x));
+window.VENSTUDIO={
+  async init(p){
+    props=p;await preloadFaces(['hero','mustache','plain']);
+    view=new T.WebGLRenderer({antialias:true,preserveDrawingBuffer:true});view.setSize(p.width,p.height);
+    cam.aspect=p.width/p.height;cam.updateProjectionMatrix();document.body.replaceChildren(view.domElement);
+    caption=document.createElement('div');caption.style.cssText='position:absolute;bottom:14%;left:7%;right:7%;color:white;text-align:center;font:bold '+Math.round(p.width*.052)+'px sans-serif;text-shadow:0 3px 5px #101622,0 0 7px #101622';document.body.appendChild(caption);
+    build();this.renderFrame(0);return {width:p.width,height:p.height,fps:p.fps,totalFrames:p.totalFrames};
+  },
+  renderFrame(frame){
+    const t=15*frame/Math.max(1,props.totalFrames-1), s=frame/props.fps;
+    const laugh=ramp((t-3)*2)*(1-.66*ramp(t-10)),fold=ramp((t-10)*2);
+    cam.position.set(.55*Math.sin(t*.38),10.2,31-1.45*Math.sin(Math.PI*t/15));cam.lookAt(0,3.3,1);
+    cast.forEach((c,i)=>{
+      const p=basePose();idle(p,t,i);const side=i===1?-1:1;
+      if(!i){
+        c.root.position.set(0,0,-3.5+2.35*ramp(t/3));
+        p.head[1]=.35*Math.sin(t*1.8);p.head[0]=-.16+.3*fold;
+        p.legL[0]=.38*Math.sin(t*8)*ramp(3-t);p.legR[0]=-p.legL[0];
+        p.armL=[-1.1,0,-.12-fold*.96];p.armR=[-1.2,0,.12+fold*.96];
+        c.setFace(fold?'angry':'worried',fold?'frown':'o');
+      }else{
+        const beat=Math.sin(12*t+i*2);c.root.position.set(side*3.08,0,3.35);c.root.rotation.y=-side*.62;
+        p.head[1]=-side*(.42-.3*laugh);p.head[0]=-.13-laugh*(.23+.12*beat);
+        p.bodyY+=laugh*(.13+.13*beat);p.lean[0]=laugh*(.16*beat-.06);
+        p[i===1?'armL':'armR']=[-laugh*1.54,0,-side*laugh*.72];
+        p[i===1?'armR':'armL']=[-.68*laugh,0,-side*laugh*.88];
+        c.setFace(laugh>.1?'happy':'side_l',laugh>.1?(beat>0?'laugh':'open_smile'):'smirk');
+      }
+      applyPose(c,p);
+    });
+    view.render(world,cam);
+    const heads=cast.map(c=>c.faceWorld().project(cam));
+    if(heads.length!==3 || !heads.every(v=>Math.abs(v.x)<.93 && Math.abs(v.y)<.9 && Math.abs(v.z)<1) ||
+      heads[1].x>=heads[0].x-.2 || heads[2].x<=heads[0].x+.2 || view.getContext().isContextLost())throw Error('Cell framing or WebGL failure');
+    caption.textContent=props.captions.find(c=>s>=c.start && s<c.end)?.text||'';
+  }
+};
+</script>`;
+
 export interface HtmlPackRef {
   id: string;
   version: string;
@@ -6530,6 +6663,7 @@ async function hermesMuxHandler(ctx: JobContext): Promise<Record<string, unknown
 }
 
 async function renderVideoHandler(ctx: JobContext): Promise<Record<string, unknown>> {
+  checkVisualRoute(ctx.job.capability, ctx.job.payload.visualContract, ctx.job.payload.engine !== "html-capture" || !!ctx.job.payload.page);
   // hermes-mux (0.13.0) has no shots and no renderer plugin: Hermes drew the picture, this worker adds the sound.
   if (ctx.job.payload.engine === HERMES_MUX_ENGINE) return hermesMuxHandler(ctx);
   // Dispatch before anything else: a job for an engine this machine cannot run fails here, before a single download,
@@ -6730,6 +6864,8 @@ async function previewFramesHandler(ctx: JobContext): Promise<Record<string, unk
   const why = await previewFramesUnavailableReason(dir);
   if (why) throw new NonRetryableError(`This worker cannot take still frames: ${why}`);
   const plan = parsePreviewPayload(ctx.job.payload);
+  const lock = ctx.job.payload.visualContract;
+  checkVisualRoute(ctx.job.capability, lock, !!plan.pageAssetId);
   const { spec } = plan;
   const pack = htmlPageModeFor({ page: plan.pageAssetId ? { assetId: plan.pageAssetId } : undefined }, htmlPackFor(spec, (await installedHtmlPacks(dir)).packs));
   const chrome = await findChromium(dir);
@@ -6768,7 +6904,7 @@ async function previewFramesHandler(ctx: JobContext): Promise<Record<string, unk
   ctx.progress(0.2, `Taking ${plan.stills.length} still frames of ${pageRoot ? "the page Hermes designed" : pack.id}`);
   const got = await captureHtml({
     chrome,
-    root: pack.dir,
+    root: lock === undefined ? pack.dir : await stageLockedScene(ctx.workDir, pack, lock),
     pageRoot,
     inDir,
     props,

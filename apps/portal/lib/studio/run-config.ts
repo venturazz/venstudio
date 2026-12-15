@@ -122,7 +122,10 @@ export interface RunConfig {
    * as DIRECTION.md beside BRIEF.md. Options, not a recipe. Absent: no DIRECTION.md.
    */
   direction?: string;
+  visualContract?: typeof CELL;
 }
+
+import { CELL, requireVisualPin } from "./visual-contract.ts";
 
 const STUDY_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -167,6 +170,7 @@ export function parseRunConfig(raw: unknown): RunConfig {
     ...(c.produce === true ? { produce: true as const } : {}),
     ...(parseReviewMode(c.review) ? { review: parseReviewMode(c.review) } : {}),
     ...directionOf(c.direction),
+    ...(c.visualContract !== undefined ? {visualContract: requireVisualPin(c.visualContract)} : {}),
   };
 }
 
@@ -231,6 +235,7 @@ export interface RunRequest {
   review?: ReviewMode;
   /** Creative direction for a Muse run (MAX_DIRECTION_CHARS); ignored unless Muse produces or does the thinking. */
   direction?: string;
+  visualScene?: "cell-v1";
 }
 
 export type RunConfigResult = { ok: true; config: RunConfig } | { ok: false; error: string };
@@ -240,6 +245,7 @@ export type RunConfigResult = { ok: true; config: RunConfig } | { ok: false; err
  * dropped and the narration language is not repeated as a subtitle.
  */
 export function buildRunConfig(req: RunRequest, channel: { category: string | null }, template: { styleId: string }): RunConfigResult {
+  if (req.visualScene && (req.visualScene !== CELL.scene || template.styleId !== CELL.pack || req.format !== "short" || req.produceOnMuse)) return {ok:false,error:"Incompatible visual contract"};
   if (!LANGUAGE_BY_CODE[req.language]) return { ok: false, error: "Choose a narration language from the list." };
   const purposes = [...new Set(req.purposes)];
   if (purposes.length > MAX_PURPOSES) return { ok: false, error: "Choose fewer purposes." };
@@ -281,6 +287,7 @@ export function buildRunConfig(req: RunRequest, channel: { category: string | nu
       durationSec,
       themeId,
       styleId: template.styleId,
+      ...(req.visualScene ? {visualContract: CELL} : {}),
       purposes,
       topicHint: req.brief.trim().slice(0, MAX_BRIEF_CHARS),
       // The same brief as an object: the shape every stage reads, frozen when an idea is approved (brief.ts).

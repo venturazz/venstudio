@@ -77,6 +77,15 @@ function handlers(log: string[] = []): ToolHandlers {
 
 // --- registry and tiers
 
+test("a cell scene cannot silently use the flat or voxel renderer", () => {
+  const request = {...GOOD, visual_scene:"cell-v1"};
+  for (const style_id of ["designed-explainer", "voxel-story", "voxel-build"]) assert.equal(validateProduceArgs({...request,style_id}).ok,false);
+  assert.equal(validateProduceArgs({...request,style_id:"blocky-story",visual_scene:"other"}).ok,false);
+  const result = validateProduceArgs({...request,style_id:"blocky-story"});
+  assert.equal(result.ok,true);
+  if(result.ok) assert.equal(result.value.visualScene,"cell-v1");
+});
+
 const RUN_TOOLS = ["list_channels", "list_styles", "produce_video", "run_result", "run_status", "steer_run"];
 test("still tools require generation access and never accept paths, shell or unrelated tasks", async () => {
   const log: string[] = [];

@@ -214,6 +214,7 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
         language: { type: "string", description: "Narration language code, for example en." },
         brief: { type: "string", maxLength: MAX_BRIEF_CHARS, description: "What the video is about, in plain words." },
         why: { type: "string", maxLength: MAX_BRIEF_CHARS, description: "Optional: why this video should exist." },
+        visual_scene: {type:"string", enum:["cell-v1"], description:"Only with blocky-story, short: fixed three-actor prison comedy, one prisoner behind bars and two laughing officers. Locks the kit; never substitutes an explainer."},
         direction: {
           type: "string",
           maxLength: MAX_DIRECTION_CHARS,
@@ -517,6 +518,7 @@ export interface ProduceArgs {
   brief: string;
   why?: string;
   direction?: string;
+  visualScene?: "cell-v1";
   review: ReviewMode;
   idempotencyKey: string;
 }
@@ -559,7 +561,7 @@ function optionalText(v: unknown, name: string, max: number, issues: string[]): 
 
 export function validateProduceArgs(raw: unknown): Checked<ProduceArgs> {
   const args = isRecord(raw) ? raw : {};
-  const issues = unknownKeys(args, ["channel_id", "style_id", "format", "duration_sec", "language", "brief", "why", "direction", "review", "idempotency_key"]);
+  const issues = unknownKeys(args, ["channel_id", "style_id", "format", "duration_sec", "language", "brief", "why", "direction", "visual_scene", "review", "idempotency_key"]);
   const channelId = typeof args.channel_id === "string" ? args.channel_id.trim() : "";
   if (!UUID_RE.test(channelId)) issues.push("channel_id must be a channel id from list_channels");
   const styleId = typeof args.style_id === "string" ? args.style_id.trim() : "";
@@ -577,6 +579,8 @@ export function validateProduceArgs(raw: unknown): Checked<ProduceArgs> {
   if (!brief) issues.push("brief is required");
   if (brief.length > MAX_BRIEF_CHARS) issues.push(`brief is longer than ${MAX_BRIEF_CHARS} characters`);
   const why = optionalText(args.why, "why", MAX_BRIEF_CHARS, issues);
+  if (args.visual_scene !== undefined && (args.visual_scene !== "cell-v1" || styleId !== "blocky-story" || format !== "short"))
+    issues.push("visual_scene cell-v1 requires blocky-story / short; style substitution refused");
   const direction = optionalText(args.direction, "direction", MAX_DIRECTION_CHARS, issues);
   let review: ReviewMode = "final";
   if (args.review !== undefined && args.review !== null) {
@@ -588,7 +592,7 @@ export function validateProduceArgs(raw: unknown): Checked<ProduceArgs> {
   if (issues.length > 0 || !idempotencyKey || (format !== "short" && format !== "long")) return { ok: false, issues };
   return {
     ok: true,
-    value: { channelId, styleId, format, ...(durationSec !== undefined ? { durationSec } : {}), language, brief, ...(why ? { why } : {}), ...(direction ? { direction } : {}), review, idempotencyKey },
+    value: { channelId, styleId, format, ...(args.visual_scene === "cell-v1" ? {visualScene:"cell-v1" as const} : {}), ...(durationSec !== undefined ? { durationSec } : {}), language, brief, ...(why ? { why } : {}), ...(direction ? { direction } : {}), review, idempotencyKey },
   };
 }
 
@@ -846,6 +850,7 @@ export interface RequestFingerprint {
   brief: string;
   why: string;
   direction: string;
+  visualScene?: string;
   review: string;
 }
 
@@ -859,6 +864,7 @@ export function fingerprintOfArgs(a: ProduceArgs): RequestFingerprint {
     brief: a.brief.trim().slice(0, MAX_BRIEF_CHARS),
     why: (a.why ?? "").trim(),
     direction: (a.direction ?? "").trim().slice(0, MAX_DIRECTION_CHARS),
+    visualScene: a.visualScene ?? "",
     review: a.review,
   };
 }
@@ -876,6 +882,7 @@ export function fingerprintOfStored(channelId: string | null, config: Record<str
     brief: text(config.topicHint),
     why: text(brief.why),
     direction: text(config.direction),
+    visualScene: isRecord(config.visualContract) ? text(config.visualContract.scene) : "",
     review: text(config.review) || "steps",
   };
 }
