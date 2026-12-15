@@ -28,6 +28,28 @@ sudo bash install.sh --portal {{PORTAL_URL}} --code VS-XXXX-XXXX-XXXX --name "Mu
 johnvansickle.com if the machine lacks them, verifying their published checksums, then downloads the worker and
 enrolls it with the one-time code. It ends with `install complete`.
 
+## Without root (the same install, split in two)
+
+Root is needed for one thing only: the system libraries headless Chromium draws with. Everything else — Node.js,
+ffmpeg, the worker, the enrollment, the renderer — installs as the account that owns the directory. Check first:
+
+```bash
+bash install.sh --check --with-remotion   # changes nothing; pass the flags you will install with
+```
+
+Its last line is the verdict.
+
+- `ready without root` — skip root entirely:
+  `bash install.sh --portal {{PORTAL_URL}} --code VS-XXXX-XXXX-XXXX --name "Muse 01" --mode hold --with-remotion`
+- `root needed` — run the one privileged command, then the line above:
+  `sudo bash install.sh --system-deps-only`
+  It installs the libraries and exits: no account, no `chown`, no download, no enrollment.
+
+Started as root, a full install still does the same thing in one pass (libraries, then hand-off to the account that
+already owns the directory, or `--user NAME`). Started as the owning account, it never creates an account and never
+changes ownership. This split matters where the account may run one narrow `sudo` command but not a whole installer,
+and it is how the portal's setup message is written.
+
 ### Optional: the Remotion renderer (engine `remotion-2d`)
 
 Animated styles such as the flat-vector explainer render with Remotion, not with ffmpeg alone. To let this worker

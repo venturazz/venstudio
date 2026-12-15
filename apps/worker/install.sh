@@ -28,6 +28,15 @@
 #                  and does not retry them), and their packs go to other workers. Use it where the worker deliberately
 #                  has no environments, or where the worker folder cannot be handed to another account (an overlay
 #                  home: started as root without this flag, the script checks that first and stops if it cannot).
+#   --check        report what this machine already has and whether any privileged step is needed, then exit without
+#                  changing anything. Exit 0 means the install needs no root; exit 1 means the Chromium libraries are
+#                  missing and --system-deps-only is required. Pass the same --with-remotion/--home you intend to
+#                  install with, so the verdict matches.
+#   --system-deps-only
+#                  install only the machine-level libraries headless Chromium needs (as root) and exit. Nothing else
+#                  is created, moved or downloaded: no account, no chown, no worker, no enrollment. This is the one
+#                  privileged step of an install, split out so a machine that already has the libraries needs no root
+#                  at all, and so an account allowed one narrow command can finish the rest unprivileged.
 set -euo pipefail
 
 PORTAL="{{PORTAL_URL}}"
@@ -46,12 +55,16 @@ NO_PROVISION=0
 AS_USER="venstudio"
 AS_USER_SET=0
 STAY_ROOT=0
+CHECK_ONLY=0
+SYSTEM_DEPS_ONLY=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --with-remotion) WITH_REMOTION=1; shift ;;
     --no-provision) NO_PROVISION=1; shift ;;
     --user) AS_USER="${2:-}"; AS_USER_SET=1; shift 2 ;;
     --stay-root) STAY_ROOT=1; shift ;;
+    --check) CHECK_ONLY=1; shift ;;
+    --system-deps-only) SYSTEM_DEPS_ONLY=1; shift ;;
     --portal) PORTAL="$2"; shift 2 ;;
     --code) CODE="$2"; shift 2 ;;
     --name) NAME="$2"; shift 2 ;;
@@ -89,6 +102,114 @@ ENROLLED_WITH_KEY=0
 if [ -f "$HOME_DIR/config.json" ] && grep -q '"updateKey"' "$HOME_DIR/config.json" 2>/dev/null; then
   ENROLLED_WITH_KEY=1
   say0 "this worker is enrolled and has the update key pinned: signed self-update is its update path (Workers page), so a manual reinstall is not needed to update it"
+fi
+
+# --- what this machine already has ---------------------------------------------------------------
+# The libraries headless Chromium needs, checked by soname rather than package name: apt renames the packages across
+# releases (t64 on Ubuntu 24.04) and a Remotion probe fails on a missing soname, not on a missing package.
+CHROMIUM_LIBS_MISSING=""
+chromium_libs_check() {
+  local have miss=""
+  CHROMIUM_LIBS_MISSING=""
+  have="$(ldconfig -p 2>/dev/null || true)"
+  if [ -z "$have" ]; then CHROMIUM_LIBS_MISSING="unknown (ldconfig not available here)"; return 1; fi
+  for lib in libnss3.so libatk-1.0.so.0 libatk-bridge-2.0.so.0 libcups.so.2 libdrm.so.2 libgbm.so.1 \
+             libasound.so.2 libpangocairo-1.0.so.0 libxkbcommon.so.0 libxcomposite.so.1 libxdamage.so.1 \
+             libxfixes.so.3 libxrandr.so.2 libpango-1.0.so.0 libcairo.so.2 libatspi.so.0; do
+    case "$have" in *"$lib"*) ;; *) miss="$miss $lib" ;; esac
+  done
+  if [ -n "$miss" ]; then CHROMIUM_LIBS_MISSING="${miss# }"; return 1; fi
+  return 0
+}
+
+# System libraries headless Chromium needs belong to the machine, not to the account: install them once, as root.
+# Best effort, as everywhere else: a missing library fails the Remotion probe later, never the install.
+install_system_deps() {
+  say0 "system libraries for headless Chromium (once, as root)"
+  if command -v npx >/dev/null 2>&1 && npx -y playwright@1.65.1 install-deps chromium >/dev/null 2>&1; then
+    say0 "chromium system libraries: installed (playwright install-deps)"
+    return 0
+  fi
+  if command -v apt-get >/dev/null 2>&1; then
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq >/dev/null 2>&1 || true
+    # Debian 12 and Ubuntu 24.04 renamed some packages (t64); try the old names, then the new ones.
+    if apt-get install -y -qq --no-install-recommends \
+      libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libgbm1 libasound2 \
+      libpangocairo-1.0-0 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 \
+      libpango-1.0-0 libcairo2 libatspi2.0-0 fonts-liberation fonts-dejavu-core >/dev/null 2>&1; then
+      say0 "chromium system libraries: installed (apt)"
+      return 0
+    fi
+    if apt-get install -y -qq --no-install-recommends \
+      libnss3 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 libdrm2 libgbm1 libasound2t64 \
+      libpangocairo-1.0-0 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 \
+      libpango-1.0-0 libcairo2 libatspi2.0-0t64 fonts-liberation fonts-dejavu-core >/dev/null 2>&1; then
+      say0 "chromium system libraries: installed (apt, t64 names)"
+      return 0
+    fi
+    echo "warning: could not install the Chromium system libraries; --with-remotion may fail its probe (install them by hand: npx playwright install-deps chromium)" >&2
+    return 1
+  fi
+  echo "warning: no npx or apt-get here; install the Chromium system libraries by hand for --with-remotion" >&2
+  return 1
+}
+
+# --- check: report, change nothing ---------------------------------------------------------------
+# Written for whoever sets this up on a machine they do not administer: it says whether a privileged step is needed at
+# all, so the answer is not "run the whole installer as root and hope".
+if [ "$CHECK_ONLY" = 1 ]; then
+  need_root=0
+  echo "VenStudio worker check (nothing on this machine is changed)"
+  if command -v node >/dev/null 2>&1; then
+    echo "  node:           present ($(node -v 2>/dev/null || echo unknown version))"
+  else
+    echo "  node:           missing; the install fetches Node.js 24 into $HOME_DIR (no root needed)"
+  fi
+  if command -v ffmpeg >/dev/null 2>&1; then
+    echo "  ffmpeg:         present"
+  else
+    echo "  ffmpeg:         missing; the install fetches it into $HOME_DIR (no root needed)"
+  fi
+  if [ "$WITH_REMOTION" = 1 ]; then
+    if chromium_libs_check; then
+      echo "  chromium libs:  present"
+    else
+      echo "  chromium libs:  missing (${CHROMIUM_LIBS_MISSING}); one privileged step is needed"
+      need_root=1
+    fi
+  else
+    echo "  chromium libs:  not needed (install without --with-remotion)"
+  fi
+  if [ -d "$HOME_DIR" ]; then
+    echo "  directory:      $HOME_DIR (owner: $(stat -c %U "$HOME_DIR" 2>/dev/null || echo unknown))"
+  else
+    echo "  directory:      $HOME_DIR (absent; the install creates it without root)"
+  fi
+  if [ -f "$HOME_DIR/config.json" ]; then
+    echo "  enrollment:     already enrolled (this run repairs it; no new code needed)"
+  else
+    echo "  enrollment:     not enrolled (the install needs --code)"
+  fi
+  if [ "$need_root" = 1 ]; then
+    echo "  verdict:        root needed for the Chromium libraries only: sudo bash install.sh --system-deps-only"
+    exit 1
+  fi
+  echo "  verdict:        ready without root: bash install.sh --portal ... --code ... (no sudo)"
+  exit 0
+fi
+
+# --- system libraries only: the one privileged step ----------------------------------------------
+# Split out on purpose. A machine that already has the libraries never needs this, and where it is needed it is the only
+# thing that runs as root: no account, no chown, no worker, no enrollment.
+if [ "$SYSTEM_DEPS_ONLY" = 1 ]; then
+  if [ "$(id -u)" -ne 0 ]; then
+    echo "--system-deps-only installs system packages, so it must run as root: sudo bash install.sh --system-deps-only" >&2
+    exit 2
+  fi
+  install_system_deps || exit 1
+  echo "system libraries are in place; the install itself needs no root."
+  exit 0
 fi
 
 # --- run as a normal user -------------------------------------------------------------------
@@ -130,40 +251,6 @@ if [ "$(id -u)" -eq 0 ] && [ "$STAY_ROOT" = 0 ]; then
     } >&2
     exit 3
   fi
-
-  # System libraries headless Chromium needs (and a system ffmpeg) belong to the machine, not to the account: install
-  # them once, as root, before dropping privileges. Best effort: a missing library fails the Remotion probe later,
-  # never the install.
-  install_system_deps() {
-    say0 "system libraries for headless Chromium (once, as root)"
-    if command -v npx >/dev/null 2>&1 && npx -y playwright@1.65.1 install-deps chromium >/dev/null 2>&1; then
-      say0 "chromium system libraries: installed (playwright install-deps)"
-      return 0
-    fi
-    if command -v apt-get >/dev/null 2>&1; then
-      export DEBIAN_FRONTEND=noninteractive
-      apt-get update -qq >/dev/null 2>&1 || true
-      # Debian 12 and Ubuntu 24.04 renamed some packages (t64); try the old names, then the new ones.
-      if apt-get install -y -qq --no-install-recommends \
-        libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libgbm1 libasound2 \
-        libpangocairo-1.0-0 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 \
-        libpango-1.0-0 libcairo2 libatspi2.0-0 fonts-liberation fonts-dejavu-core >/dev/null 2>&1; then
-        say0 "chromium system libraries: installed (apt)"
-        return 0
-      fi
-      if apt-get install -y -qq --no-install-recommends \
-        libnss3 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 libdrm2 libgbm1 libasound2t64 \
-        libpangocairo-1.0-0 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 \
-        libpango-1.0-0 libcairo2 libatspi2.0-0t64 fonts-liberation fonts-dejavu-core >/dev/null 2>&1; then
-        say0 "chromium system libraries: installed (apt, t64 names)"
-        return 0
-      fi
-      echo "warning: could not install the Chromium system libraries; --with-remotion may fail its probe (install them by hand: npx playwright install-deps chromium)" >&2
-      return 1
-    fi
-    echo "warning: no npx or apt-get here; install the Chromium system libraries by hand for --with-remotion" >&2
-    return 1
-  }
 
   if ! id -u "$AS_USER" >/dev/null 2>&1; then
     say0 "creating the service account $AS_USER (environments never install as root)"

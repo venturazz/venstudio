@@ -51,26 +51,38 @@ export async function createEnrollment(_prev: EnrollState, fd: FormData): Promis
   // The renderer the 3D and html looks need. A worker without Remotion reports only ffmpeg and the stills packs, so it is
   // offered far fewer jobs; the box is ticked unless the owner clears it.
   const remotion = p.data.withRemotion ? " --with-remotion" : "";
-  const serviceUser = "venstudio";
   const prompt = [
     `I'm setting up a render worker for my own video production portal (${url}) on this VM. ` +
       `It's a small Node.js program that asks my portal for render jobs over HTTPS and renders them with ffmpeg. ` +
-      `Everything installs under /home/hatch/venstudio. Please run these commands and show me the output:`,
+      `Everything installs under /home/hatch/venstudio. Please run these steps in order and show me the output:`,
     ``,
-    ...(full ? ["Full Agent: first verify the authorized venstudio-inbox hook on this account watches /home/hatch/venstudio/inbox for TASK.md. If missing, request owner approval to configure it through supported Muse controls. STOP if unavailable or unconfirmed. Do not bypass platform limits. After the first scheduled hold, check signed updates and test the inbox from Workers."] : []),
     `mkdir -p /home/hatch/venstudio && cd /home/hatch/venstudio`,
     `curl -fsSL ${url}/install/install.sh -o install.sh`,
     `sha256sum install.sh`,
-    `sudo bash install.sh --portal ${url} --code ${code} --name "${name}" --mode hold${remotion}${full ? " --profile muse-full --inbox-confirmed" : ""}`,
     ``,
-    `The sha256 should be ${installSha256}. If it's different, stop and tell me. ` +
-      `The script downloads Node.js from nodejs.org and ffmpeg from johnvansickle.com if they're missing, and checks their checksums. ` +
-      `${code} is a one-time code from my portal, valid for ${ENROLLMENT_MINUTES} minutes.`,
+    `The sha256 must be ${installSha256}. If it is different, stop and tell me. ` +
+      `${code} is a one-time code from my portal, valid for ${ENROLLMENT_MINUTES} minutes; it unlocks nothing else.`,
     ``,
-    `Run it with sudo on purpose: as root the script installs the system libraries headless Chromium needs, hands ` +
-      `/home/hatch/venstudio to an ordinary account (the one that already owns it, or ${serviceUser} on a fresh install) and ` +
-      `then continues as that account. Environments refuse to install as root, so full-frame and low-poly-shapes only work ` +
-      `when the worker runs as it.`,
+    `Next, check what this machine already has. This changes nothing:`,
+    `bash install.sh --check${remotion}`,
+    ``,
+    `Its last line decides the next step. If it says "root needed", run exactly this one privileged command, which ` +
+      `installs only the system libraries headless Chromium needs. If it says "ready without root", skip it:`,
+    `sudo bash install.sh --system-deps-only`,
+    ``,
+    `Then install and enroll. Run it as the account that owns /home/hatch/venstudio, with no sudo — it creates no ` +
+      `account and moves no ownership when it is not root:`,
+    `bash install.sh --portal ${url} --code ${code} --name "${name}" --mode hold${remotion}${full ? " --profile muse-full --inbox-confirmed" : ""}`,
+    ``,
+    `Use sudo for that one command only, and install nothing from any other source.`,
+    ...(full
+      ? [
+          ``,
+          `The venstudio-inbox hook is used only for Muse agent tasks, not for rendering, so there is nothing to verify ` +
+            `before this install. After the worker's first scheduled hold I will check signed updates and test the inbox ` +
+            `from the portal's Workers page.`,
+        ]
+      : []),
     ``,
     `Then create a recurring scheduled task named "VenStudio worker" that runs every hour and does this: ` +
       `run sudo /home/hatch/venstudio/run.sh hold in the foreground and wait for it to finish (started as root it hands off to that account itself; it stays online up to about 59 minutes, ` +

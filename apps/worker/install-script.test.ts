@@ -23,7 +23,7 @@ after(() => {
   for (const d of dirs) rmSync(d, { recursive: true, force: true });
 });
 
-function sandbox(opts: { noUser?: boolean; owner?: string; noChown?: boolean } = {}) {
+function sandbox(opts: { noUser?: boolean; owner?: string; noChown?: boolean; libs?: boolean } = {}) {
   const root = mkdtempSync(path.join(tmpdir(), "vs-install-"));
   dirs.push(root);
   const stubs = path.join(root, "stubs");
@@ -60,6 +60,13 @@ function sandbox(opts: { noUser?: boolean; owner?: string; noChown?: boolean } =
   );
   // Not every test machine has hostname(1) (the installer's default --name).
   stub(stubs, "hostname", "echo vs-test-host\n");
+  // The Chromium library probe reads ldconfig's cache. STUB_LIBS_PRESENT=1 lists every soname the check looks for.
+  const CHROMIUM_LIBS = [
+    "libnss3.so", "libatk-1.0.so.0", "libatk-bridge-2.0.so.0", "libcups.so.2", "libdrm.so.2", "libgbm.so.1",
+    "libasound.so.2", "libpangocairo-1.0.so.0", "libxkbcommon.so.0", "libxcomposite.so.1", "libxdamage.so.1",
+    "libxfixes.so.3", "libxrandr.so.2", "libpango-1.0.so.0", "libcairo.so.2", "libatspi.so.0",
+  ];
+  stub(stubs, "ldconfig", `echo "ldconfig cache"\n[ -n "\${STUB_LIBS_PRESENT:-}" ] && printf '%s\\n' ${CHROMIUM_LIBS.join(" ")}\nexit 0\n`);
   // The hand-off itself: log it, then run the command with a PATH whose id reports an ordinary account, so a script that
   // hands off again would loop here instead of passing silently.
   stub(
@@ -91,6 +98,7 @@ function sandbox(opts: { noUser?: boolean; owner?: string; noChown?: boolean } =
     ...(opts.noUser ? { STUB_NO_USER: "1" } : {}),
     ...(opts.owner ? { STUB_OWNER: opts.owner } : {}),
     ...(opts.noChown ? { STUB_NO_CHOWN: "1" } : {}),
+    ...(opts.libs ? { STUB_LIBS_PRESENT: "1" } : {}),
   };
   return {
     root,
@@ -251,4 +259,38 @@ test("a root-worker run.sh (--stay-root) runs the worker as root without a hand-
   const log = readFileSync(path.join(box.home, "logs", "worker.log"), "utf8");
   assert.match(log, /NODE-RAN .*venstudio-worker\.ts hold/);
   assert.doesNotMatch(log, /no service account/);
+});
+
+test("--check reports and exits without touching the machine", async () => {
+  const box = sandbox();
+  writeFileSync(path.join(box.root, "install.sh"), SCRIPT);
+  const r = await box.installStatus(["--check", "--with-remotion", "--mode", "hold"]);
+  assert.equal(r.code, 1, "without the Chromium libraries the check asks for one root step");
+  assert.match(r.stdout, /VenStudio worker check \(nothing on this machine is changed\)/);
+  assert.match(r.stdout, /chromium libs: +missing/);
+  assert.match(r.stdout, /verdict: +root needed .*--system-deps-only/);
+  assert.match(r.stdout, /enrollment: +not enrolled/);
+  // A check changes nothing: no account, no ownership, no package manager, no worker.
+  for (const never of [/useradd/, /chown/, /runuser/, /npx/, /MARKER/]) assert.doesNotMatch(r.actions, never, r.actions);
+});
+
+test("--check says the install needs no root when the libraries are already there", async () => {
+  const box = sandbox({ libs: true });
+  writeFileSync(path.join(box.root, "install.sh"), SCRIPT);
+  const r = await box.installStatus(["--check", "--with-remotion"]);
+  assert.equal(r.code, 0, r.stdout);
+  assert.match(r.stdout, /chromium libs: +present/);
+  assert.match(r.stdout, /verdict: +ready without root/);
+  assert.doesNotMatch(r.actions, /useradd|chown|runuser|npx/);
+});
+
+test("--system-deps-only installs the libraries and nothing else", async () => {
+  const box = sandbox();
+  writeFileSync(path.join(box.root, "install.sh"), SCRIPT);
+  const r = await box.installStatus(["--system-deps-only"]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /system libraries are in place/);
+  assert.match(r.actions, /npx .*install-deps chromium/);
+  // The narrow privileged step: no account, no ownership change, no hand-off, no install.
+  for (const never of [/useradd/, /chown -R/, /runuser/, /MARKER/]) assert.doesNotMatch(r.actions, never, r.actions);
 });
