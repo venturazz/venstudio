@@ -416,7 +416,7 @@ async function runResult(args: RunRefArgs, ctx: ToolContext) {
     files: await runFiles(run.id),
   };
 
-  const visual = cfg.visualContract ? {visual_contract: cfg.visualContract} : {};
+  const visual = { ...(cfg.assetLock ? {asset_lock:cfg.assetLock} : {}), ...(cfg.visualContract ? {visual_contract:cfg.visualContract} : {}) };
   const picked = pickStills(stills);
   if (!ctx.inlineImages) return { value: {...visual, ...shapeRunResult(input, { sentStills: picked, skippedStills: 0, inline: false })} };
 

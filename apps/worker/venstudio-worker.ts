@@ -328,6 +328,7 @@ export async function detectCapabilities(home?: string, onProbe: (name: string) 
   // After every other capability, because a pack's probe is built from them.
   onProbe("style packs");
   const index = await readInstalledPacks(home ?? defaultHome());
+  if (index) caps.push("asset-lock-v1");
   const probed = caps.includes("remotion-2d") ? (await remotionProbe(remotionDir(home))).packs : [];
   const html = caps.includes("html-capture") ? (await installedHtmlPacks(remotionDir(home))).packs : [];
   // Environments (0.12.0+): env:<id>@<version> for each one whose install finished and whose probe passes here.
@@ -4879,6 +4880,31 @@ export const STILL_FRAME_CEILING = 12_000;
 // Registry pins are mirrored in the self-contained worker. The test uses the actual vendored render tree.
 const CELL = { pack: "blocky-story", version: "0.1.2", sha256: "3c59200116b8a9f7fff526ad95ca66b7efa6f896c5d7156dbf30a3091fb33a11", scene: "cell-v1", cast: 3 } as const;
 
+// Verify the installed signed index, plus the actual files of each requested agent skill.
+// Older jobs have no assetLock and keep their original routing.
+export async function verifyRegistry(home:string,raw:unknown,template?:string,skillId?:unknown){
+  if(raw===undefined) return;
+  const fail=()=>new NonRetryableError("Pinned pack, skill or shared kit mismatch. Sync the approved bundle before retrying.");
+  if(!isRecord(raw)||raw.format!==1||!isRecord(raw.pack)||!Array.isArray(raw.skills)) throw fail();
+  const matches=(pin:unknown,row?:{id:string;version:string;sha256:string})=>
+    !!row && isRecord(pin) && pin.id===row.id && pin.version===row.version && pin.sha256===row.sha256;
+  const pin=raw.pack;
+  const pack=(await readInstalledPacks(home))?.packs.find(p=>p.id===pin.id);
+  if(!pack || !matches(pin,pack) || (template!==undefined && template!==pack.id)) throw fail();
+  if(skillId!==undefined && !raw.skills.some(s=>isRecord(s)&&s.id===skillId)) throw fail();
+  if(!raw.skills.length) return;
+  const bundle=parseAgentSkillsBundle(JSON.parse(await readFile(agentSkillsFile(home),"utf8")));
+  for(const s of raw.skills){
+    if(!isRecord(s)) throw fail();
+    const sk=bundle.skills.find(x=>x.id===s.id);
+    if(!sk || !matches(s,sk) || sk.status!==s.status || !sk.packs.includes(pack.id) ||
+       !(await listedFilesMatch(agentSkillDir(home,sk),hashed(sk)))) throw fail();
+    if(sk.kit===null){if(s.kit!==null) throw fail();continue;}
+    const kit=bundle.kits.find(k=>k.id===sk.kit);
+    if(!kit || !matches(s.kit,kit) || !(await listedFilesMatch(agentKitDir(home,kit.id),hashed(kit)))) throw fail();
+  }
+}
+
 export function checkVisualRoute(capability: string, lock: unknown, override: boolean) {
   if ((lock !== undefined) !== (capability === "visual-cell-v1") || (lock !== undefined && override))
     throw new NonRetryableError("Visual contract / renderer mismatch");
@@ -6673,6 +6699,7 @@ async function renderVideoHandler(ctx: JobContext): Promise<Record<string, unkno
   const why = await renderer.unavailable(ctx.home);
   if (why) throw new NonRetryableError(engineUnavailable(engine, [], why) as string);
   const spec = parseRenderSpec(ctx.job.payload);
+  await verifyRegistry(ctx.home ?? path.dirname(path.dirname(ctx.workDir)),ctx.job.payload.assetLock,spec.scenePlan?.template);
   // What the renderer itself needs from the spec (a Remotion composition, an installed HTML pack) is checked here
   // too, before the downloads: a template it has nothing for is refused by name.
   const prepared = await renderer.prepare(spec, ctx.home);
@@ -6866,6 +6893,7 @@ async function previewFramesHandler(ctx: JobContext): Promise<Record<string, unk
   const plan = parsePreviewPayload(ctx.job.payload);
   const lock = ctx.job.payload.visualContract;
   checkVisualRoute(ctx.job.capability, lock, !!plan.pageAssetId);
+  await verifyRegistry(ctx.home ?? path.dirname(path.dirname(ctx.workDir)),ctx.job.payload.assetLock,plan.spec.scenePlan?.template);
   const { spec } = plan;
   const pack = htmlPageModeFor({ page: plan.pageAssetId ? { assetId: plan.pageAssetId } : undefined }, htmlPackFor(spec, (await installedHtmlPacks(dir)).packs));
   const chrome = await findChromium(dir);
@@ -9176,6 +9204,7 @@ async function agentTaskHandler(ctx: JobContext): Promise<Record<string, unknown
   const measure = page && p.measure !== undefined && p.measure !== null ? parsePageMeasure(p.measure) : null;
   // A produce task (0.21.0+): a page task that makes the whole video from BRIEF.md, with the skill library.
   const produce = page && p.produce === true;
+  await verifyRegistry(ctx.home ?? path.dirname(path.dirname(ctx.workDir)),p.assetLock,measure?.pack.id,isRecord(p.skill)?p.skill.id:undefined);
   // A render task names the skill it runs with (0.17.0+): it must be installed here at exactly that version.
   let skill: { id: string; version: string; status: string; dir: string; kitDir: string | null } | null = null;
   if (p.stage === "render" && isRecord(p.skill)) {

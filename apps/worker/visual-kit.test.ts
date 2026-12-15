@@ -12,6 +12,19 @@ test("preview and render require matching capability, contract and no page overr
   assert.throws(()=>worker.checkVisualRoute("html-capture", CELL, false));
   assert.throws(()=>worker.checkVisualRoute("visual-cell-v1", CELL, true));
 });
+test("registry check rejects missing or stale installed packs even at identical versions",async()=>{
+ const dir=await mkdtemp(join(tmpdir(),"registry-"));
+ try {
+  const pack={id:"new-kit",version:"1.0.0",sha256:"a".repeat(64),engine:"html-capture",composition:null,minWorkerVersion:"0.1.0"};
+  const lock={format:1,pack,skills:[]};
+  await assert.rejects(worker.verifyRegistry(dir,lock));
+  await worker.installPacksIndex(dir,Buffer.from(JSON.stringify({format:1,packs:[pack]})));
+  await worker.verifyRegistry(dir,lock);
+  await assert.rejects(worker.verifyRegistry(dir,{...lock,pack:{...pack,sha256:"b".repeat(64)}}));
+  await assert.rejects(worker.verifyRegistry(dir,lock,"other-pack"));
+  await worker.verifyRegistry(dir,undefined);
+ } finally {await rm(dir,{recursive:true,force:true})}
+});
 const source = new URL("../../styles/packs/blocky-story/render/",import.meta.url);
 test("cell contract: real kit, no substitutions or changed face data",async()=>{
   assert.equal(typeof worker.stageLockedScene,"function");

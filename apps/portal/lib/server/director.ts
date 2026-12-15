@@ -91,7 +91,7 @@ import type { ProviderKind } from "../studio/asset-plan.ts";
 import { buildRunConfig, parseRunConfig, topicFromBrief, type RunConfig, type RunRequest } from "../studio/run-config.ts";
 import { guardFinalDecision, labTrialOption, runStylePack, startRefusal } from "../studio/style-registry.ts";
 import type { TrialBatch } from "../studio/trial-batch.ts";
-import { registryEntry } from "./style-packs.ts";
+import { registryEntry, registryLock } from "./style-packs.ts";
 import { reportedCapabilities } from "./workers.ts";
 import { env } from "./env.ts";
 import { recordTrialOutcome } from "./style-trials.ts";
@@ -325,6 +325,7 @@ export async function startRun(
     }
     const config: RunConfig = {
       ...built.config,
+      assetLock: await registryLock(pack),
       stylePack: labStudyId ? { ...pack, trial: true } : pack,
       ...(labStudyId ? { labStudyId } : {}),
       ...(input.trialBatch ? { trialBatch: input.trialBatch } : {}),
@@ -539,6 +540,7 @@ async function produceStage(run: RunInfo, st: StageRow, template: Template, ctx:
     const workspace = previous && madeByJob ? await runWorkspaceOfJob(run.id, "idea", madeByJob).catch(() => null) : null;
     const memory = await readMuseMemory(run.channelId, template.styleId).catch(() => null);
     const jobId = await startMuseProduce({
+      assetLock: run.config.assetLock,
       notes: produceNotesMarkdown(memory),
       direction: run.config.direction,
       runId: run.id,

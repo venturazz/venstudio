@@ -79,6 +79,7 @@ export type Capability =
    * which relays it server-side and stores the answer for the task to poll. Worker 0.26.0+.
    */
   | "hermes-ask"
+  | "asset-lock-v1"
   | "visual-cell-v1"
   | "muse-still"
   | "muse-attach"
@@ -117,6 +118,7 @@ export const CAPABILITIES: readonly Capability[] = [
   "hermes-skills",
   "run-workspace",
   "hermes-ask",
+  "asset-lock-v1",
   "visual-cell-v1",
   "muse-still",
   "muse-attach",

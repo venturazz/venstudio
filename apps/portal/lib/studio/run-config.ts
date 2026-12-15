@@ -93,6 +93,7 @@ export interface RunConfig {
    * the Trial badge and recorded in the curation log; later publishing must refuse it. Absent on runs from before packs.
    */
   stylePack?: RunStylePack;
+  assetLock?: AssetLock;
   /**
    * The Template Lab study this run is a trial for (additive, docs/template-lab.md). Such a run is always a trial:
    * startRun marks its stylePack trial, and the study page lists it with its QC and presentation scores.
@@ -125,6 +126,7 @@ export interface RunConfig {
   visualContract?: typeof CELL;
 }
 
+import { readAssets, type AssetLock } from "./asset-registry.ts";
 import { CELL, requireVisualPin } from "./visual-contract.ts";
 
 const STUDY_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -163,6 +165,7 @@ export function parseRunConfig(raw: unknown): RunConfig {
     sound: parseSound(c.sound),
     themeSource: source,
     ...stylePackOf(c.stylePack, c.workflow),
+    ...(c.assetLock !== undefined ? {assetLock:readAssets(c.assetLock)} : {}),
     ...(typeof c.labStudyId === "string" && STUDY_ID_RE.test(c.labStudyId) ? { labStudyId: c.labStudyId } : {}),
     ...trialBatchOf(c.trialBatch),
     ...workflowOf(c.workflow),

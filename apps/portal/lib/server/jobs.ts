@@ -313,6 +313,7 @@ export async function claimJob(workerId: string, capabilities: Capability[], job
         WHERE j.status = 'queued'
           AND j.run_after <= now()
           AND j.capability = ANY(${capabilities}::text[])
+          AND (NOT (j.payload ? 'assetLock') OR ${capabilities.includes("asset-lock-v1")})
           AND j.type = ANY(${types}::text[])
           AND (j.capability <> 'muse-attach' OR j.preferred_worker_id = ${workerId})
           AND (
