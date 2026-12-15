@@ -48,7 +48,7 @@ import type {
 } from "../../packages/protocol/src/index.ts";
 import type { TemplateProps } from "../render-remotion/src/props.ts";
 
-export const VERSION = "0.31.0";
+export const VERSION = "0.33.0";
 
 // ---------------------------------------------------------------------------
 // Config
@@ -2537,6 +2537,25 @@ export function remotionTimeoutMs(durationSec: number): number {
   return Math.max(10 * 60_000, Math.round(durationSec * 40_000));
 }
 
+/**
+ * Absolute ceiling for one html-capture render. This is not the budget: the budget is the stall watchdog inside
+ * `captureHtml`, and a render that keeps drawing frames is never cut for being slow. This only ends a page that crawls
+ * forever.
+ */
+export const HTML_CAPTURE_MAX_MS = 6 * 3_600_000;
+/** A capture that draws no frame for this long is hung, not slow. */
+export const HTML_CAPTURE_STALL_MS = 10 * 60_000;
+
+/**
+ * The html-capture ceiling: 45 min floor, 2 min per second of video. Renders vary by an order of magnitude between packs
+ * (a Canvas2D page draws in about half a second a frame; a WebGL pack through llvmpipe costs seconds), so a fixed
+ * deadline cannot fit them all — one killed a render that was nearly finished at 40 min and handed the job to another
+ * worker. The stall watchdog in `captureHtml` is what protects against a real hang; this is only the outer bound.
+ */
+export function htmlCaptureTimeoutMs(durationSec: number): number {
+  return Math.min(HTML_CAPTURE_MAX_MS, Math.max(45 * 60_000, Math.round(durationSec * 120_000)));
+}
+
 export interface RemotionRenderOptions {
   /** The CLI entry script (node_modules/@remotion/cli/<bin>). */
   cli: string;
@@ -2937,7 +2956,7 @@ const htmlCaptureRenderer: RendererPlugin = {
       output: path.join(r.ctx.workDir, r.output),
       cwd: r.ctx.workDir,
       burn: r.burn?.filter ?? null,
-      timeoutMs: remotionTimeoutMs(r.spec.durationSec),
+      timeoutMs: htmlCaptureTimeoutMs(r.spec.durationSec),
       signal: r.ctx.signal,
       onProgress: (f) => r.ctx.progress(0.15 + f * 0.65, `Rendering ${Math.round(f * 100)}%`),
     });
@@ -5773,7 +5792,10 @@ export interface HtmlCaptureOptions {
   /** ffmpeg's working directory (caption text files are read from it). */
   cwd: string;
   burn: string | null;
+  /** Absolute ceiling for the whole capture. The real budget is `stallMs`; this only ends a page that crawls forever. */
   timeoutMs: number;
+  /** Fail when no frame is drawn for this long (default `HTML_CAPTURE_STALL_MS`). A slow render that keeps drawing is fine. */
+  stallMs?: number;
   signal: AbortSignal;
   onProgress?: (fraction: number) => void;
   /** "fail" (jobs): a blocked request fails the capture. "record" (the probe, a pack's preview): it is only reported. */
@@ -5986,11 +6008,26 @@ export async function captureHtml(o: HtmlCaptureOptions): Promise<HtmlCaptureRes
       if (browser.pid) process.kill(-browser.pid, "SIGKILL");
     } catch {}
   };
-  const overall = setTimeout(() => {
+  // Two bounds, not one deadline. The ceiling ends a page that never finishes; the stall watchdog catches a hung page in
+  // minutes. A render that keeps drawing frames is never cut for being slow, which is what a single 40-minute timer did.
+  const startedAt = Date.now();
+  let drewAt = startedAt;
+  const stallMs = Math.max(60_000, Math.min(o.stallMs ?? HTML_CAPTURE_STALL_MS, o.timeoutMs));
+  const giveUp = (why: string) => {
     timedOut = true;
-    cdp.fail(new Error(`html-capture did not finish within ${Math.round(o.timeoutMs / 60_000)} min`));
+    cdp.fail(new Error(why));
     ffmpeg?.kill("SIGKILL");
-  }, o.timeoutMs);
+  };
+  const watchdog = setInterval(() => {
+    const now = Date.now();
+    if (now - startedAt >= o.timeoutMs) {
+      giveUp(`html-capture did not finish within ${Math.round(o.timeoutMs / 60_000)} min (reached its ceiling)`);
+    } else if (now - drewAt >= stallMs) {
+      giveUp(
+        `html-capture drew no frame for ${Math.round((now - drewAt) / 60_000)} min: the page is hung or too heavy for this machine`,
+      );
+    }
+  }, Math.max(5_000, Math.min(15_000, Math.floor(stallMs / 4))));
   const onAbort = () => {
     cdp.fail(new Error("Aborted"));
     ffmpeg?.kill("SIGTERM");
@@ -6097,6 +6134,8 @@ export async function captureHtml(o: HtmlCaptureOptions): Promise<HtmlCaptureRes
     };
     await domCheck();
     const meta = (await evaluate(`window.__venstudio.init(${JSON.stringify(o.props)})`, limits.initTimeoutMs, "init(props)")) as Record<string, unknown> | null;
+    // A page that has finished init is alive: restart the stall clock before the first frame is drawn.
+    drewAt = Date.now();
     // The page's own account of the run (see worldNotes in an html-capture page): words it had to choose on its own.
     const pageNotes = Array.isArray(meta?.world) ? (meta.world as unknown[]).filter((n): n is string => typeof n === "string").slice(0, 24) : [];
     checkViolations();
@@ -6147,6 +6186,7 @@ export async function captureHtml(o: HtmlCaptureOptions): Promise<HtmlCaptureRes
         if (probed.length > 0) checkViolations();
         await o.stills.onStill(k, f, Buffer.from(shot.data, "base64"), measured, probed.length > 0 ? probed : undefined);
         k++;
+        drewAt = Date.now();
         o.onProgress?.(k / stillFrames.length);
       }
       if (stopped) log(`still frames: ${stopped}; kept ${k} of ${stillFrames.length}`);
@@ -6194,6 +6234,7 @@ export async function captureHtml(o: HtmlCaptureOptions): Promise<HtmlCaptureRes
       const shot = (await page("Page.captureScreenshot", { format: "jpeg", quality: 92, fromSurface: true, captureBeyondViewport: false, optimizeForSpeed: true }, limits.frameTimeoutMs)) as { data?: string };
       checkViolations();
       if (typeof shot.data !== "string" || shot.data.length === 0 || shot.data.length > (HTML_CAPTURE_LIMITS.frameBytes * 4) / 3) throw new Error(`frame ${f} came back empty or too large`);
+      drewAt = Date.now();
       if (ffClosed) await ffStopped;
       // One frame in flight: wait for ffmpeg to take it before capturing the next, so memory stays flat.
       if (!stdin.write(Buffer.from(shot.data, "base64"))) await Promise.race([new Promise<void>((resolve) => stdin.once("drain", resolve)), ffStopped]);
@@ -6221,7 +6262,7 @@ export async function captureHtml(o: HtmlCaptureOptions): Promise<HtmlCaptureRes
     }
     throw err;
   } finally {
-    clearTimeout(overall);
+    clearInterval(watchdog);
     o.signal.removeEventListener("abort", onAbort);
     await cdp.send("Browser.close", {}, undefined, 3000).catch(() => {});
     killBrowser();
@@ -6498,8 +6539,8 @@ export async function captureHtmlFixture(o: { pack: string; out: string; payload
       output: path.resolve(o.out),
       cwd: work,
       burn: burn?.filter ?? null,
-      timeoutMs: remotionTimeoutMs(spec.durationSec),
-      signal: AbortSignal.timeout(remotionTimeoutMs(spec.durationSec) + 60_000),
+      timeoutMs: htmlCaptureTimeoutMs(spec.durationSec),
+      signal: AbortSignal.timeout(htmlCaptureTimeoutMs(spec.durationSec) + 60_000),
     });
     return {
       frames: got.frames,
@@ -7021,7 +7062,7 @@ async function previewFramesHandler(ctx: JobContext): Promise<Record<string, unk
     output: path.join(ctx.workDir, "unused.mp4"),
     cwd: ctx.workDir,
     burn: null,
-    timeoutMs: remotionTimeoutMs(spec.durationSec),
+    timeoutMs: htmlCaptureTimeoutMs(spec.durationSec),
     signal: ctx.signal,
     // A page Hermes wrote fails on any attempt, as at render; a signed pack's page is reported (its render would fail).
     onViolation: pageRoot ? "fail" : "record",
