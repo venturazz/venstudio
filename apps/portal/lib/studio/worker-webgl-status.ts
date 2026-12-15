@@ -1,0 +1,61 @@
+/**
+ * The WebGL2 verdict a worker reports on its own machine (worker 0.34.0+), and the plain-words reason a pack that draws
+ * with WebGL2 is not advertised. Pure: no DB, no `server-only` imports, so the Workers page and the queue explanations
+ * can both use it, and `node --test` can import it.
+ *
+ * Why it exists: `detectCapabilities` withholds `pack:blocky-story` and `pack:voxel-build` when the WebGL2 probe fails on
+ * that machine, and that withholding cascades — `muse-still` needs `pack:blocky-story`, and every style that draws with
+ * it drops out of the worker's offer. The portal used to show a bare count ("1 missing"); this turns it into the cause
+ * and the repair.
+ */
+import type { WebglStatusReport } from "@venstudio/protocol";
+
+export type WebglStatus = WebglStatusReport;
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/**
+ * Read a stored `workers.webgl_status` value. Tolerates the JSON-string-in-jsonb shape an early claim could leave
+ * behind, and returns null for anything that is not a well-formed report, so a bad row reads as "not reported".
+ */
+export function parseWorkerWebglStatus(input: unknown): WebglStatus | null {
+  let raw = input;
+  if (typeof raw === "string") {
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  if (!isRecord(raw)) return null;
+  if (typeof raw.needed !== "boolean") return null;
+  if (typeof raw.ready !== "boolean") return null;
+  if (!(raw.reason === null || typeof raw.reason === "string")) return null;
+  if (!Array.isArray(raw.packs) || raw.packs.some((p) => typeof p !== "string")) return null;
+  return {
+    needed: raw.needed,
+    ready: raw.ready,
+    reason: typeof raw.reason === "string" ? raw.reason.slice(0, 300) : null,
+    packs: (raw.packs as string[]).slice(0, 20),
+  };
+}
+
+/**
+ * What this machine's WebGL2 failure costs, and how to repair it, or "" when nothing is withheld. One paragraph the
+ * Workers page and the queue explanation can print verbatim.
+ *
+ * `null` (an older worker, or one that has not reported yet) deliberately returns "": missing information is not a
+ * fault, and inventing a cause would be worse than saying nothing.
+ */
+export function webglGapNote(status: WebglStatus | null): string {
+  if (!status || !status.needed || status.ready) return "";
+  const names = status.packs.length > 0 ? status.packs.map((p) => `pack:${p}`).join(", ") : "the WebGL2 packs";
+  const are = status.packs.length === 1 ? "is" : "are";
+  const why = status.reason ? ` The probe said: ${status.reason}.` : "";
+  return (
+    `WebGL2 is unavailable on this machine, so ${names} ${are} withheld and every style that draws with it drops out of this worker's offer.${why}` +
+    " This is a machine capability, not a version problem: the worker already launches Chromium with `--use-angle=swiftshader`." +
+    " Install the Chromium libraries (`sudo bash install.sh --system-deps-only`), and the Remotion browser too if it is absent" +
+    " (`install.sh --with-remotion`), then run `run.sh selftest` — its `webgl` field is the authoritative verdict."
+  );
+}
