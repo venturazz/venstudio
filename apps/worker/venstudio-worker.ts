@@ -45,11 +45,12 @@ import type {
   UpdateManifest,
   UpdateManifestFile,
   UpdateReportRequest,
+  WebglStatusReport,
   WorkerMode,
 } from "../../packages/protocol/src/index.ts";
 import type { TemplateProps } from "../render-remotion/src/props.ts";
 
-export const VERSION = "0.33.0";
+export const VERSION = "0.34.0";
 
 /**
  * The operator's VENSTUDIO_AGENT_TASKS as this process inherited it, before the Full Agent profile below can set it to
@@ -6404,6 +6405,26 @@ export function webglUnavailableReason(dir: string): Promise<string | null> {
   return probe;
 }
 
+/**
+ * This machine's WebGL2 verdict for the packs that draw with it (worker 0.34.0+). `detectCapabilities` withholds those
+ * packs from the same probe, so reporting this in the claim lets the portal explain a missing `pack:*` instead of only
+ * counting it. `needed` is false when no installed pack draws with WebGL2 — then nothing is withheld and there is
+ * nothing to explain. The probe is memoised per Remotion directory, so this costs one browser launch at most.
+ */
+export async function webglStatus(home: string): Promise<WebglStatusReport> {
+  const dir = remotionDir(home);
+  const html = (await installedHtmlPacks(dir)).packs;
+  const installed = html.filter((p) => WEBGL_PACKS.has(p.id)).map((p) => p.id);
+  if (installed.length === 0) return { needed: false, ready: true, reason: null, packs: [] };
+  const issue = await webglUnavailableReason(dir);
+  return {
+    needed: true,
+    ready: issue === null,
+    reason: issue === null ? null : issue.slice(0, 300),
+    packs: installed,
+  };
+}
+
 async function probeWebgl(dir: string): Promise<string | null> {
   const chrome = await findChromium(dir);
   if (!chrome) return "no Chromium for WebGL2";
@@ -10367,6 +10388,9 @@ export async function selftest(home: string, o: { detect?: typeof detectCapabili
     });
     probe = null;
     out.capabilities = caps;
+    // The WebGL2 verdict behind a withheld pack, in the same command: an operator (or an agent relaying it) gets the
+    // authoritative answer here instead of reading a log line.
+    out.webgl = await webglStatus(home).catch(() => null);
     if (!caps.includes("echo")) throw new Error("no capabilities detected");
     out.ok = true;
   } catch (err) {
@@ -10962,6 +10986,8 @@ export async function loop(opts: {
   claimWaitSeconds?: number;
   /** The Full Agent decision made for this start; reported with every claim so the portal can name the cause. */
   agentStatus?: AgentStatusReport;
+  /** This machine's WebGL2 verdict; reported with every claim so the portal can say why a `pack:*` is absent. */
+  webglStatus?: WebglStatusReport;
 }): Promise<{ restart: boolean; deadline: number }> {
   const cfg = await loadConfig(opts.home);
   const client = new PortalClient(cfg.portalUrl, cfg.token);
@@ -11102,6 +11128,7 @@ export async function loop(opts: {
           waitSeconds,
           ...(environments.length > 0 ? { environments } : {}),
           ...(opts.agentStatus ? { agentStatus: opts.agentStatus } : {}),
+          ...(opts.webglStatus ? { webglStatus: opts.webglStatus } : {}),
         });
       } catch (err) {
         if (err instanceof HttpError && err.status === 401) throw new Error("Portal rejected the worker token (revoked?). Enroll again.");
@@ -11269,7 +11296,7 @@ function ensureProxyEnv(): boolean {
 async function runMode(home: string, mode: WorkerMode, argv: string[], maxMinutes: number, pollSeconds: number): Promise<void> {
   const agent = await readAgentStatus(home, mode, INHERITED_AGENT_TASKS);
   if (agent.enabled) process.env.VENSTUDIO_AGENT_TASKS = "1";
-  const r = await loop({ home, mode, maxMinutes, pollSeconds, agentStatus: agent });
+  const r = await loop({ home, mode, maxMinutes, pollSeconds, agentStatus: agent, webglStatus: await webglStatus(home) });
   if (!r.restart) return;
   const outcome = await superviseUpdatedWorker(home, argv, r.deadline);
   if (outcome.kind === "exited") {

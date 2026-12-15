@@ -191,10 +191,27 @@ if [ "$CHECK_ONLY" = 1 ]; then
   else
     echo "  enrollment:     not enrolled (the install needs --code)"
   fi
+  # The libraries say whether Chromium can start; only the worker can say whether it really gives this machine a WebGL2
+  # context, which is what withholds blocky-story/voxel-build and cascades into muse-still. An existing install already
+  # holds that answer, so ask it instead of inferring it from sonames.
+  webgl=""
+  if [ -f "$HOME_DIR/app/venstudio-worker.ts" ] && command -v node >/dev/null 2>&1; then
+    webgl="$(VENSTUDIO_HOME="$HOME_DIR" node --no-warnings "$HOME_DIR/app/venstudio-worker.ts" selftest 2>/dev/null \
+      | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const line=(s||"").trim().split("\n").pop()||"{}";let j={};try{j=JSON.parse(line)}catch{}const w=j.webgl;if(!w)console.log("unknown (this worker does not report it; update to 0.34.0 or later)");else if(!w.needed)console.log("not needed (no WebGL2 pack installed here)");else if(w.ready)console.log("present (the probe passed)");else console.log("missing: "+(w.reason||"no reason given")+" -> "+(w.packs||[]).join(", ")+" withheld");})' 2>/dev/null)"
+    echo "  webgl2:         ${webgl:-unknown}"
+  fi
   if [ "$need_root" = 1 ]; then
     echo "  verdict:        root needed for the Chromium libraries only: sudo bash install.sh --system-deps-only"
     exit 1
   fi
+  case "$webgl" in
+    missing:*)
+      echo "  verdict:        Chromium starts but gives no WebGL2 context, so the packs that draw with it are withheld."
+      echo "                  Install the libraries (sudo bash install.sh --system-deps-only); if that does not fix it, the"
+      echo "                  renderer's browser is the problem: install.sh --with-remotion reinstalls it."
+      exit 1
+      ;;
+  esac
   echo "  verdict:        ready without root: bash install.sh --portal ... --code ... (no sudo)"
   exit 0
 fi

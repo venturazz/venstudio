@@ -45,6 +45,15 @@ const schema = z.object({
       enabled: z.boolean(),
     })
     .optional(),
+  // Worker 0.34.0+: this machine's WebGL2 verdict, so a withheld WebGL2 pack is explained instead of only counted.
+  webglStatus: z
+    .object({
+      needed: z.boolean(),
+      ready: z.boolean(),
+      reason: z.string().max(300).nullable(),
+      packs: z.array(z.string().max(80)).max(20),
+    })
+    .optional(),
 });
 
 /** Workers released before job types were sent can only run these. */
@@ -62,11 +71,14 @@ export async function POST(req: Request) {
     const environments = JSON.stringify((input.environments ?? []).map((e) => ({ ...e, detail: e.detail.slice(0, 300) })));
     // A worker before 0.32.0 sends no agentStatus: stored as NULL, so the page says "not reported yet".
     const agentStatus = input.agentStatus ? JSON.stringify(input.agentStatus) : null;
+    // A worker before 0.34.0 sends no webglStatus: stored as NULL, so nothing is explained rather than guessed at.
+    const webglStatus = input.webglStatus ? JSON.stringify(input.webglStatus) : null;
     const sql = db();
     await sql`
       UPDATE workers SET capabilities = ${capabilities}::text[], mode = ${input.mode}, version = ${input.version},
         job_types = ${jobTypes}::text[], environments = ${environments}::text::jsonb,
-        agent_status = ${agentStatus}::text::jsonb, last_claim_at = now()
+        agent_status = ${agentStatus}::text::jsonb, webgl_status = ${webglStatus}::text::jsonb,
+        last_claim_at = now()
       WHERE id = ${worker.id}
     `;
     // Workers in hold mode call here every ~25 s, so this is the studio's heartbeat when no page is open: it resumes
