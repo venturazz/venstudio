@@ -14,6 +14,13 @@ export const HEARTBEAT_SECONDS = 30;
  * Hourly Muse wakes + margin.
  */
 export const HOME_WORKER_GRACE_MINUTES = 75;
+/**
+ * A home worker silent for longer than this is asleep, not busy, so its channel's work stops being held for it. Every
+ * authenticated worker call refreshes `last_seen_at` (heartbeats every 30 s included), and a hold run's quiet gap is
+ * about a minute, so five minutes of silence is a worker that is not there — waiting the full grace on it strands the
+ * job on a sleeping VM while idle workers sit unused.
+ */
+export const HOME_WORKER_AWAKE_MINUTES = 5;
 /** Jobs at or above this priority skip the home-worker wait: the first free worker takes them. */
 export const URGENT_PRIORITY = 10;
 
@@ -327,7 +334,9 @@ export async function claimJob(workerId: string, capabilities: Capability[], job
                   AND (NOT (j.type = ANY(h.job_types)) OR NOT (j.capability = ANY(h.capabilities)))))
             OR j.priority >= ${URGENT_PRIORITY}
             OR j.created_at < now() - make_interval(mins => ${HOME_WORKER_GRACE_MINUTES})
-            OR NOT EXISTS (SELECT 1 FROM workers w WHERE w.id = j.preferred_worker_id AND w.status = 'active')
+            OR NOT EXISTS (SELECT 1 FROM workers w WHERE w.id = j.preferred_worker_id AND w.status = 'active'
+              AND w.last_seen_at IS NOT NULL
+              AND w.last_seen_at > now() - make_interval(mins => ${HOME_WORKER_AWAKE_MINUTES}))
           )
         ORDER BY (j.priority >= ${URGENT_PRIORITY}) DESC, (j.preferred_worker_id = ${workerId}) DESC NULLS LAST,
                  j.priority DESC, j.created_at
