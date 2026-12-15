@@ -2,6 +2,19 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { queueReasons, type JobForReasons, type WorkerForReasons } from "./queue-reasons.ts";
 
+test("a channel home missing agent-task does not block another qualified worker or suggest a same-version update", () => {
+  const ready = worker({id:"w2", name:"w2", jobTypes:["agent-task"]});
+  const task = job({type:"agent-task", capability:"echo", channelId:"ch", preferredWorkerId:"w1",priority:0});
+  const msg = queueReasons(task,[worker(),ready],opts).join(" ");
+  assert.match(msg,/inbox/);
+  assert.match(msg,/compatible worker/);
+  assert.doesNotMatch(msg,/Update it|more minutes/);
+  const waiting = queueReasons(task,[worker({jobTypes:["agent-task"]}),ready],opts).join(" ");
+  assert.match(waiting,/more minutes/);
+  assert.doesNotMatch(waiting,/w2 is asking/);
+  assert.match(queueReasons({...task,channelId:null},[worker(),ready],opts).join(" "),/more minutes/);
+});
+
 const now = new Date("2026-11-19T12:00:00Z");
 const opts = { now, latestVersion: "0.2.0", graceMinutes: 75, urgentPriority: 10, legacyJobTypes: ["echo", "smoke-test"] };
 const job = (over: Partial<JobForReasons> = {}): JobForReasons => ({

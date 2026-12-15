@@ -37,6 +37,8 @@ UPDATE_KEY="{{UPDATE_PUBLIC_KEY}}"
 CODE=""
 NAME="$(hostname)"
 MODE=""
+PROFILE=""
+INBOX_CONFIRMED=0
 HOME_DIR=""
 WITH_REMOTION=0
 NO_PROVISION=0
@@ -53,6 +55,8 @@ while [ $# -gt 0 ]; do
     --portal) PORTAL="$2"; shift 2 ;;
     --code) CODE="$2"; shift 2 ;;
     --name) NAME="$2"; shift 2 ;;
+    --profile) PROFILE="${2:-invalid}"; shift 2 ;;
+    --inbox-confirmed) INBOX_CONFIRMED=1; shift ;;
     --mode) MODE="$2"; shift 2 ;;
     --home) HOME_DIR="$2"; shift 2 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
@@ -66,6 +70,15 @@ else
   HOME_DIR="${HOME_DIR:-$HOME/.venstudio}"
   MODE="${MODE:-daemon}"
 fi
+case "$PROFILE" in
+  muse-full)
+    if [ "$MODE" != hold ] || [ "$INBOX_CONFIRMED" != 1 ] || [ "$NO_PROVISION" = 1 ]; then
+      echo "muse-full requires --mode hold and --inbox-confirmed, with provisioning enabled" >&2; exit 2
+    fi
+    WITH_REMOTION=1 ;;
+  standard|"") ;;
+  *) echo "invalid --profile (use muse-full or standard)" >&2; exit 2 ;;
+esac
 case "$MODE" in tick|hold|daemon) ;; *) echo "--mode must be hold, tick or daemon" >&2; exit 2 ;; esac
 
 say0() { printf '[venstudio] %s\n' "$*"; }
@@ -174,6 +187,8 @@ if [ "$(id -u)" -eq 0 ] && [ "$STAY_ROOT" = 0 ]; then
   if curl -fsSL -o "$_tmp/install.sh" "$PORTAL/install/install.sh"; then
     chown -R "$AS_USER": "$_tmp" 2>/dev/null || true
     _args=(--portal "$PORTAL" --name "$NAME" --mode "$MODE" --home "$HOME_DIR")
+    [ -n "$PROFILE" ] && _args+=(--profile "$PROFILE")
+    [ "$INBOX_CONFIRMED" = 1 ] && _args+=(--inbox-confirmed)
     [ -n "$CODE" ] && _args+=(--code "$CODE")
     [ "$WITH_REMOTION" = 1 ] && _args+=(--with-remotion)
     [ "$NO_PROVISION" = 1 ] && _args+=(--no-provision)
@@ -372,6 +387,12 @@ if [ "$WITH_REMOTION" = 1 ]; then
   fi
 fi
 
+# Never opt an existing worker in or out on a plain reinstall.
+if [ -n "$PROFILE" ]; then
+  profile_args=(profile --home "$HOME_DIR" --set "$PROFILE")
+  [ "$INBOX_CONFIRMED" = 1 ] && profile_args+=(--inbox-confirmed)
+  "$NODE_BIN" --no-warnings "$HOME_DIR/app/venstudio-worker.ts" "${profile_args[@]}"
+fi
 say "install complete (mode: $MODE)"
 if [ "$MODE" != "daemon" ]; then
   say "schedule this command every hour: $HOME_DIR/run.sh $MODE"

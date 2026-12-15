@@ -10,7 +10,8 @@ import { servedRelease, updateSettings, type UpdateSettings } from "@/lib/server
 import { needsAttention, presence, RUN_NOW_MESSAGE } from "@/lib/server/workers.ts";
 import { isRootRefusalDetail, packCapability, parseWorkerEnvironments, workerEnvironmentLabel } from "@/lib/studio/style-registry.ts";
 import { isPortalEngine } from "@/lib/studio/render-engine.ts";
-import { vendoredStyles } from "@/lib/server/style-packs.ts";
+import { skillCapability } from "@/lib/agent-skills.ts";
+import { servedAgentSkills, vendoredStyles } from "@/lib/server/style-packs.ts";
 import { compareVersions, describeUpdateResult, UPDATE_MODE_LABEL, UPDATE_MODES, type ServedRelease } from "@/lib/update-manifest.ts";
 import { manualUpdateMessage } from "@/lib/worker-update-message.ts";
 import { Alert, Badge, Card, CardBody, CardHeader, EmptyState, PageHeader, timeAgo } from "@/components/ui.tsx";
@@ -103,6 +104,8 @@ export default async function WorkersPage() {
   // What a worker is actually worth in the queue: one style = one pack capability, and the capability only exists once
   // that pack is installed and its probe passed. Portal engines (hermes) are not worker-rendered and are left out.
   const stylesForWorkers = (await vendoredStyles()).packs.filter((p) => !isPortalEngine(p.engine));
+  const skills = (await servedAgentSkills()).skills.map(s => skillCapability(s.id, s.version));
+  const expected = ["ffmpeg", "html-capture", "preview-frames", "remotion-2d", "muse-still", "muse-attach", "hermes-ask", "hermes-skills", "run-workspace", ...skills];
   const facts = await updateFacts();
   const latest = facts.served?.version ?? WORKER_VERSION;
   const mode = facts.settings.mode;
@@ -128,6 +131,10 @@ export default async function WorkersPage() {
             workers.map((w) => {
               const p = presence(w.last_seen_at, w.running);
               const caps = w.capabilities as string[];
+              const types = (w.job_types ?? []) as string[];
+              const agent = types.includes("agent-task");
+              const missing = [...(agent ? [] : ["agent-task"]), ...expected.filter(c => !caps.includes(c))];
+              const repair = "On this Muse VM, verify the authorized venstudio-inbox hook first. Stop if unavailable or not approved. After the current job finishes, run as the worker account: /home/hatch/venstudio/run.sh profile --set muse-full --inbox-confirmed . Keep the existing hourly hold schedule. Check logs for an environment override. Verify signed updates and send an inbox test after the next hold. Do not change enrollment or channel.";
               const sum = summarizeWorker({
                 presence: p,
                 status: String(w.status),
@@ -169,6 +176,20 @@ export default async function WorkersPage() {
                       <p className="text-xs text-muted">
                         Home channel: {w.channels ?? "none"} · {w.done24} done in 24 h
                       </p>
+                      {w.status !== "revoked" && w.host === "muse" && (
+                        <details className="text-sm" data-testid={`profile-${w.id}`}>
+                          <summary className="cursor-pointer">Full Agent check · {agent ? "Agent tasks advertised" : "No agent tasks reported"} · {missing.length} missing</summary>
+                          <div className="mt-2 space-y-2 text-xs">
+                            <p>Last report vs. Full Agent. This does not verify the inbox hook. {skills.length === 0 && "Skill catalog unavailable."}</p>
+                            {missing.length > 0 && <p className="break-words">Not advertised: {missing.join(", ")}</p>}
+                            <p>Check hold mode, inbox authorization and signed update approval. Test the inbox on this VM after any change.</p>
+                            {isOwner && w.version && compareVersions(w.version, "0.29.0") >= 0 && <>
+                              <p>Repair locally (default path). This copies instructions, not a remote command. The profile applies on the next hold.</p>
+                              <CopyButton value={repair} label="Copy Full Agent repair" />
+                            </>}
+                          </div>
+                        </details>
+                      )}
                       {w.status !== "revoked" && (
                         <WorkerUpdate
                           w={w}

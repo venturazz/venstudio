@@ -79,6 +79,9 @@ test("installed as the skills expect (skills/<id> next to kit/), reported, and k
   await writeFile(path.join(sf, "files/SKILL.md"), "edited");
   installed = await installedAgentSkills(home);
   assert.deepEqual(installed.map((k) => k.id), ["graph"]);
+  assert.equal(await installedAgentSkillsSha(home), null, "request signed repair despite unchanged index");
+  await installAgentSkills(home, body);
+  assert.equal(await installedAgentSkillsSha(home), sha(body));
   // A bundle without a skill removes its folder.
   const less = sample();
   less.skills = less.skills.filter((s) => s.id !== "graph");

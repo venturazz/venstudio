@@ -8,7 +8,7 @@ import { queueReasons, type WorkerForReasons } from "../queue-reasons.ts";
 export async function explainQueuedJob(jobId: string): Promise<string[]> {
   const sql = db();
   const [job] = await sql`
-    SELECT type, capability, status, priority, preferred_worker_id, created_at, run_after FROM jobs WHERE id = ${jobId}
+    SELECT channel_id, type, capability, status, priority, preferred_worker_id, created_at, run_after FROM jobs WHERE id = ${jobId}
   `;
   if (!job) return [];
   const rows = await sql`
@@ -26,6 +26,7 @@ export async function explainQueuedJob(jobId: string): Promise<string[]> {
   return queueReasons(
     {
       type: job.type,
+      channelId: job.channel_id,
       capability: job.capability,
       status: job.status,
       priority: Number(job.priority),

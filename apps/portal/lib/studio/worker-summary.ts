@@ -62,7 +62,7 @@ export function summarizeWorker(w: WorkerSummaryInput): WorkerSummary {
       break;
     case "online":
       tone = "ok";
-      state = "Online and free. It takes a new task within seconds.";
+      state = "Online and free for compatible jobs.";
       break;
     case "sleeping":
       tone = "neutral";

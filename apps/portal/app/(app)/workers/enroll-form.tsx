@@ -56,6 +56,11 @@ export function EnrollForm({ channels }: { channels: Array<{ id: string; name: s
           <option value="local">My own computer</option>
         </Select>
       </Field>
+      <label className="flex items-start gap-2 rounded-lg border border-border p-3 text-sm">
+        <input type="checkbox" name="fullAgent" className="mt-0.5" />
+        <span>Full Agent (Muse only) · Enable agent tasks, signed skills and renderer.
+          Confirm the authorized venstudio-inbox hook on this VM before installation. Leave off for a standard renderer.</span>
+      </label>
       <Field label="Home channel" htmlFor="channelId" hint="Optional. The channel this worker serves first.">
         <Select id="channelId" name="channelId" defaultValue="">
           <option value="">None</option>

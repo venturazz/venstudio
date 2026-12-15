@@ -48,7 +48,7 @@ import type {
 } from "../../packages/protocol/src/index.ts";
 import type { TemplateProps } from "../render-remotion/src/props.ts";
 
-export const VERSION = "0.28.0";
+export const VERSION = "0.29.0";
 
 // ---------------------------------------------------------------------------
 // Config
@@ -3844,7 +3844,13 @@ export async function installAgentSkills(home: string, body: Uint8Array): Promis
 }
 
 export async function installedAgentSkillsSha(home: string): Promise<string | null> {
-  return existsSync(agentSkillsFile(home)) ? sha256File(agentSkillsFile(home)).catch(() => null) : null;
+  // A matching index alone can hide a deleted skill or damaged shared kit forever.
+  try {
+    const bytes = await readFile(agentSkillsFile(home));
+    const expected = parseAgentSkillsBundle(JSON.parse(bytes.toString("utf8")));
+    if ((await installedAgentSkills(home)).length !== expected.skills.length) return null;
+    return createHash("sha256").update(bytes).digest("hex");
+  } catch { return null; }
 }
 
 export interface InstalledAgentSkill {
@@ -10932,6 +10938,7 @@ Usage:
   node venstudio-worker.ts hold   [--max-minutes 59]   stay online for the budget (Muse hourly task)
   node venstudio-worker.ts daemon [--poll 30]
   node venstudio-worker.ts status
+  node venstudio-worker.ts profile [--set muse-full --inbox-confirmed | --set standard]   inspect/repair next hold
   node venstudio-worker.ts selftest                    load, check the portal and capabilities; claims nothing
   node venstudio-worker.ts pin-key --key <base64>      pin the portal's update key (used by install.sh)
   node venstudio-worker.ts unpack-bundle --file <bundle.json> --dir <dir>   (used by install.sh --with-remotion)
@@ -10961,6 +10968,7 @@ function ensureProxyEnv(): boolean {
 
 /** Runs a mode; when an update was installed, runs the new version in its place (see superviseUpdatedWorker). */
 async function runMode(home: string, mode: WorkerMode, argv: string[], maxMinutes: number, pollSeconds: number): Promise<void> {
+  if (await agentProfileEnabled(home, mode, process.env.VENSTUDIO_AGENT_TASKS)) process.env.VENSTUDIO_AGENT_TASKS = "1";
   const r = await loop({ home, mode, maxMinutes, pollSeconds });
   if (!r.restart) return;
   const outcome = await superviseUpdatedWorker(home, argv, r.deadline);
@@ -10973,6 +10981,35 @@ async function runMode(home: string, mode: WorkerMode, argv: string[], maxMinute
   return runMode(home, mode, argv, left, pollSeconds);
 }
 
+// This opt-in belongs to the VM owner, not the enrollment token or an incoming job.
+// Keep it outside app/ so signed worker updates and rollback never reset it.
+export async function agentProfileEnabled(home: string, mode: WorkerMode, override: string | undefined) {
+  if (mode !== "hold") return false;
+  if (override !== undefined) return override === "1";
+  const file = path.join(home, "agent-profile");
+  const stat = await lstat(file).catch(() => null);
+  return !!stat?.isFile() && stat.size < 64 && (await readFile(file, "utf8")).trim() === "muse-full";
+}
+
+async function configureProfile(home: string, flags: Record<string, string>) {
+  await loadConfig(home);
+  const desired = flags.set;
+  if (desired !== undefined) {
+    if (desired !== "muse-full" && desired !== "standard") throw new Error("Unknown profile");
+    if (desired === "muse-full" && flags["inbox-confirmed"] !== "true")
+      throw new Error("Confirm the authorized venstudio-inbox hook first with --inbox-confirmed");
+    const file = path.join(home, "agent-profile");
+    const tmp = await mkdtemp(path.join(home, ".profile-"));
+    try {
+      await writeFile(path.join(tmp,"profile"), desired + "\n", {mode:0o600});
+      await rename(path.join(tmp,"profile"), file);
+    } finally { await rm(tmp,{recursive:true,force:true}); }
+  }
+  const override = process.env.VENSTUDIO_AGENT_TASKS;
+  const enabled = await agentProfileEnabled(home,"hold",override);
+  console.log(`Next hold: agent tasks ${enabled ? "on" : "off"}${override !== undefined ? " (environment override)" : ""}. Check signed skill sync and test the inbox on Workers.`);
+}
+
 export async function main(argv: string[]) {
   const { command, flags } = parseArgs(argv);
   const home = flags.home ? path.resolve(flags.home) : defaultHome();
@@ -10983,6 +11020,8 @@ export async function main(argv: string[]) {
       return enroll({ home, portal: flags.portal, code: flags.code, name: flags.name ?? os.hostname() });
     case "tick":
       return runMode(home, "tick", argv, Number(flags["max-minutes"] ?? 50), 30);
+    case "profile":
+      return configureProfile(home, flags);
     case "hold":
       return runMode(home, "hold", argv, Number(flags["max-minutes"] ?? 59), 20);
     case "daemon":
