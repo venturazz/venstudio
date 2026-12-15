@@ -294,3 +294,73 @@ test("--system-deps-only installs the libraries and nothing else", async () => {
   // The narrow privileged step: no account, no ownership change, no hand-off, no install.
   for (const never of [/useradd/, /chown -R/, /runuser/, /MARKER/]) assert.doesNotMatch(r.actions, never, r.actions);
 });
+
+test("--chromium pins the browser in run.sh, and every hand-off keeps the pin", () => {
+  assert.match(SCRIPT, /--chromium\) CHROMIUM="\$\{2:-\}"/);
+  // The generated value is the default, so a caller that exports VENSTUDIO_CHROMIUM_PATH for one run keeps it.
+  assert.match(SCRIPT, /export VENSTUDIO_CHROMIUM_PATH="\\\$\{VENSTUDIO_CHROMIUM_PATH:-\\\$\{CHROMIUM_PATH:-\}\}"/);
+  assert.match(SCRIPT, /\[ -n "\$CHROMIUM_PATH" \] && _args\+=\(--chromium "\$CHROMIUM_PATH"\)/, "a root hand-off keeps the pin");
+});
+
+test("a pinned browser is still exported by the generated run.sh", () => {
+  const box = sandbox();
+  const chrome = path.join(box.root, "chrome-131");
+  writeFileSync(chrome, "#!/bin/sh\necho 'Chrome 131'\n");
+  chmodSync(chrome, 0o755);
+  const start = SCRIPT.indexOf('cat > "$HOME_DIR/run.sh" <<EOF\n') + 'cat > "$HOME_DIR/run.sh" <<EOF\n'.length;
+  const end = SCRIPT.indexOf("\nEOF\n", start);
+  const body = SCRIPT.slice(start, end)
+    .replaceAll("$HOME_DIR", box.home)
+    .replaceAll("$NODE_BIN", path.join(box.home, "bin", "node"))
+    .replaceAll("$FFMPEG_BIN", path.join(box.home, "bin", "ffmpeg"))
+    .replaceAll("$MODE", "hold")
+    .replaceAll("$SERVICE_USER", "root")
+    .replaceAll("${NO_PROVISION}", "0")
+    .replaceAll("$NO_PROVISION", "0")
+    .replaceAll("$CHROMIUM_PATH", chrome)
+    .replaceAll("\\${CHROMIUM_PATH:-}", chrome)
+    .replaceAll("\\$", "$");
+  mkdirSync(path.join(box.home, "logs"), { recursive: true });
+  mkdirSync(path.join(box.home, "bin"), { recursive: true });
+  // The worker sees it: this is the whole point of the pin, so assert it at the far end of run.sh.
+  writeFileSync(path.join(box.home, "bin", "node"), '#!/bin/sh\necho "NODE-RAN chrome=$VENSTUDIO_CHROMIUM_PATH"\n');
+  chmodSync(path.join(box.home, "bin", "node"), 0o755);
+  const runsh = path.join(box.home, "run.sh");
+  writeFileSync(runsh, body);
+
+  assert.equal(spawnSync("bash", ["-n", runsh], { encoding: "utf8" }).status, 0, "generated run.sh must parse");
+  const env = { ...box.env } as NodeJS.ProcessEnv;
+  delete env.VENSTUDIO_SERVICE_USER;
+  const r = spawnSync("bash", [runsh, "status"], { env, encoding: "utf8", timeout: 20_000 });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(readFileSync(path.join(box.home, "logs", "worker.log"), "utf8"), new RegExp(`NODE-RAN chrome=${chrome}`));
+});
+
+test("--chromium refuses a path that is not there, and one that cannot be run", async () => {
+  const box = sandbox({ libs: true });
+  writeFileSync(path.join(box.root, "install.sh"), SCRIPT);
+  const missing = await box.installStatus(["--check", "--chromium", path.join(box.root, "nope")]);
+  assert.equal(missing.code, 2, "a bad pin must fail before anything is created");
+  assert.match(missing.stderr, /--chromium: no such file/);
+
+  const plain = path.join(box.root, "not-executable");
+  writeFileSync(plain, "x");
+  const r = await box.installStatus(["--check", "--chromium", plain]);
+  assert.equal(r.code, 2);
+  assert.match(r.stderr, /--chromium: not executable/);
+  assert.doesNotMatch(r.actions, /useradd|chown|runuser|npx/, "a rejected pin changes nothing");
+});
+
+test("--check names the browser the render path will run", async () => {
+  const box = sandbox({ libs: true });
+  writeFileSync(path.join(box.root, "install.sh"), SCRIPT);
+  const own = await box.installStatus(["--check"]);
+  assert.match(own.stdout, /browser: +the renderer's own \(pass --chromium PATH/);
+
+  const chrome = path.join(box.root, "chrome-131");
+  writeFileSync(chrome, "#!/bin/sh\necho 'Chrome 131'\n");
+  chmodSync(chrome, 0o755);
+  const pinned = await box.installStatus(["--check", "--chromium", chrome]);
+  assert.equal(pinned.code, 0, pinned.stdout);
+  assert.match(pinned.stdout, /browser: +pinned to .*chrome-131 \(survives a reinstall/);
+});

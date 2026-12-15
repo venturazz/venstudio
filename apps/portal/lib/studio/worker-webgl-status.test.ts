@@ -38,3 +38,20 @@ test("more than one withheld pack is listed with plural wording", () => {
   const note = webglGapNote({ needed: true, ready: false, reason: "no Chromium for WebGL2", packs: ["blocky-story", "voxel-build"] });
   assert.match(note, /pack:blocky-story, pack:voxel-build are withheld/);
 });
+
+test("a browser that draws black gets the browser repair, not the library one", () => {
+  // The two faults need different actions: reinstalling the same Chrome for Testing build or adding libraries would
+  // change nothing, so advice that sends the operator there is worse than no advice.
+  const black = webglGapNote({
+    needed: true,
+    ready: false,
+    reason: "the WebGL2 context works but the browser drew black (0,0,0) instead of the clear colour",
+    packs: ["voxel-build"],
+  });
+  assert.match(black, /VENSTUDIO_CHROMIUM_PATH/);
+  assert.doesNotMatch(black, /--system-deps-only/);
+
+  const noContext = webglGapNote({ needed: true, ready: false, reason: "WebGL2 context unavailable", packs: ["voxel-build"] });
+  assert.match(noContext, /--system-deps-only/);
+  assert.doesNotMatch(noContext, /VENSTUDIO_CHROMIUM_PATH/);
+});

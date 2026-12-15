@@ -50,7 +50,7 @@ import type {
 } from "../../packages/protocol/src/index.ts";
 import type { TemplateProps } from "../render-remotion/src/props.ts";
 
-export const VERSION = "0.34.0";
+export const VERSION = "0.35.0";
 
 /**
  * The operator's VENSTUDIO_AGENT_TASKS as this process inherited it, before the Full Agent profile below can set it to
@@ -6388,7 +6388,13 @@ window.VENSTUDIO = {
     gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
     if (gl.isContextLost() || gl.getError() !== gl.NO_ERROR ||
         pixel.some((v, i) => Math.abs(v - [51, 153, 230, 255][i]) > 1)) {
-      throw new Error("WebGL2 pixel mismatch: " + pixel.join(","));
+      // All-zero is its own diagnosis: the context was real, the driver accepted the clear, and the browser still handed
+      // back black. That is a property of the browser build (Chrome for Testing does this on machines with no GPU), and
+      // no worker setting can repair it — only a different Chromium can.
+      const black = pixel[0] < 8 && pixel[1] < 8 && pixel[2] < 8;
+      throw new Error(black
+        ? "the WebGL2 context works but the browser drew black (0,0,0) instead of the clear colour: this build renders black on this machine. Pin a Chromium that draws it (VENSTUDIO_CHROMIUM_PATH), then run run.sh selftest"
+        : "WebGL2 pixel mismatch: " + pixel.join(","));
     }
     return { ...p, world: ["WebGL2 pixel OK"] };
   },
@@ -6406,7 +6412,7 @@ export function webglUnavailableReason(dir: string): Promise<string | null> {
 }
 
 /**
- * This machine's WebGL2 verdict for the packs that draw with it (worker 0.34.0+). `detectCapabilities` withholds those
+ * This machine's WebGL2 verdict for the packs that draw with it (worker 0.35.0+). `detectCapabilities` withholds those
  * packs from the same probe, so reporting this in the claim lets the portal explain a missing `pack:*` instead of only
  * counting it. `needed` is false when no installed pack draws with WebGL2 — then nothing is withheld and there is
  * nothing to explain. The probe is memoised per Remotion directory, so this costs one browser launch at most.
@@ -6427,7 +6433,14 @@ export async function webglStatus(home: string): Promise<WebglStatusReport> {
 
 async function probeWebgl(dir: string): Promise<string | null> {
   const chrome = await findChromium(dir);
-  if (!chrome) return "no Chromium for WebGL2";
+  if (!chrome) {
+    // findChromium fails closed on VENSTUDIO_CHROMIUM_PATH, so a pin that moved or was deleted would otherwise make the
+    // machine look as if it had no Chromium at all — and the fix for that is not the fix for a missing browser.
+    const pin = process.env.VENSTUDIO_CHROMIUM_PATH;
+    return pin
+      ? `VENSTUDIO_CHROMIUM_PATH points at ${pin}, which is not there: restore that file, or unset the pin to fall back to the renderer's own browser`
+      : "no Chromium for WebGL2";
+  }
   const tmp = await mkdtemp(path.join(os.tmpdir(), "vs-gl-"));
   try {
     const root = path.join(tmp, "pack");

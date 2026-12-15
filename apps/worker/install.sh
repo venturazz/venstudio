@@ -19,6 +19,12 @@
 #   --no-provision  never install the renderer from the portal on this machine (a worker without --with-remotion would
 #                  otherwise fetch the portal's installer itself on its first run; use this on a box that must not
 #                  install a browser, and in a test that stands for one).
+#   --chromium PATH
+#                  pin the browser the render path runs, instead of the one the renderer provisions. A Chrome-for-Testing
+#                  build can start SwANGLE and still hand back black frames on a GPU-less VM — it fails every probe, so
+#                  each pack that draws with WebGL2 is withheld — while an older headless shell draws there fine. This is
+#                  the only way to choose, and the pin is written into run.sh, so it survives a reinstall and every
+#                  self-update (re-running install.sh rewrites it from this flag). The path must exist and be executable.
 #   --user NAME    the account the worker runs as (default venstudio). Started as root, this script installs the
 #                  machine-level pieces first (Chromium's system libraries, the account, ownership) and then runs the
 #                  rest as NAME. Environments refuse to install as root, so this is what makes full-frame and
@@ -51,6 +57,8 @@ INBOX_CONFIRMED=0
 HOME_DIR=""
 WITH_REMOTION=0
 NO_PROVISION=0
+# The browser the render path must run, when the machine's own is the one that draws (--chromium).
+CHROMIUM=""
 # The worker runs as this account whenever the script is started as root (see "run as a normal user" below).
 AS_USER="venstudio"
 AS_USER_SET=0
@@ -61,6 +69,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --with-remotion) WITH_REMOTION=1; shift ;;
     --no-provision) NO_PROVISION=1; shift ;;
+    --chromium) CHROMIUM="${2:-}"; shift 2 ;;
     --user) AS_USER="${2:-}"; AS_USER_SET=1; shift 2 ;;
     --stay-root) STAY_ROOT=1; shift ;;
     --check) CHECK_ONLY=1; shift ;;
@@ -93,6 +102,19 @@ case "$PROFILE" in
   *) echo "invalid --profile (use muse-full or standard)" >&2; exit 2 ;;
 esac
 case "$MODE" in tick|hold|daemon) ;; *) echo "--mode must be hold, tick or daemon" >&2; exit 2 ;; esac
+
+# Resolve the pinned browser once, here, so the root handoff, run.sh and --check all agree on one absolute path and a
+# bad value fails before anything is created or moved.
+CHROMIUM_PATH=""
+if [ -n "$CHROMIUM" ]; then
+  if [ -f "$CHROMIUM" ] && [ -x "$CHROMIUM" ]; then
+    CHROMIUM_PATH="$(cd "$(dirname "$CHROMIUM")" && printf '%s/%s' "$(pwd)" "$(basename "$CHROMIUM")")"
+  elif [ -e "$CHROMIUM" ]; then
+    echo "--chromium: not executable: $CHROMIUM" >&2; exit 2
+  else
+    echo "--chromium: no such file: $CHROMIUM (pass a path to the Chromium the render path should run)" >&2; exit 2
+  fi
+fi
 
 say0() { printf '[venstudio] %s\n' "$*"; }
 
@@ -195,6 +217,11 @@ if [ "$CHECK_ONLY" = 1 ]; then
   # context, which is what withholds blocky-story/voxel-build and cascades into muse-still. An existing install already
   # holds that answer, so ask it instead of inferring it from sonames.
   webgl=""
+  if [ -n "$CHROMIUM_PATH" ]; then
+    echo "  browser:        pinned to $CHROMIUM_PATH (survives a reinstall and every self-update)"
+  else
+    echo "  browser:        the renderer's own (pass --chromium PATH to pin a Chromium that draws on this machine)"
+  fi
   if [ -f "$HOME_DIR/app/venstudio-worker.ts" ] && command -v node >/dev/null 2>&1; then
     webgl="$(VENSTUDIO_HOME="$HOME_DIR" node --no-warnings "$HOME_DIR/app/venstudio-worker.ts" selftest 2>/dev/null \
       | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const line=(s||"").trim().split("\n").pop()||"{}";let j={};try{j=JSON.parse(line)}catch{}const w=j.webgl;if(!w)console.log("unknown (this worker does not report it; update to 0.34.0 or later)");else if(!w.needed)console.log("not needed (no WebGL2 pack installed here)");else if(w.ready)console.log("present (the probe passed)");else console.log("missing: "+(w.reason||"no reason given")+" -> "+(w.packs||[]).join(", ")+" withheld");})' 2>/dev/null)"
@@ -205,6 +232,13 @@ if [ "$CHECK_ONLY" = 1 ]; then
     exit 1
   fi
   case "$webgl" in
+    *"drew black"*)
+      echo "  verdict:        Chromium runs and gives a WebGL2 context, but this build draws black (0,0,0) instead of the"
+      echo "                  clear colour, so the packs that draw with it are withheld. This is the browser build, not the"
+      echo "                  libraries: point the worker at a Chromium that draws it (VENSTUDIO_CHROMIUM_PATH) and re-run"
+      echo "                  run.sh selftest."
+      exit 1
+      ;;
     missing:*)
       echo "  verdict:        Chromium starts but gives no WebGL2 context, so the packs that draw with it are withheld."
       echo "                  Install the libraries (sudo bash install.sh --system-deps-only); if that does not fix it, the"
@@ -296,6 +330,7 @@ if [ "$(id -u)" -eq 0 ] && [ "$STAY_ROOT" = 0 ]; then
     [ -n "$CODE" ] && _args+=(--code "$CODE")
     [ "$WITH_REMOTION" = 1 ] && _args+=(--with-remotion)
     [ "$NO_PROVISION" = 1 ] && _args+=(--no-provision)
+    [ -n "$CHROMIUM_PATH" ] && _args+=(--chromium "$CHROMIUM_PATH")
     say0 "continuing as $AS_USER"
     if command -v runuser >/dev/null 2>&1; then
       exec runuser -u "$AS_USER" -- env HOME="$AS_HOME" VENSTUDIO_SERVICE_USER="$AS_USER" bash "$_tmp/install.sh" "${_args[@]}"
@@ -394,6 +429,10 @@ export VENSTUDIO_SERVICE_USER="\${VENSTUDIO_SERVICE_USER:-$SERVICE_USER}"
 # A worker that lacks the renderer installs it from the portal on its first run. --no-provision keeps that off this
 # machine (a box that must never install a browser, or a test that stands for one).
 export VENSTUDIO_NO_PROVISION="\${VENSTUDIO_NO_PROVISION:-$NO_PROVISION}"
+# The browser the render path runs, when this machine's own is the one that draws it: a Chrome-for-Testing build can
+# start SwANGLE and still hand back black frames on a GPU-less VM, failing every probe, while an older headless shell
+# draws there fine. Self-update never touches run.sh, so this pin survives it (re-running install.sh rewrites it).
+export VENSTUDIO_CHROMIUM_PATH="\${VENSTUDIO_CHROMIUM_PATH:-\${CHROMIUM_PATH:-}}"
 APP="$HOME_DIR/app"
 LOG="$HOME_DIR/logs/worker.log"
 # Keep the log under ~2 MB.
