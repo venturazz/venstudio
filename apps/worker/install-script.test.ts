@@ -386,7 +386,7 @@ test("the installer fetches the browser the portal names, and pins it only once 
   // unzip lays down what the archive would contain: a binary that reports the version.
   writeFileSync(
     path.join(bin, "unzip"),
-    `#!/bin/sh\nD="$4"\nmkdir -p "$D/chrome-headless-shell-linux64"\nprintf '#!/bin/sh\\necho "Chromium 131.0.6778.264"\\n' > "$D/chrome-headless-shell-linux64/chrome-headless-shell"\nchmod +x "$D/chrome-headless-shell-linux64/chrome-headless-shell"\n`,
+    `#!/bin/sh\nD="$4"\nmkdir -p "$D/chrome-headless-shell-linux64"\nprintf '#!/bin/sh\\necho "Chromium 131.0.6778.99"\\n' > "$D/chrome-headless-shell-linux64/chrome-headless-shell"\nchmod +x "$D/chrome-headless-shell-linux64/chrome-headless-shell"\n`,
   );
   // The box this test runs on need not be x86_64; Chrome for Testing publishes linux64 only, and the guard that says so
   // is exercised again at the end.
@@ -403,7 +403,7 @@ test("the installer fetches the browser the portal names, and pins it only once 
       "set -euo pipefail",
       `HOME_DIR=${JSON.stringify(home)}`,
       'CHROMIUM_PATH=""',
-      "BROWSER_VERSION=131.0.6778.264",
+      "BROWSER_VERSION=131.0.6778.99",
       "NO_PROVISION=0",
       "say() { printf '[venstudio] %s\\n' \"$*\"; }",
       block,
@@ -414,13 +414,13 @@ test("the installer fetches the browser the portal names, and pins it only once 
 
   const first = step();
   assert.equal(first.status, 0, first.stderr);
-  assert.match(first.stdout, /installing Chrome for Testing 131\.0\.6778\.264/);
+  assert.match(first.stdout, /installing Chrome for Testing 131\.0\.6778\.99/);
   assert.match(
     first.stdout,
-    new RegExp(`PINNED=${home}/browser/131\\.0\\.6778\\.264/chrome-headless-shell-linux64/chrome-headless-shell`),
+    new RegExp(`PINNED=${home}/browser/131\\.0\\.6778\\.99/chrome-headless-shell-linux64/chrome-headless-shell`),
     "the install must pin what it installed, or the worker keeps rendering with the renderer's browser",
   );
-  assert.match(readFileSync(curlLog, "utf8"), /chrome-for-testing-public\/131\.0\.6778\.264\/linux64\/chrome-headless-shell-linux64\.zip/);
+  assert.match(readFileSync(curlLog, "utf8"), /chrome-for-testing-public\/131\.0\.6778\.99\/linux64\/chrome-headless-shell-linux64\.zip/);
 
   // Second time round it is here and it runs, so nothing is fetched again.
   rmSync(curlLog, { force: true });

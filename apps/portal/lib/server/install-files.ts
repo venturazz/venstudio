@@ -13,12 +13,13 @@ import { publicSigningKey } from "./update-key.ts";
 /**
  * The Chrome for Testing build every worker installs and pins.
  *
- * 131 is the build that draws on these GPU-less VMs: a newer Chrome for Testing build starts SwANGLE there and still
- * returns black frames, which costs every pack that uses WebGL2 and muse-still with them. The installer proves the build
- * starts and reports this version; the worker's own WebGL2 probe is what proves it draws, so a build that regresses is
- * reported as a black render rather than silently taking the packs away. Move the fleet by changing this line.
+ * 131.0.6778.33 is the build a Muse agent verified on these GPU-less VMs: it passed the WebGL2 probe and `readPixels`
+ * there, with ANGLE + SwiftShader rasterising on the CPU. A newer Chrome for Testing build initialises SwANGLE on the
+ * same machines and hands back black frames, which costs every pack that uses WebGL2 and muse-still with them. The
+ * installer proves the build starts and reports this version; the worker's own probe is what proves it draws, so a build
+ * that regresses is reported as a black render rather than silently taking the packs away. Move the fleet here.
  */
-export const WORKER_BROWSER_VERSION = "131.0.6778.264";
+export const WORKER_BROWSER_VERSION = "131.0.6778.33";
 
 /**
  * Public install files for workers. Muse VMs can't read the private GitHub repo,
