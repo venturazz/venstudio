@@ -104,7 +104,7 @@ export function queueReasons(job: JobForReasons, workers: WorkerForReasons[], op
     const waited = (opts.now.getTime() - job.createdAt.getTime()) / 60_000;
     if (waited < opts.graceMinutes) {
       const left = Math.ceil(opts.graceMinutes - waited);
-      reasons.push(`Waiting up to ${left} more minutes for its home worker. Urgent jobs skip this wait.`);
+      reasons.push(`Waiting up to ${left} more minutes for its home worker. Urgent jobs skip this wait, and so does a home worker that has gone quiet.`);
     }
   }
   return reasons;
