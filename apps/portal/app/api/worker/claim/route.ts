@@ -37,6 +37,14 @@ const schema = z.object({
     )
     .max(50)
     .optional(),
+  // Worker 0.32.0+: the Full Agent decision and why, so an owner sees which requirement is unmet.
+  agentStatus: z
+    .object({
+      profile: z.enum(["muse-full", "standard"]).nullable(),
+      override: z.string().max(16).nullable(),
+      enabled: z.boolean(),
+    })
+    .optional(),
 });
 
 /** Workers released before job types were sent can only run these. */
@@ -52,10 +60,13 @@ export async function POST(req: Request) {
     const jobTypes = input.jobTypes ?? LEGACY_JOB_TYPES;
     // A worker before 0.12.0 sends no environments: stored as an empty list, so nothing stale is shown for it.
     const environments = JSON.stringify((input.environments ?? []).map((e) => ({ ...e, detail: e.detail.slice(0, 300) })));
+    // A worker before 0.32.0 sends no agentStatus: stored as NULL, so the page says "not reported yet".
+    const agentStatus = input.agentStatus ? JSON.stringify(input.agentStatus) : null;
     const sql = db();
     await sql`
       UPDATE workers SET capabilities = ${capabilities}::text[], mode = ${input.mode}, version = ${input.version},
-        job_types = ${jobTypes}::text[], environments = ${environments}::text::jsonb, last_claim_at = now()
+        job_types = ${jobTypes}::text[], environments = ${environments}::text::jsonb,
+        agent_status = ${agentStatus}::text::jsonb, last_claim_at = now()
       WHERE id = ${worker.id}
     `;
     // Workers in hold mode call here every ~25 s, so this is the studio's heartbeat when no page is open: it resumes
