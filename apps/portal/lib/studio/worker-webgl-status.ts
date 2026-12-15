@@ -52,10 +52,15 @@ export function webglGapNote(status: WebglStatus | null): string {
   const names = status.packs.length > 0 ? status.packs.map((p) => `pack:${p}`).join(", ") : "the WebGL2 packs";
   const are = status.packs.length === 1 ? "is" : "are";
   const why = status.reason ? ` The probe said: ${status.reason}.` : "";
+  // A browser that draws black is a different fault from a machine that cannot start Chromium, and it takes a different
+  // repair: installing libraries or reinstalling the same build would change nothing.
+  const repair = /drew black/i.test(status.reason ?? "")
+    ? " This is the browser build, not this machine's libraries: the renderer provisions a Chrome-for-Testing build that" +
+      " renders black here. Point the worker at a Chromium that draws (`VENSTUDIO_CHROMIUM_PATH`), then run `run.sh selftest`."
+    : " This is a machine capability, not a version problem: the worker already launches Chromium with `--use-angle=swiftshader`." +
+      " Install the Chromium libraries (`sudo bash install.sh --system-deps-only`), and the Remotion browser too if it is absent" +
+      " (`install.sh --with-remotion`), then run `run.sh selftest` — its `webgl` field is the authoritative verdict.";
   return (
-    `WebGL2 is unavailable on this machine, so ${names} ${are} withheld and every style that draws with it drops out of this worker's offer.${why}` +
-    " This is a machine capability, not a version problem: the worker already launches Chromium with `--use-angle=swiftshader`." +
-    " Install the Chromium libraries (`sudo bash install.sh --system-deps-only`), and the Remotion browser too if it is absent" +
-    " (`install.sh --with-remotion`), then run `run.sh selftest` — its `webgl` field is the authoritative verdict."
+    `WebGL2 is unavailable on this machine, so ${names} ${are} withheld and every style that draws with it drops out of this worker's offer.${why}${repair}`
   );
 }

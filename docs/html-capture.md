@@ -21,6 +21,25 @@ Nothing new. html-capture uses the Chrome Headless Shell that the Remotion rende
 (`install.sh --with-remotion`, `docs/remotion-worker.md`) and the worker's ffmpeg. A worker without the Remotion
 project simply does not report html-capture. `VENSTUDIO_CHROMIUM_PATH` (optional) names another Chromium.
 
+### Which browser, and why it decides the WebGL2 packs
+
+The render path runs whatever `VENSTUDIO_CHROMIUM_PATH` names, else the renderer's own headless shell, and on a machine
+with no GPU that choice decides whether the packs that draw with WebGL2 work at all. A Chrome-for-Testing build can
+initialise SwANGLE successfully and still hand back **black** frames: the context is real, the clear is accepted, the
+readback is `0,0,0`, and every pack that draws with WebGL2 (`blocky-story`, `voxel-build`) is withheld — which also
+removes `muse-still` and every style built on them. An older headless shell draws the same scene on the same machine
+(three.js over ANGLE+SwiftShader on the CPU; only the rasterisation is software).
+
+The probe names which of the two faults happened — `the browser drew black (0,0,0) instead of the clear colour` or
+`WebGL2 context unavailable` — the Workers page repeats the worker's own words, and the repair differs: a pinned browser
+for the first, the Chromium libraries for the second. Advice that sent an operator to the libraries for a black render
+would send them somewhere that cannot help.
+
+Pin it for the life of the install: `install.sh --chromium <path>` writes `VENSTUDIO_CHROMIUM_PATH` into `run.sh`, so the
+pin survives a reinstall and every signed self-update. Hand-editing `run.sh` does not survive a reinstall, and an
+environment export that only lives on the scheduler's command line is easy to lose. `install.sh --check` prints the
+browser the render path will run and what the probe says about it.
+
 ## How a render runs
 
 1. **Dispatch.** `render-video` picks the renderer plugin by the payload's `engine` (`RENDERERS` in the worker):
@@ -118,6 +137,12 @@ The worker reports `html-capture` only after it rendered a 1-second probe page (
 request was seen and blocked, and ffprobe counted exactly 10 frames of that size. The result is cached per process
 (and cleared after a Remotion bundle update). A pack is reported as `pack:<id>@<version>` only when the probe passed
 and that exact version is installed with matching files. `node venstudio-worker.ts status` prints both.
+
+The WebGL2 probe is separate and gates only the packs that draw with it (worker 0.26.1): it opens a 64x64 canvas, clears
+it to `(0.2, 0.6, 0.9)`, reads one pixel back and requires that value. A failure withholds `blocky-story` and
+`voxel-build`, and with them `muse-still`. The worker reports the reason in the claim (`webglStatus`, worker 0.34.0+),
+so the portal prints the cause instead of a bare count, and `selftest` prints the same verdict as its `webgl` field —
+one command whose answer is the one the worker itself acts on.
 
 ## DevTools transport
 
