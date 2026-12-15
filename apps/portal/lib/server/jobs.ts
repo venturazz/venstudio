@@ -318,6 +318,12 @@ export async function claimJob(workerId: string, capabilities: Capability[], job
           AND (
             j.preferred_worker_id IS NULL
             OR j.preferred_worker_id = ${workerId}
+            -- Only a channel's production agent stages may bypass an incompatible home.
+            -- Unknown (never claimed) is not evidence of incompatibility. Never relax source-bound imports.
+            OR (j.channel_id IS NOT NULL AND j.type = 'agent-task' AND j.capability <> 'muse-attach'
+                AND EXISTS (SELECT 1 FROM workers h WHERE h.id = j.preferred_worker_id
+                  AND h.last_claim_at IS NOT NULL
+                  AND (NOT (j.type = ANY(h.job_types)) OR NOT (j.capability = ANY(h.capabilities)))))
             OR j.priority >= ${URGENT_PRIORITY}
             OR j.created_at < now() - make_interval(mins => ${HOME_WORKER_GRACE_MINUTES})
             OR NOT EXISTS (SELECT 1 FROM workers w WHERE w.id = j.preferred_worker_id AND w.status = 'active')

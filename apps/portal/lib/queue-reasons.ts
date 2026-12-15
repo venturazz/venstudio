@@ -2,6 +2,7 @@
  * Explains, in plain words, why a queued job has not started. Pure: the caller loads the job and workers.
  */
 export interface JobForReasons {
+  channelId?: string | null;
   type: string;
   capability: string;
   status: string;
@@ -42,7 +43,16 @@ export function queueReasons(job: JobForReasons, workers: WorkerForReasons[], op
     return reasons;
   }
 
+  const home = live.find(w => w.id === job.preferredWorkerId && w.status === "active");
+  const sourceOnly = job.capability === "muse-attach";
+  const bypass = !sourceOnly && job.channelId && job.type === "agent-task" && home?.lastClaimAt &&
+    (!home.jobTypes.includes(job.type) || !home.capabilities.includes(job.capability));
+  const locked = home && !bypass && !sourceOnly && job.priority < opts.urgentPriority &&
+    opts.now.getTime() - job.createdAt.getTime() < opts.graceMinutes * 60_000;
+  if (bypass) reasons.push(`${home.name} cannot run this step. Any compatible worker may take it now; the channel home is unchanged.`);
+  if (sourceOnly) reasons.push("Only the original worker can import an approved file, even for urgent jobs.");
   for (const w of live) {
+    if ((sourceOnly || locked) && w.id !== job.preferredWorkerId) continue;
     if (w.status === "draining") {
       reasons.push(`${w.name} is draining, so it takes no new jobs. Resume it on the Workers page.`);
       continue;
@@ -63,7 +73,9 @@ export function queueReasons(job: JobForReasons, workers: WorkerForReasons[], op
     }
     const types = w.jobTypes.length ? w.jobTypes : opts.legacyJobTypes;
     if (!types.includes(job.type)) {
-      reasons.push(`${w.name} (v${w.version ?? "unknown"}) can't run "${job.type}" yet. Update it to v${opts.latestVersion} on the Workers page.`);
+      const hint = job.type === "agent-task" ? "Check hold mode, the Full Agent opt-in and the inbox hook on Workers."
+        : w.version === opts.latestVersion ? "Check the worker configuration and probes." : `Update it to v${opts.latestVersion} on the Workers page.`;
+      reasons.push(`${w.name} (v${w.version ?? "unknown"}) can't run "${job.type}" yet. ${hint}`);
       continue;
     }
     const minutesSinceClaim = w.lastClaimAt ? (opts.now.getTime() - w.lastClaimAt.getTime()) / 60_000 : Infinity;
@@ -75,7 +87,7 @@ export function queueReasons(job: JobForReasons, workers: WorkerForReasons[], op
     }
   }
 
-  if (job.preferredWorkerId && job.priority < opts.urgentPriority) {
+  if (locked) {
     const waited = (opts.now.getTime() - job.createdAt.getTime()) / 60_000;
     if (waited < opts.graceMinutes) {
       const left = Math.ceil(opts.graceMinutes - waited);

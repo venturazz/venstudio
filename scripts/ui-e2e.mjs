@@ -880,11 +880,13 @@ try {
   step("enroll a worker from the Workers page");
   await page.goto(`${APP}/workers`);
   await page.fill("#label", "CI Worker");
+  await page.check('input[name="fullAgent"]');
   await page.selectOption("#channelId", { label: "Myth Stories" });
   await page.getByRole("button", { name: "Create enrollment code" }).click();
   await page.getByText("Code created.").waitFor();
   await shot("05-enroll-desktop");
   const message = (await page.locator("pre").nth(0).textContent()).trim();
+  if (!message.includes("--profile muse-full --inbox-confirmed") || !message.includes("venstudio-inbox")) throw new Error("missing Full Agent setup");
   if (!/sha256sum install\.sh/.test(message) || !/run\.sh hold/.test(message)) throw new Error(`setup message incomplete: ${message}`);
   const servedSha = (await import("node:crypto")).createHash("sha256")
     .update(await (await fetch(`${APP}/install/install.sh`)).text()).digest("hex");

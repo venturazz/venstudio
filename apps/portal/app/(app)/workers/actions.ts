@@ -33,6 +33,8 @@ export async function createEnrollment(_prev: EnrollState, fd: FormData): Promis
     withRemotion: str(fd, "withRemotion", 4) === "on",
   });
   if (!p.success) return { error: p.error.issues[0]?.message ?? "Invalid input" };
+  const full = fd.get("fullAgent") === "on";
+  if (full && p.data.host !== "muse") return { error: "Full Agent requires a Muse VM in hold mode." };
   const { code, expiresAt } = await createEnrollmentCode({
     label: p.data.label,
     host: p.data.host,
@@ -55,10 +57,11 @@ export async function createEnrollment(_prev: EnrollState, fd: FormData): Promis
       `It's a small Node.js program that asks my portal for render jobs over HTTPS and renders them with ffmpeg. ` +
       `Everything installs under /home/hatch/venstudio. Please run these commands and show me the output:`,
     ``,
+    ...(full ? ["Full Agent: first verify the authorized venstudio-inbox hook on this account watches /home/hatch/venstudio/inbox for TASK.md. If missing, request owner approval to configure it through supported Muse controls. STOP if unavailable or unconfirmed. Do not bypass platform limits. After the first scheduled hold, check signed updates and test the inbox from Workers."] : []),
     `mkdir -p /home/hatch/venstudio && cd /home/hatch/venstudio`,
     `curl -fsSL ${url}/install/install.sh -o install.sh`,
     `sha256sum install.sh`,
-    `sudo bash install.sh --portal ${url} --code ${code} --name "${name}" --mode hold${remotion}`,
+    `sudo bash install.sh --portal ${url} --code ${code} --name "${name}" --mode hold${remotion}${full ? " --profile muse-full --inbox-confirmed" : ""}`,
     ``,
     `The sha256 should be ${installSha256}. If it's different, stop and tell me. ` +
       `The script downloads Node.js from nodejs.org and ffmpeg from johnvansickle.com if they're missing, and checks their checksums. ` +
