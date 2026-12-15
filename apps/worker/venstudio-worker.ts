@@ -34,6 +34,7 @@ import type { ReadableStream as NodeWebReadableStream } from "node:stream/web";
 import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
 import type {
+  AgentStatusReport,
   Capability,
   ClaimedJob,
   ClaimResponse,
@@ -49,6 +50,12 @@ import type {
 import type { TemplateProps } from "../render-remotion/src/props.ts";
 
 export const VERSION = "0.33.0";
+
+/**
+ * The operator's VENSTUDIO_AGENT_TASKS as this process inherited it, before the Full Agent profile below can set it to
+ * "1". The report must name what the operator set, not what this process later wrote into its own environment.
+ */
+const INHERITED_AGENT_TASKS = process.env.VENSTUDIO_AGENT_TASKS;
 
 // ---------------------------------------------------------------------------
 // Config
@@ -10953,6 +10960,8 @@ export async function loop(opts: {
   maxMinutes: number;
   pollSeconds: number;
   claimWaitSeconds?: number;
+  /** The Full Agent decision made for this start; reported with every claim so the portal can name the cause. */
+  agentStatus?: AgentStatusReport;
 }): Promise<{ restart: boolean; deadline: number }> {
   const cfg = await loadConfig(opts.home);
   const client = new PortalClient(cfg.portalUrl, cfg.token);
@@ -11092,6 +11101,7 @@ export async function loop(opts: {
           version: VERSION,
           waitSeconds,
           ...(environments.length > 0 ? { environments } : {}),
+          ...(opts.agentStatus ? { agentStatus: opts.agentStatus } : {}),
         });
       } catch (err) {
         if (err instanceof HttpError && err.status === 401) throw new Error("Portal rejected the worker token (revoked?). Enroll again.");
@@ -11257,8 +11267,9 @@ function ensureProxyEnv(): boolean {
 
 /** Runs a mode; when an update was installed, runs the new version in its place (see superviseUpdatedWorker). */
 async function runMode(home: string, mode: WorkerMode, argv: string[], maxMinutes: number, pollSeconds: number): Promise<void> {
-  if (await agentProfileEnabled(home, mode, process.env.VENSTUDIO_AGENT_TASKS)) process.env.VENSTUDIO_AGENT_TASKS = "1";
-  const r = await loop({ home, mode, maxMinutes, pollSeconds });
+  const agent = await readAgentStatus(home, mode, INHERITED_AGENT_TASKS);
+  if (agent.enabled) process.env.VENSTUDIO_AGENT_TASKS = "1";
+  const r = await loop({ home, mode, maxMinutes, pollSeconds, agentStatus: agent });
   if (!r.restart) return;
   const outcome = await superviseUpdatedWorker(home, argv, r.deadline);
   if (outcome.kind === "exited") {
@@ -11270,14 +11281,23 @@ async function runMode(home: string, mode: WorkerMode, argv: string[], maxMinute
   return runMode(home, mode, argv, left, pollSeconds);
 }
 
+/**
+ * The Full Agent decision for this start, and why (worker 0.32.0+). `enabled` gates `agent-task` and the muse/hermes/skill
+ * capabilities; the portal shows `profile` and `override` so an owner can see which of the three requirements is unmet.
+ */
+export async function readAgentStatus(home: string, mode: WorkerMode, override: string | undefined): Promise<AgentStatusReport> {
+  const file = path.join(home, "agent-profile");
+  const stat = await lstat(file).catch(() => null);
+  const raw = stat?.isFile() && stat.size < 64 ? (await readFile(file, "utf8")).trim() : "";
+  const profile = raw === "muse-full" || raw === "standard" ? raw : null;
+  const enabled = mode === "hold" && (override !== undefined ? override === "1" : profile === "muse-full");
+  return { profile, override: override ?? null, enabled };
+}
+
 // This opt-in belongs to the VM owner, not the enrollment token or an incoming job.
 // Keep it outside app/ so signed worker updates and rollback never reset it.
 export async function agentProfileEnabled(home: string, mode: WorkerMode, override: string | undefined) {
-  if (mode !== "hold") return false;
-  if (override !== undefined) return override === "1";
-  const file = path.join(home, "agent-profile");
-  const stat = await lstat(file).catch(() => null);
-  return !!stat?.isFile() && stat.size < 64 && (await readFile(file, "utf8")).trim() === "muse-full";
+  return (await readAgentStatus(home, mode, override)).enabled;
 }
 
 async function configureProfile(home: string, flags: Record<string, string>) {

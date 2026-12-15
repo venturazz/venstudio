@@ -9,6 +9,7 @@ import { publicSigningKey } from "@/lib/server/update-key.ts";
 import { servedRelease, updateSettings, type UpdateSettings } from "@/lib/server/updates.ts";
 import { needsAttention, presence, RUN_NOW_MESSAGE } from "@/lib/server/workers.ts";
 import { isRootRefusalDetail, packCapability, parseWorkerEnvironments, workerEnvironmentLabel } from "@/lib/studio/style-registry.ts";
+import { fullAgentReason, parseWorkerAgentStatus } from "@/lib/studio/worker-agent-status.ts";
 import { isPortalEngine } from "@/lib/studio/render-engine.ts";
 import { skillCapability } from "@/lib/agent-skills.ts";
 import { servedAgentSkills, vendoredStyles } from "@/lib/server/style-packs.ts";
@@ -134,6 +135,8 @@ export default async function WorkersPage() {
               const types = (w.job_types ?? []) as string[];
               const agent = types.includes("agent-task");
               const missing = [...(agent ? [] : ["agent-task"]), ...expected.filter(c => !caps.includes(c))];
+              // Why agent-task is off, from the worker's own report (0.32.0+): names the one unmet requirement.
+              const agentReason = agent ? null : fullAgentReason(String(w.name), w.mode == null ? null : String(w.mode), parseWorkerAgentStatus(w.agent_status));
               const repair = "On this Muse VM, verify the authorized venstudio-inbox hook first. Stop if unavailable or not approved. After the current job finishes, run as the worker account: /home/hatch/venstudio/run.sh profile --set muse-full --inbox-confirmed . Keep the existing hourly hold schedule. Check logs for an environment override. Verify signed updates and send an inbox test after the next hold. Do not change enrollment or channel.";
               const sum = summarizeWorker({
                 presence: p,
@@ -182,7 +185,9 @@ export default async function WorkersPage() {
                           <div className="mt-2 space-y-2 text-xs">
                             <p>Last report vs. Full Agent. This does not verify the inbox hook. {skills.length === 0 && "Skill catalog unavailable."}</p>
                             {missing.length > 0 && <p className="break-words">Not advertised: {missing.join(", ")}</p>}
-                            <p>Check hold mode, inbox authorization and signed update approval. Test the inbox on this VM after any change.</p>
+                            {agentReason
+                              ? <p className="font-medium text-warn">{agentReason}</p>
+                              : <p>Check hold mode, inbox authorization and signed update approval. Test the inbox on this VM after any change.</p>}
                             {isOwner && w.version && compareVersions(w.version, "0.29.0") >= 0 && <>
                               <p>Repair locally (default path). This copies instructions, not a remote command. The profile applies on the next hold.</p>
                               <CopyButton value={repair} label="Copy Full Agent repair" />

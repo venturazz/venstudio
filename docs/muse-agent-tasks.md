@@ -18,6 +18,11 @@
   portal mati; "Set VENSTUDIO_AGENT_TASKS=1 in the hold cron line on Muse" berarti belum ada worker yang melapor
   `agent-task`; "Update this worker to 0.14.0 or later" berarti worker Muse masih versi lama.
 - **Sabar:** membangunkan Nyx butuh beberapa menit (hook cek tiap 60 detik). Job gagal sendiri setelah 40 menit.
+- **Kenapa agent-task belum menyala pada satu Muse (worker 0.32.0+):** pada kartu worker, bagian **Full Agent check**
+  sekarang menyebut satu syarat yang belum terpenuhi, diambil dari laporan worker itu sendiri, bukan teks generik:
+  mode bukan hold, ada override `VENSTUDIO_AGENT_TASKS` di baris cron (bahkan `=0` menimpa file profil), atau file
+  `agent-profile` belum berisi `muse-full`. Override menang atas file, jadi hapus dulu dari cron baru set profil.
+  Worker versi lama yang belum melapor akan terbaca "has not reported its Full Agent profile yet".
 - **Aturan penting:** semua konteks per video (rencana, kontrak gaya, spesifikasi file) dikirim portal sebagai file di
   inbox. Memori Nyx hanya untuk aturan umum. Nyx tidak perlu membuka `~/workspace` untuk tugas ini.
 - **Revisi (worker 0.25.0):** hasil kerja Muse (`out/`, `measure/`, `keep/`) disimpan di portal, dan revisi berikutnya

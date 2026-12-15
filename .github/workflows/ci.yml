@@ -71,7 +71,7 @@ jobs:
 
       - name: Registry and skill staging
         run: |
-          node --test scripts/hermes-candidates.test.mjs
+          node --test scripts/hermes-candidates.test.mjs scripts/hermes-asset-export.test.mjs
           node scripts/verify-asset-registry.mjs
 
       - name: Worker tests
