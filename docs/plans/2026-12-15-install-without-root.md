@@ -50,3 +50,19 @@ bukan render.
 - Smoke nyata: `bash install.sh --check --with-remotion` di host tanpa pustaka lengkap → exit 1 dengan daftar soname
   yang hilang; `--system-deps-only` tanpa root → exit 2.
 - Gerbang penuh: typecheck, build, unit, worker.
+
+## Ditambahkan setelahnya (2026-12-15): jalur tanpa root untuk pustakanya
+
+Rencana di atas memperlakukan pustaka Chromium sebagai satu-satunya hal yang menuntut root, sehingga `--check` keluar 1
+bila pustaka kurang. Itu benar selama root adalah satu-satunya jalan memasangnya. Ternyata bukan: berkas `.deb`-nya
+publik dan `dpkg-deb -x` ke `<home>/libs` tidak menyentuh apa pun di luar direktori worker, jadi install bisa
+memasangnya sendiri tanpa hak istimewa. Perubahan lanjutan itu:
+
+- `--check` keluar **0** bila pustaka kurang tetapi bisa di-unpack sendiri (menyebut `<home>/libs`), dan keluar **1**
+  hanya bila jalan itu tertutup: `--no-user-libs`, atau tidak ada `apt-get`/`dpkg-deb`.
+- `--system-deps-only` menjadi **salah satu dari dua** jalan, bukan satu-satunya. Isinya tidak berubah.
+- Pesan setup portal tidak perlu menyuruh `sudo` sebelum mencoba install.
+
+Alasannya praktis: di mesin yang sudo-nya tidak ditawarkan (atau tidak mau diberikan, karena installernya memang
+menjalankan kode dari portal), jalan "satu perintah root" membuat worker tidak bisa dipasang sama sekali — dan itu
+bertentangan dengan tujuan pemasangan otomatis.

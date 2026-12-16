@@ -40,6 +40,24 @@ pin survives a reinstall and every signed self-update. Hand-editing `run.sh` doe
 environment export that only lives on the scheduler's command line is easy to lose. `install.sh --check` prints the
 browser the render path will run and what the probe says about it.
 
+### The libraries that fault calls for, without root
+
+`WebGL2 context unavailable` is a different fault: the browser does not start at all. `install.sh --check` names the
+sonames this machine cannot resolve and says which route is open, and there are two:
+
+- **Nothing privileged.** The `.deb` files are public, and unpacking them into `<home>/libs` changes nothing outside the
+  worker's own directory, so an install does it by itself: `apt-get download` for the packages the missing sonames belong
+  to, `dpkg-deb -x` to unpack them, and `LD_LIBRARY_PATH` in `run.sh` for the browser to find them. `ldconfig` cannot see
+  a user-space prefix, so the installer looks in `<home>/libs` itself — otherwise it would keep asking for an
+  administrator on a machine that had already repaired itself. A failure is not fatal and names itself: no
+  `apt-get`/`dpkg-deb`, no package index it can read, or packages that are not in it.
+- **One narrow root step**, the shorter path where root is allowed: `sudo bash install.sh --system-deps-only`. It installs
+  the packages and creates nothing else — no account, no chown, no worker, no enrollment.
+
+`--no-user-libs` turns the first route off, for a machine whose policy is that libraries come from the package manager;
+`--check` then exits 1 and names the root step. Under `--no-provision` neither route runs, because nothing on that
+machine draws.
+
 ## How a render runs
 
 1. **Dispatch.** `render-video` picks the renderer plugin by the payload's `engine` (`RENDERERS` in the worker):

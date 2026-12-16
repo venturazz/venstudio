@@ -50,7 +50,7 @@ import type {
 } from "../../packages/protocol/src/index.ts";
 import type { TemplateProps } from "../render-remotion/src/props.ts";
 
-export const VERSION = "0.37.0";
+export const VERSION = "0.38.0";
 
 /**
  * The operator's VENSTUDIO_AGENT_TASKS as this process inherited it, before the Full Agent profile below can set it to
@@ -6412,7 +6412,7 @@ export function webglUnavailableReason(dir: string): Promise<string | null> {
 }
 
 /**
- * This machine's WebGL2 verdict for the packs that draw with it (worker 0.37.0+). `detectCapabilities` withholds those
+ * This machine's WebGL2 verdict for the packs that draw with it (worker 0.34.0+). `detectCapabilities` withholds those
  * packs from the same probe, so reporting this in the claim lets the portal explain a missing `pack:*` instead of only
  * counting it. `needed` is false when no installed pack draws with WebGL2 — then nothing is withheld and there is
  * nothing to explain. The probe is memoised per Remotion directory, so this costs one browser launch at most.
@@ -9593,7 +9593,7 @@ function clampInt(v: unknown, min: number, max: number, fallback: number) {
 }
 
 /**
- * The deadline an agent task gets, and whether that task renders on this machine (worker 0.37.0).
+ * The deadline an agent task gets, and whether that task renders on this machine (worker 0.36.0).
  *
  * A task that renders gets the render budget. A still capture counts as rendering even though its stage is `facade`: it
  * runs its scene in headless Chromium, and on a machine with no GPU that rasterises on the CPU, so 40 minutes is not a
