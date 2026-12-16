@@ -58,8 +58,10 @@ export function webglGapNote(status: WebglStatus | null): string {
     ? " This is the browser build, not this machine's libraries: the renderer provisions a Chrome-for-Testing build that" +
       " renders black here. Point the worker at a Chromium that draws (`VENSTUDIO_CHROMIUM_PATH`), then run `run.sh selftest`."
     : " This is a machine capability, not a version problem: the worker already launches Chromium with `--use-angle=swiftshader`." +
-      " Install the Chromium libraries (`sudo bash install.sh --system-deps-only`), and the Remotion browser too if it is absent" +
-      " (`install.sh --with-remotion`), then run `run.sh selftest` — its `webgl` field is the authoritative verdict.";
+      " Install the Chromium libraries — re-running the install needs no root for that (it unpacks them into the worker's own" +
+      " directory, and `--with-remotion` also fetches the Remotion browser if it is absent); where root is allowed," +
+      " `sudo bash install.sh --system-deps-only` does the same machine-wide. Then run `run.sh selftest` — its `webgl` field" +
+      " is the authoritative verdict.";
   return (
     `WebGL2 is unavailable on this machine, so ${names} ${are} withheld and every style that draws with it drops out of this worker's offer.${why}${repair}`
   );

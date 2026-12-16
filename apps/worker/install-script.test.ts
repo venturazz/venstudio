@@ -18,12 +18,24 @@ const exec = promisify(execFile);
  */
 
 const SCRIPT = readFileSync(path.join(import.meta.dirname, "install.sh"), "utf8");
+/**
+ * The four sonames a GPU-less VM is typically missing, and so the four the library step has to fetch. Chosen because
+ * they are the ones no browser build ships: they belong to the machine.
+ */
+const MISSING_LIBS = "libxcomposite.so.1 libxdamage.so.1 libxfixes.so.3 libxrandr.so.2";
+
+/** The sonames the installer's library check looks for (inside install.sh they live in one table with their packages). */
+const CHROMIUM_LIBS = [
+  "libnss3.so", "libatk-1.0.so.0", "libatk-bridge-2.0.so.0", "libcups.so.2", "libdrm.so.2", "libgbm.so.1",
+  "libasound.so.2", "libpangocairo-1.0.so.0", "libxkbcommon.so.0", "libxcomposite.so.1", "libxdamage.so.1",
+  "libxfixes.so.3", "libxrandr.so.2", "libpango-1.0.so.0", "libcairo.so.2", "libatspi.so.0",
+];
 const dirs: string[] = [];
 after(() => {
   for (const d of dirs) rmSync(d, { recursive: true, force: true });
 });
 
-function sandbox(opts: { noUser?: boolean; owner?: string; noChown?: boolean; libs?: boolean } = {}) {
+function sandbox(opts: { noUser?: boolean; owner?: string; noChown?: boolean; libs?: boolean; libsMissing?: string } = {}) {
   const root = mkdtempSync(path.join(tmpdir(), "vs-install-"));
   dirs.push(root);
   const stubs = path.join(root, "stubs");
@@ -60,13 +72,29 @@ function sandbox(opts: { noUser?: boolean; owner?: string; noChown?: boolean; li
   );
   // Not every test machine has hostname(1) (the installer's default --name).
   stub(stubs, "hostname", "echo vs-test-host\n");
-  // The Chromium library probe reads ldconfig's cache. STUB_LIBS_PRESENT=1 lists every soname the check looks for.
-  const CHROMIUM_LIBS = [
-    "libnss3.so", "libatk-1.0.so.0", "libatk-bridge-2.0.so.0", "libcups.so.2", "libdrm.so.2", "libgbm.so.1",
-    "libasound.so.2", "libpangocairo-1.0.so.0", "libxkbcommon.so.0", "libxcomposite.so.1", "libxdamage.so.1",
-    "libxfixes.so.3", "libxrandr.so.2", "libpango-1.0.so.0", "libcairo.so.2", "libatspi.so.0",
-  ];
-  stub(stubs, "ldconfig", `echo "ldconfig cache"\n[ -n "\${STUB_LIBS_PRESENT:-}" ] && printf '%s\\n' ${CHROMIUM_LIBS.join(" ")}\nexit 0\n`);
+  // The Chromium library probe reads ldconfig's cache. STUB_LIBS_PRESENT=1 lists every soname the check looks for,
+  // STUB_LIBS_MISSING names the ones to leave out.
+  stub(
+    stubs,
+    "ldconfig",
+    `echo "ldconfig cache"\n` +
+      `if [ -n "\${STUB_LIBS_PRESENT:-}" ]; then printf '%s\\n' ${CHROMIUM_LIBS.join(" ")}\n` +
+      `elif [ -n "\${STUB_LIBS_MISSING:-}" ]; then for l in ${CHROMIUM_LIBS.join(" ")}; do case " \$STUB_LIBS_MISSING " in *" \$l "*) ;; *) echo "\$l" ;; esac; done\nfi\nexit 0\n`,
+  );
+  // The no-root library route: apt-get download writes a .deb into the cwd, dpkg-deb -x unpacks it. Nothing is fetched
+  // unless STUB_APT_OK is set, so no test reaches the network by accident, and STUB_APT_FAIL stands for a machine with
+  // no package index it can read.
+  stub(
+    stubs,
+    "apt-get",
+    // Options may come before the subcommand (the installer passes -qq), so find the subcommand rather than assuming $1.
+    'sub=""; pkg=""\nfor a in "$@"; do case "$a" in -*) continue ;; *) if [ -z "$sub" ]; then sub="$a"; else pkg="$a"; fi ;; esac; done\n[ "$sub" = "download" ] || exit 0\necho "apt-get download $pkg" >> "$ACTIONS"\n[ -n "${STUB_APT_FAIL:-}" ] && exit 1\n[ -n "${STUB_APT_OK:-}" ] || exit 1\n: > "${pkg}_1_amd64.deb"\nexit 0\n',
+  );
+  stub(
+    stubs,
+    "dpkg-deb",
+    'if [ "$1" = "-x" ]; then\n  p="$(basename "$2")"; p="${p%%_*}"\n  mkdir -p "$3/usr/lib/x86_64-linux-gnu"\n  for pair in ${STUB_DEB_MAP:-}; do case "$pair" in "$p="*) : > "$3/usr/lib/x86_64-linux-gnu/${pair#*=}" ;; esac; done\n  echo "dpkg-deb -x $p" >> "$ACTIONS"\n  exit 0\nfi\nexit 1\n',
+  );
   // The hand-off itself: log it, then run the command with a PATH whose id reports an ordinary account, so a script that
   // hands off again would loop here instead of passing silently.
   stub(
@@ -89,7 +117,7 @@ function sandbox(opts: { noUser?: boolean; owner?: string; noChown?: boolean; li
   });
 
   const home = path.join(root, "vshome");
-  const env = {
+  const env: NodeJS.ProcessEnv = {
     ...process.env,
     PATH: `${stubs}:${process.env.PATH ?? ""}`,
     ACTIONS: actions,
@@ -99,6 +127,7 @@ function sandbox(opts: { noUser?: boolean; owner?: string; noChown?: boolean; li
     ...(opts.owner ? { STUB_OWNER: opts.owner } : {}),
     ...(opts.noChown ? { STUB_NO_CHOWN: "1" } : {}),
     ...(opts.libs ? { STUB_LIBS_PRESENT: "1" } : {}),
+    ...(opts.libsMissing ? { STUB_LIBS_MISSING: opts.libsMissing } : {}),
   };
   return {
     root,
@@ -186,6 +215,7 @@ test("the generated run.sh hands a root start off to the service account", () =>
     .replaceAll("$SERVICE_USER", "vstest")
     .replaceAll("${NO_PROVISION}", "0")
     .replaceAll("$NO_PROVISION", "0")
+    .replaceAll("$LIBS_EXPORT", "")
     .replaceAll("\\$", "$");
 
   mkdirSync(path.join(box.home, "logs"), { recursive: true });
@@ -244,6 +274,7 @@ test("a root-worker run.sh (--stay-root) runs the worker as root without a hand-
     .replaceAll("$SERVICE_USER", "root")
     .replaceAll("${NO_PROVISION}", "0")
     .replaceAll("$NO_PROVISION", "0")
+    .replaceAll("$LIBS_EXPORT", "")
     .replaceAll("\\$", "$");
   mkdirSync(path.join(box.home, "logs"), { recursive: true });
   mkdirSync(path.join(box.home, "bin"), { recursive: true });
@@ -265,13 +296,23 @@ test("--check reports and exits without touching the machine", async () => {
   const box = sandbox();
   writeFileSync(path.join(box.root, "install.sh"), SCRIPT);
   const r = await box.installStatus(["--check", "--with-remotion", "--mode", "hold"]);
-  assert.equal(r.code, 1, "without the Chromium libraries the check asks for one root step");
+  assert.equal(r.code, 0, "missing libraries do not make root necessary: the install can unpack them as this user");
   assert.match(r.stdout, /VenStudio worker check \(nothing on this machine is changed\)/);
-  assert.match(r.stdout, /chromium libs: +missing/);
-  assert.match(r.stdout, /verdict: +root needed .*--system-deps-only/);
+  assert.match(r.stdout, /chromium libs: +missing \(.*\); unpacked into .*\/libs on the next install, no root/);
+  assert.match(r.stdout, /verdict: +ready without root: .*no sudo; it unpacks the Chromium/);
   assert.match(r.stdout, /enrollment: +not enrolled/);
   // A check changes nothing: no account, no ownership, no package manager, no worker.
   for (const never of [/useradd/, /chown/, /runuser/, /npx/, /MARKER/]) assert.doesNotMatch(r.actions, never, r.actions);
+});
+
+test("--check asks for the root step only where unpacking them as this user is ruled out", async () => {
+  const box = sandbox({ libsMissing: MISSING_LIBS });
+  writeFileSync(path.join(box.root, "install.sh"), SCRIPT);
+  const r = await box.installStatus(["--check", "--with-remotion", "--no-user-libs"]);
+  assert.equal(r.code, 1, r.stdout);
+  assert.match(r.stdout, /chromium libs: +missing \(libxcomposite\.so\.1/);
+  assert.match(r.stdout, /verdict: +root needed for the Chromium libraries only: sudo bash install\.sh --system-deps-only/);
+  assert.doesNotMatch(r.actions, /apt-get|dpkg-deb/, "a check installs nothing, whichever route it names");
 });
 
 test("--check says the install needs no root when the libraries are already there", async () => {
@@ -319,6 +360,7 @@ test("a pinned browser is still exported by the generated run.sh", () => {
     .replaceAll("$NO_PROVISION", "0")
     .replaceAll("$CHROMIUM_PATH", chrome)
     .replaceAll("\\${CHROMIUM_PATH:-}", chrome)
+    .replaceAll("$LIBS_EXPORT", "")
     .replaceAll("\\$", "$");
   mkdirSync(path.join(box.home, "logs"), { recursive: true });
   mkdirSync(path.join(box.home, "bin"), { recursive: true });
@@ -368,8 +410,8 @@ test("--check names the browser the render path will run", async () => {
 test("the installer fetches the browser the portal names, and pins it only once it runs", () => {
   const box = sandbox();
   const start = SCRIPT.indexOf("# --- the browser the render path runs");
-  const marker = "\nensure_browser\n";
-  const end = SCRIPT.indexOf(marker, start) + marker.length;
+  // The browser step ends where ensure_chromium_libs is called, so what is sliced here is the browser and nothing else.
+  const end = SCRIPT.indexOf("\nensure_chromium_libs\n", start);
   assert.ok(start > 0 && end > start, "the browser step must be findable in install.sh");
   const block = SCRIPT.slice(start, end);
 
@@ -407,6 +449,7 @@ test("the installer fetches the browser the portal names, and pins it only once 
       "NO_PROVISION=0",
       "say() { printf '[venstudio] %s\\n' \"$*\"; }",
       block,
+      "ensure_browser",
       'printf "PINNED=%s\\n" "$CHROMIUM_PATH"',
     ].join("\n"),
   );
@@ -442,8 +485,7 @@ test("the installer fetches the browser the portal names, and pins it only once 
 test("an unsubstituted browser placeholder means no browser is fetched", () => {
   const box = sandbox();
   const start = SCRIPT.indexOf("# --- the browser the render path runs");
-  const marker = "\nensure_browser\n";
-  const block = SCRIPT.slice(start, SCRIPT.indexOf(marker, start) + marker.length);
+  const block = SCRIPT.slice(start, SCRIPT.indexOf("\nensure_chromium_libs\n", start));
   const home = path.join(box.root, "bhome");
   const bin = path.join(box.root, "bbin");
   mkdirSync(home, { recursive: true });
@@ -465,6 +507,7 @@ test("an unsubstituted browser placeholder means no browser is fetched", () => {
       // The install body is reached through the same case that drops the placeholder in the real script.
       'case "$BROWSER_VERSION" in *"{{"*) BROWSER_VERSION="" ;; esac',
       block,
+      "ensure_browser",
       'printf "PINNED=%s\\n" "$CHROMIUM_PATH"',
     ].join("\n"),
   );
@@ -473,3 +516,121 @@ test("an unsubstituted browser placeholder means no browser is fetched", () => {
   assert.equal(r.stdout.trim(), "PINNED=", "no browser is pinned when nobody named one");
   assert.equal(existsSync(curlLog), false, "a literal placeholder must never reach curl");
 });
+
+/** Runs just the library step from install.sh, in a sandbox standing for a machine missing MISSING_LIBS. */
+function libsStepHarness(noUserLibs = false) {
+  const box = sandbox({ libsMissing: MISSING_LIBS });
+  const startA = SCRIPT.indexOf("# --- what this machine already has");
+  const endA = SCRIPT.indexOf("\n# System libraries headless Chromium needs belong to the machine");
+  const startB = SCRIPT.indexOf("# --- the libraries headless Chromium loads, without root");
+  const marker = "\nensure_chromium_libs\n";
+  const endB = SCRIPT.indexOf(marker, startB) + marker.length;
+  assert.ok(startA > 0 && endA > startA && startB > 0 && endB > startB, "the library step must be findable in install.sh");
+  const home = path.join(box.root, "lhome");
+  mkdirSync(home, { recursive: true });
+  const file = path.join(box.root, "libs-step.sh");
+  writeFileSync(
+    file,
+    [
+      "set -euo pipefail",
+      `HOME_DIR=${JSON.stringify(home)}`,
+      'LIBS_DIR="$HOME_DIR/libs"',
+      'LIBS_LIBPATH=""',
+      "LIBS_UNPACKED=0",
+      "NO_PROVISION=0",
+      `NO_USER_LIBS=${noUserLibs ? 1 : 0}`,
+      "say() { printf '[venstudio] %s\\n' \"$*\"; }",
+      `${SCRIPT.slice(startA, endA)}\n${SCRIPT.slice(startB, endB)}`,
+      "ensure_chromium_libs",
+      'printf "UNPACKED=%s\\nLIBPATH=%s\\nMISSING=[%s]\\n" "$LIBS_UNPACKED" "$LIBS_LIBPATH" "$CHROMIUM_LIBS_MISSING"',
+    ].join("\n"),
+  );
+  return { box, home, run: () => spawnSync("bash", [file], { encoding: "utf8", env: box.env }) };
+}
+
+test("the libraries headless Chromium loads are unpacked as this user, not installed as root", () => {
+  const h = libsStepHarness();
+  h.box.env.STUB_APT_OK = "1";
+  h.box.env.STUB_DEB_MAP =
+    "libxcomposite1=libxcomposite.so.1 libxdamage1=libxdamage.so.1 libxfixes3=libxfixes.so.3 libxrandr2=libxrandr.so.2";
+
+  const first = h.run();
+  assert.equal(first.status, 0, first.stderr);
+  assert.match(first.stdout, /missing libxcomposite\.so\.1 libxdamage\.so\.1 libxfixes\.so\.3 libxrandr\.so\.2; unpacking them into .*\/libs, no root/);
+  assert.match(first.stdout, /every library headless Chromium needs is here now/);
+  assert.match(first.stdout, /UNPACKED=1/);
+  assert.match(first.stdout, new RegExp(`LIBPATH=${h.home}/libs/usr/lib/x86_64-linux-gnu`));
+  assert.match(first.stdout, /MISSING=\[\]/, "after unpacking, none are missing");
+  // The table's soname-to-package mapping decides the download: exactly the four packages for the four sonames.
+  const downloads = readFileSync(h.box.actions, "utf8").trim().split("\n").filter((l) => l.startsWith("apt-get"));
+  assert.deepEqual(downloads, [
+    "apt-get download libxcomposite1",
+    "apt-get download libxdamage1",
+    "apt-get download libxfixes3",
+    "apt-get download libxrandr2",
+  ]);
+  for (const lib of MISSING_LIBS.split(" ")) {
+    assert.ok(existsSync(path.join(h.home, "libs", "usr", "lib", "x86_64-linux-gnu", lib)), `${lib} must be unpacked`);
+  }
+  // Nothing privileged was involved: no account, no ownership, no package manager as root.
+  assert.doesNotMatch(readFileSync(h.box.actions, "utf8"), /useradd|chown|runuser|npx/);
+
+  // Second run: the check sees the unpacked copy (ldconfig cannot — it is not a machine-wide install), so nothing is
+  // fetched again.
+  writeFileSync(h.box.actions, "");
+  const second = h.run();
+  assert.equal(second.status, 0, second.stderr);
+  assert.match(second.stdout, /headless Chromium has every library it needs here/);
+  assert.doesNotMatch(readFileSync(h.box.actions, "utf8"), /apt-get|dpkg-deb/);
+});
+
+test("a machine that cannot download the libraries says so and names the root step", () => {
+  const h = libsStepHarness();
+  h.box.env.STUB_APT_FAIL = "1";
+  const r = h.run();
+  assert.equal(r.status, 0, "a machine without the libraries must still get a working worker");
+  assert.match(r.stdout, /none of them could be downloaded as this user .*machine-wide: sudo bash install\.sh --system-deps-only/);
+  assert.match(r.stdout, /MISSING=\[libxcomposite\.so\.1/);
+});
+
+test("--no-user-libs unpacks nothing and leaves the machine-wide step as the route", () => {
+  const h = libsStepHarness(true);
+  h.box.env.STUB_APT_OK = "1";
+  const r = h.run();
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /--no-user-libs, so nothing is unpacked into .*\/libs .*sudo bash install\.sh --system-deps-only/);
+  assert.doesNotMatch(readFileSync(h.box.actions, "utf8"), /apt-get|dpkg-deb/);
+});
+
+test("run.sh points the loader at libraries this install unpacked itself", () => {
+  const box = sandbox();
+  const start = SCRIPT.indexOf('cat > "$HOME_DIR/run.sh" <<EOF\n') + 'cat > "$HOME_DIR/run.sh" <<EOF\n'.length;
+  const end = SCRIPT.indexOf("\nEOF\n", start);
+  const libpath = path.join(box.home, "libs", "usr", "lib", "x86_64-linux-gnu");
+  const body = SCRIPT.slice(start, end)
+    .replaceAll("$HOME_DIR", box.home)
+    .replaceAll("$NODE_BIN", path.join(box.home, "bin", "node"))
+    .replaceAll("$FFMPEG_BIN", path.join(box.home, "bin", "ffmpeg"))
+    .replaceAll("$MODE", "hold")
+    .replaceAll("$SERVICE_USER", "root")
+    .replaceAll("${NO_PROVISION}", "0")
+    .replaceAll("$NO_PROVISION", "0")
+    .replaceAll("$LIBS_EXPORT", `export LD_LIBRARY_PATH="${libpath}\${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"`)
+    .replaceAll("\\$", "$");
+  mkdirSync(path.join(box.home, "logs"), { recursive: true });
+  mkdirSync(path.join(box.home, "bin"), { recursive: true });
+  // The worker sees it: these libraries are not in the machine's cache, so this line is the only reason it finds them.
+  writeFileSync(path.join(box.home, "bin", "node"), '#!/bin/sh\necho "NODE-RAN libs=$LD_LIBRARY_PATH"\n');
+  chmodSync(path.join(box.home, "bin", "node"), 0o755);
+  const runsh = path.join(box.home, "run.sh");
+  writeFileSync(runsh, body);
+
+  assert.equal(spawnSync("bash", ["-n", runsh], { encoding: "utf8" }).status, 0, "generated run.sh must parse");
+  const env = { ...box.env } as NodeJS.ProcessEnv;
+  delete env.VENSTUDIO_SERVICE_USER;
+  delete env.LD_LIBRARY_PATH;
+  const r = spawnSync("bash", [runsh, "status"], { env, encoding: "utf8", timeout: 20_000 });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(readFileSync(path.join(box.home, "logs", "worker.log"), "utf8"), new RegExp(`NODE-RAN libs=${libpath}`));
+});
+

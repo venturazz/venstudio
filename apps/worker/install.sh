@@ -40,14 +40,20 @@
 #                  has no environments, or where the worker folder cannot be handed to another account (an overlay
 #                  home: started as root without this flag, the script checks that first and stops if it cannot).
 #   --check        report what this machine already has and whether any privileged step is needed, then exit without
-#                  changing anything. Exit 0 means the install needs no root; exit 1 means the Chromium libraries are
-#                  missing and --system-deps-only is required. Pass the same --with-remotion/--home you intend to
+#                  changing anything. Exit 0 means the install needs no root: where the Chromium libraries are missing
+#                  they are unpacked into <home>/libs as this user (apt-get download + dpkg-deb -x, nothing outside the
+#                  worker's own directory). Exit 1 means root is the only route here — --no-user-libs was passed, or
+#                  there is no apt-get/dpkg-deb to unpack them with. Pass the same --with-remotion/--home you intend to
 #                  install with, so the verdict matches.
+#   --no-user-libs  never unpack the Chromium libraries into the worker's own directory: only the machine's own packages
+#                  count, so a box that lacks them needs the privileged step. For a machine whose policy is that
+#                  libraries come from the package manager and nothing is unpacked into a home directory.
 #   --system-deps-only
 #                  install only the machine-level libraries headless Chromium needs (as root) and exit. Nothing else
-#                  is created, moved or downloaded: no account, no chown, no worker, no enrollment. This is the one
-#                  privileged step of an install, split out so a machine that already has the libraries needs no root
-#                  at all, and so an account allowed one narrow command can finish the rest unprivileged.
+#                  is created, moved or downloaded: no account, no chown, no worker, no enrollment. It is one of two
+#                  ways to get those libraries, and optional: an install without it unpacks them into <home>/libs with
+#                  no root. Split out so a machine that already has the libraries needs no root at all, and so an
+#                  account allowed one narrow command can finish the rest unprivileged.
 set -euo pipefail
 
 PORTAL="{{PORTAL_URL}}"
@@ -76,6 +82,7 @@ AS_USER_SET=0
 STAY_ROOT=0
 CHECK_ONLY=0
 SYSTEM_DEPS_ONLY=0
+NO_USER_LIBS=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --with-remotion) WITH_REMOTION=1; shift ;;
@@ -86,6 +93,7 @@ while [ $# -gt 0 ]; do
     --stay-root) STAY_ROOT=1; shift ;;
     --check) CHECK_ONLY=1; shift ;;
     --system-deps-only) SYSTEM_DEPS_ONLY=1; shift ;;
+    --no-user-libs) NO_USER_LIBS=1; shift ;;
     --portal) PORTAL="$2"; shift 2 ;;
     --code) CODE="$2"; shift 2 ;;
     --name) NAME="$2"; shift 2 ;;
@@ -104,6 +112,14 @@ else
   HOME_DIR="${HOME_DIR:-$HOME/.venstudio}"
   MODE="${MODE:-daemon}"
 fi
+# Where the libraries headless Chromium loads are unpacked when this machine does not have them and root is not on
+# offer (ensure_chromium_libs). Inside the worker's own directory, so removing the worker removes them. Empty under
+# --no-user-libs: that flag says libraries come from the package manager, so a user-space copy is not used even if an
+# earlier run left one here.
+LIBS_DIR="$HOME_DIR/libs"
+if [ "$NO_USER_LIBS" = 1 ]; then LIBS_DIR=""; fi
+LIBS_LIBPATH=""
+LIBS_UNPACKED=0
 case "$PROFILE" in
   muse-full)
     if [ "$MODE" != hold ] || [ "$INBOX_CONFIRMED" != 1 ] || [ "$NO_PROVISION" = 1 ]; then
@@ -148,21 +164,56 @@ if [ -f "$HOME_DIR/config.json" ] && grep -q '"updateKey"' "$HOME_DIR/config.jso
 fi
 
 # --- what this machine already has ---------------------------------------------------------------
-# The libraries headless Chromium needs, checked by soname rather than package name: apt renames the packages across
-# releases (t64 on Ubuntu 24.04) and a Remotion probe fails on a missing soname, not on a missing package.
+# The libraries headless Chromium loads, as "soname  package [package...]": caught by soname rather than package name
+# because apt renames the packages across releases (t64 on Ubuntu 24.04) and a Remotion probe fails on a missing soname,
+# not on a missing package. One table serves all three readers of this list — the --check verdict, the machine-wide
+# step, and the user-space install — so they cannot drift apart.
+CHROMIUM_LIBS='
+libnss3.so libnss3
+libatk-1.0.so.0 libatk1.0-0 libatk1.0-0t64
+libatk-bridge-2.0.so.0 libatk-bridge2.0-0 libatk-bridge2.0-0t64
+libcups.so.2 libcups2 libcups2t64
+libdrm.so.2 libdrm2
+libgbm.so.1 libgbm1
+libasound.so.2 libasound2 libasound2t64
+libpangocairo-1.0.so.0 libpangocairo-1.0-0
+libxkbcommon.so.0 libxkbcommon0
+libxcomposite.so.1 libxcomposite1
+libxdamage.so.1 libxdamage1
+libxfixes.so.3 libxfixes3
+libxrandr.so.2 libxrandr2
+libpango-1.0.so.0 libpango-1.0-0
+libcairo.so.2 libcairo2
+libatspi.so.0 libatspi2.0-0 libatspi2.0-0t64
+'
 CHROMIUM_LIBS_MISSING=""
+
+# The sonames this machine cannot resolve: the linker cache first, then the worker's own directory. ldconfig does not see
+# a user-space prefix, so $LIBS_DIR is consulted separately — without that, a machine that already unpacked them here
+# would keep being told to ask an administrator.
 chromium_libs_check() {
-  local have miss=""
+  local cache user lib _packages
   CHROMIUM_LIBS_MISSING=""
-  have="$(ldconfig -p 2>/dev/null || true)"
-  if [ -z "$have" ]; then CHROMIUM_LIBS_MISSING="unknown (ldconfig not available here)"; return 1; fi
-  for lib in libnss3.so libatk-1.0.so.0 libatk-bridge-2.0.so.0 libcups.so.2 libdrm.so.2 libgbm.so.1 \
-             libasound.so.2 libpangocairo-1.0.so.0 libxkbcommon.so.0 libxcomposite.so.1 libxdamage.so.1 \
-             libxfixes.so.3 libxrandr.so.2 libpango-1.0.so.0 libcairo.so.2 libatspi.so.0; do
-    case "$have" in *"$lib"*) ;; *) miss="$miss $lib" ;; esac
-  done
-  if [ -n "$miss" ]; then CHROMIUM_LIBS_MISSING="${miss# }"; return 1; fi
+  cache="$(ldconfig -p 2>/dev/null || true)"
+  if [ -z "$cache" ]; then CHROMIUM_LIBS_MISSING="unknown (ldconfig not available here)"; return 1; fi
+  user=""
+  if [ -n "$LIBS_DIR" ] && [ -d "$LIBS_DIR" ]; then
+    user="$(find "$LIBS_DIR" -name '*.so*' 2>/dev/null | sed 's|.*/||' || true)"
+  fi
+  while read -r lib _packages; do
+    [ -n "$lib" ] || continue
+    case "$cache$user" in *"$lib"*) ;; *) CHROMIUM_LIBS_MISSING="$CHROMIUM_LIBS_MISSING $lib" ;; esac
+  done <<< "$CHROMIUM_LIBS"
+  if [ -n "$CHROMIUM_LIBS_MISSING" ]; then CHROMIUM_LIBS_MISSING="${CHROMIUM_LIBS_MISSING# }"; return 1; fi
   return 0
+}
+
+# Whether the machine-wide step can be avoided here at all: the libraries are public .deb files, and unpacking them into
+# the worker's own directory needs no root (ensure_chromium_libs). --no-user-libs says the opposite on purpose, for a box
+# whose policy is that libraries come from the package manager.
+libs_unpackable_here() {
+  [ "$NO_USER_LIBS" = 1 ] && return 1
+  command -v apt-get >/dev/null 2>&1 && command -v dpkg-deb >/dev/null 2>&1
 }
 
 # System libraries headless Chromium needs belong to the machine, not to the account: install them once, as root.
@@ -217,6 +268,8 @@ if [ "$CHECK_ONLY" = 1 ]; then
   if [ "$WITH_REMOTION" = 1 ]; then
     if chromium_libs_check; then
       echo "  chromium libs:  present"
+    elif libs_unpackable_here; then
+      echo "  chromium libs:  missing (${CHROMIUM_LIBS_MISSING}); unpacked into $LIBS_DIR on the next install, no root"
     else
       echo "  chromium libs:  missing (${CHROMIUM_LIBS_MISSING}); one privileged step is needed"
       need_root=1
@@ -269,7 +322,12 @@ if [ "$CHECK_ONLY" = 1 ]; then
       exit 1
       ;;
   esac
-  echo "  verdict:        ready without root: bash install.sh --portal ... --code ... (no sudo)"
+  if [ "$WITH_REMOTION" = 1 ] && [ -n "$CHROMIUM_LIBS_MISSING" ]; then
+    echo "  verdict:        ready without root: bash install.sh --portal ... --code ... (no sudo; it unpacks the Chromium"
+    echo "                  libraries into $LIBS_DIR rather than asking an administrator)"
+  else
+    echo "  verdict:        ready without root: bash install.sh --portal ... --code ... (no sudo)"
+  fi
   exit 0
 fi
 
@@ -435,6 +493,73 @@ if [ -f "$HOME_DIR/app/update-state.json" ]; then
   "$NODE_BIN" -e 'const fs=require("fs"); const f=process.argv[1]; try { const s=JSON.parse(fs.readFileSync(f,"utf8")); delete s.pending; fs.writeFileSync(f, JSON.stringify(s, null, 2)); } catch { fs.rmSync(f, { force: true }); }' "$HOME_DIR/app/update-state.json"
 fi
 
+# --- the libraries headless Chromium loads, without root -----------------------------------------
+# The libraries belong to the machine, but they do not have to be installed machine-wide. The .deb files are public and
+# unpacking them into $LIBS_DIR changes nothing outside the worker's own directory, so this needs no root at all:
+# apt-get writes the archives into a temporary directory, dpkg-deb -x unpacks them, and run.sh puts the result on the
+# loader's path. That is what makes a worker installable on a box where sudo is not on offer, and it is why the
+# privileged step is a choice rather than a requirement.
+#
+# Verified by behaviour, like the browser below: the soname check runs again afterwards, and the WebGL2 probe is what
+# later proves the browser draws. Nothing here is fatal — a machine that cannot unpack keeps the renderer's own browser
+# and every job that does not draw.
+ensure_chromium_libs() {
+  [ "$NO_PROVISION" = 1 ] && return 0
+  [ -n "$LIBS_DIR" ] || return 0
+  if chromium_libs_check; then
+    say "libraries: headless Chromium has every library it needs here"
+    return 0
+  fi
+  case "$CHROMIUM_LIBS_MISSING" in
+    "unknown"*)
+      say "libraries: ldconfig is not available here, so the missing ones cannot be named; this machine's own packages are left alone"
+      return 0 ;;
+  esac
+  if ! libs_unpackable_here; then
+    if [ "$NO_USER_LIBS" = 1 ]; then
+      say "libraries: --no-user-libs, so nothing is unpacked into $LIBS_DIR (machine-wide: sudo bash install.sh --system-deps-only)"
+    else
+      say "libraries: no apt-get/dpkg-deb here to unpack them as this user (machine-wide: sudo bash install.sh --system-deps-only)"
+    fi
+    return 0
+  fi
+  say "libraries: missing $CHROMIUM_LIBS_MISSING; unpacking them into $LIBS_DIR, no root"
+  local tmp soname packages pkg deb unpacked="" failed=""
+  tmp="$(mktemp -d)"
+  while read -r soname packages; do
+    [ -n "$soname" ] || continue
+    case " $CHROMIUM_LIBS_MISSING " in *" $soname "*) ;; *) continue ;; esac
+    deb=""
+    # The t64 names come last in the table row, so a release that renamed a package still resolves.
+    for pkg in $packages; do
+      (cd "$tmp" && apt-get download -qq "$pkg" >/dev/null 2>&1) || continue
+      deb="$(find "$tmp" -maxdepth 1 -name "$pkg*.deb" 2>/dev/null | head -1 || true)"
+      [ -n "$deb" ] && break
+    done
+    if [ -z "$deb" ] || ! mkdir -p "$LIBS_DIR" || ! dpkg-deb -x "$deb" "$LIBS_DIR" 2>/dev/null; then
+      failed="$failed $soname"
+      continue
+    fi
+    unpacked="$unpacked $soname"
+  done <<< "$CHROMIUM_LIBS"
+  rm -rf "$tmp"
+  if [ -z "$unpacked" ]; then
+    say "libraries: none of them could be downloaded as this user (no readable package index, or they are not in it); machine-wide: sudo bash install.sh --system-deps-only"
+    return 0
+  fi
+  LIBS_UNPACKED=1
+  LIBS_LIBPATH="$LIBS_DIR/usr/lib"
+  local triplet
+  triplet="$(find "$LIBS_LIBPATH" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | head -1 || true)"
+  [ -z "$triplet" ] || LIBS_LIBPATH="$triplet"
+  [ -n "$failed" ] && say "libraries: unpacked, but could not get$failed from the package index"
+  if chromium_libs_check; then
+    say "libraries: every library headless Chromium needs is here now; run.sh points the loader at the unpacked ones"
+  else
+    say "libraries: still missing $CHROMIUM_LIBS_MISSING; machine-wide may be the only route: sudo bash install.sh --system-deps-only"
+  fi
+}
+
 # --- the browser the render path runs ---------------------------------------------
 # Which Chromium draws is not a per-machine decision. A Chrome-for-Testing build can initialise SwANGLE and still hand
 # back black frames where an older headless shell draws on the same box, and a worker that cannot draw loses every pack
@@ -499,7 +624,17 @@ ensure_browser() {
   fi
 }
 
+ensure_chromium_libs
 ensure_browser
+
+# The loader line for libraries this install unpacked itself. Written only when it did: a machine whose own packages
+# provide them gets no line at all, and one that unpacked them gets told where they are (they are not in its cache).
+LIBS_EXPORT=""
+if [ "$LIBS_UNPACKED" = 1 ]; then
+  LIBS_EXPORT="# The libraries headless Chromium loads, unpacked into the worker's own directory because this machine did
+# not have them and root was not needed for them (ensure_chromium_libs). The loader has to be told where they are.
+export LD_LIBRARY_PATH=\"$LIBS_LIBPATH\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}\""
+fi
 
 # run.sh: the one entry point for schedulers. Idempotent and quiet on success.
 # After a self-update the worker starts the new version itself and rolls it back if it fails twice before its first
@@ -522,6 +657,7 @@ export VENSTUDIO_NO_PROVISION="\${VENSTUDIO_NO_PROVISION:-$NO_PROVISION}"
 # start SwANGLE and still hand back black frames on a GPU-less VM, failing every probe, while an older headless shell
 # draws there fine. Self-update never touches run.sh, so this pin survives it (re-running install.sh rewrites it).
 export VENSTUDIO_CHROMIUM_PATH="\${VENSTUDIO_CHROMIUM_PATH:-\${CHROMIUM_PATH:-}}"
+$LIBS_EXPORT
 APP="$HOME_DIR/app"
 LOG="$HOME_DIR/logs/worker.log"
 # Keep the log under ~2 MB.

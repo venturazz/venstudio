@@ -54,4 +54,11 @@ test("a browser that draws black gets the browser repair, not the library one", 
   const noContext = webglGapNote({ needed: true, ready: false, reason: "WebGL2 context unavailable", packs: ["voxel-build"] });
   assert.match(noContext, /--system-deps-only/);
   assert.doesNotMatch(noContext, /VENSTUDIO_CHROMIUM_PATH/);
+  // No root is needed for those libraries any more, so the unprivileged re-install is named before the sudo form: an
+  // operator who reaches for the privileged command first is doing a step the machine could have done itself.
+  assert.match(noContext, /re-running the install needs no root/);
+  assert.ok(
+    noContext.indexOf("needs no root") < noContext.indexOf("sudo bash install.sh --system-deps-only"),
+    "the no-root route has to come first",
+  );
 });
