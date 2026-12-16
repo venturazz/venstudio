@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -14,6 +14,11 @@ test("Full Agent persists across starts, opt-out wins and a repair preserves enr
     assert.equal(typeof w.agentProfileEnabled, "function");
     assert.equal(await w.agentProfileEnabled(home, "hold", undefined), false);
     await assert.rejects(w.main(["profile","--home",home,"--set","muse-full"]));
+    // The flag is a claim about a state, so the worker checks the state too: a direct `profile set` is held to the same
+    // standard the installer is, and no hook file means no muse-full however the flag arrived.
+    await assert.rejects(w.main(["profile","--home",home,"--set","muse-full","--inbox-confirmed"]), /No venstudio-inbox hook/);
+    await mkdir(join(home,"agent-hooks"),{recursive:true});
+    await writeFile(join(home,"agent-hooks","venstudio-inbox.sh"),"#!/bin/sh\nexit 0\n");
     for (let i=0; i<2; i++) await w.main(["profile","--home",home,"--set","muse-full","--inbox-confirmed"]);
     assert.equal(await w.agentProfileEnabled(home, "hold", undefined), true);
     assert.equal(await w.agentProfileEnabled(home, "hold", "0"), false);

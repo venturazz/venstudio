@@ -50,7 +50,7 @@ import type {
 } from "../../packages/protocol/src/index.ts";
 import type { TemplateProps } from "../render-remotion/src/props.ts";
 
-export const VERSION = "0.38.0";
+export const VERSION = "0.39.0";
 
 /**
  * The operator's VENSTUDIO_AGENT_TASKS as this process inherited it, before the Full Agent profile below can set it to
@@ -11390,6 +11390,19 @@ async function configureProfile(home: string, flags: Record<string, string>) {
     if (desired !== "muse-full" && desired !== "standard") throw new Error("Unknown profile");
     if (desired === "muse-full" && flags["inbox-confirmed"] !== "true")
       throw new Error("Confirm the authorized venstudio-inbox hook first with --inbox-confirmed");
+    // The flag is a claim about a state, so the state is checked here too: muse-full means portal jobs written to
+    // inbox/<jobId>/TASK.md for an agent to work on and upload, and an agent woken by nothing is an agent whose owner
+    // never saw the wording it would act on. install.sh --inbox-hook writes the hook and exits before it will enroll,
+    // and this check keeps a direct `profile set` just as honest.
+    if (desired === "muse-full") {
+      const hook = path.join(home, "agent-hooks", "venstudio-inbox.sh");
+      const hookStat = await lstat(hook).catch(() => null);
+      if (!hookStat?.isFile())
+        throw new Error(
+          "No venstudio-inbox hook at " + hook + " (install.sh --inbox-hook writes it): muse-full without one means" +
+          " portal jobs written for an agent that was never shown the wording it wakes to",
+        );
+    }
     const file = path.join(home, "agent-profile");
     const tmp = await mkdtemp(path.join(home, ".profile-"));
     try {
