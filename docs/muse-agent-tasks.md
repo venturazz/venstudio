@@ -421,6 +421,14 @@ The worker does not wake the agent. The owner's Muse agent has a first-party hoo
 takes minutes. The worker holds the job (and its lease, through heartbeats) while it waits, up to 40 min — or up to four
 hours when the task renders (a render task, or a still capture).
 
+The hook is a claim you can check, written by the installer (worker 0.39.0): `install.sh --inbox-hook-dry-run` prints it
+whole and writes nothing, `install.sh --inbox-hook` writes it to `<home>/agent-hooks/venstudio-inbox.sh` and exits
+without enrolling, and `muse-full` refuses to enable while that file is missing — the installer and the worker both
+check it, so `--inbox-confirmed` states that the state exists instead of hoping it does. On every wake the hook prints
+the standing rule and its limits before the task, so the wording an agent acts on is approved once, in the file, instead
+of pasted by hand; when nothing waits it prints nothing and exits 0. Because the hook step exits, creating the hook and
+enrolling cannot share one command: the owner reads the wording in between.
+
 A hold run lasts about 59 minutes (worker 0.22.0; `--max-minutes N` changes it), which leaves about a minute between one
 hourly start and the next. A task claimed late in that window keeps the process running past the next hourly start; the
 next start sees "already running" (`worker.lock`) and exits with code 0, which is normal. Nothing is lost at the hand
