@@ -12,6 +12,7 @@ import { isRootRefusalDetail, packCapability, parseWorkerEnvironments, workerEnv
 import { fullAgentReason, parseWorkerAgentStatus } from "@/lib/studio/worker-agent-status.ts";
 import { parseWorkerWebglStatus, webglGapNote } from "@/lib/studio/worker-webgl-status.ts";
 import { parseWorkerRuntimeStatus, runtimeGapNote, staleInboxNote } from "@/lib/studio/worker-runtime.ts";
+import { readinessBadge, readinessLine } from "@/lib/studio/worker-readiness.ts";
 import { isPortalEngine } from "@/lib/studio/render-engine.ts";
 import { skillCapability } from "@/lib/agent-skills.ts";
 import { servedAgentSkills, vendoredStyles } from "@/lib/server/style-packs.ts";
@@ -147,6 +148,9 @@ export default async function WorkersPage() {
               const runtimeNote = runtimeGapNote(runtime, { agentEnabled: agent });
               // Leftovers from nights nobody woke: quiet, not a fault, but they inflate every count that includes them.
               const staleNote = staleInboxNote(runtime);
+              // What this machine proved, from its own evidence (0.43.0+): the portal derives ready/degraded itself, so a
+              // worker that reports "ready" with no browser, no exercised refusal or no wake is shown as degraded here.
+              const readiness = readinessBadge({ readiness: w.readiness, jobTypes: types });
               // Why agent-task is off, from the worker's own report (0.32.0+): names the one unmet requirement.
               const agentReason = agent ? null : fullAgentReason(String(w.name), w.mode == null ? null : String(w.mode), parseWorkerAgentStatus(w.agent_status));
               const repair = "On this Muse VM, verify the authorized venstudio-inbox hook first. Stop if unavailable or not approved. After the current job finishes, run as the worker account: /home/hatch/venstudio/run.sh profile --set muse-full --inbox-confirmed . Keep the existing hourly hold schedule. Check logs for an environment override. Verify signed updates and send an inbox test after the next hold. Do not change enrollment or channel.";
@@ -191,6 +195,26 @@ export default async function WorkersPage() {
                       <p className="text-xs text-muted">
                         Home channel: {w.channels ?? "none"} · {w.done24} done in 24 h
                       </p>
+                      {w.status !== "revoked" && (
+                        <p
+                          className={readiness.state === "degraded" ? "text-xs text-warn" : "text-xs text-muted"}
+                          data-testid={`readiness-${w.id}`}
+                        >
+                          Readiness: {readinessLine(readiness)}
+                        </p>
+                      )}
+                      {readiness.state === "degraded" && readiness.reasons.length > 1 && (
+                        <details className="text-xs">
+                          <summary className="cursor-pointer">All {readiness.reasons.length} reasons</summary>
+                          <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                            {readiness.reasons.map((why, i) => (
+                              <li key={i} className="break-words">
+                                {why}
+                              </li>
+                            ))}
+                          </ul>
+                        </details>
+                      )}
                       {w.status !== "revoked" && w.host === "muse" && (
                         <details className="text-sm" data-testid={`profile-${w.id}`}>
                           <summary className="cursor-pointer">Full Agent check · {agent ? "Agent tasks advertised" : "No agent tasks reported"} · {missing.length} missing</summary>

@@ -16,6 +16,16 @@ export const maxDuration = 60;
 const MAX_WAIT_SECONDS = 25;
 const POLL_MS = 1500;
 
+const webglStatusShape = z.object({
+  needed: z.boolean(),
+  ready: z.boolean(),
+  reason: z.string().max(300).nullable(),
+  packs: z.array(z.string().max(80)).max(20),
+  // Worker 0.40.0+: the style-index WebGL2 packs this machine does not have, so "withheld" and "never arrived" can
+  // be told apart. Stripped from a worker that does not send it.
+  missing: z.array(z.string().max(80)).max(20).optional(),
+});
+
 const schema = z.object({
   capabilities: z.array(z.string().max(80)).max(100),
   mode: z.enum(["tick", "hold", "daemon"]),
@@ -46,17 +56,7 @@ const schema = z.object({
     })
     .optional(),
   // Worker 0.34.0+: this machine's WebGL2 verdict, so a withheld WebGL2 pack is explained instead of only counted.
-  webglStatus: z
-    .object({
-      needed: z.boolean(),
-      ready: z.boolean(),
-      reason: z.string().max(300).nullable(),
-      packs: z.array(z.string().max(80)).max(20),
-      // Worker 0.40.0+: the style-index WebGL2 packs this machine does not have, so "withheld" and "never arrived" can
-      // be told apart. Stripped from a worker that does not send it.
-      missing: z.array(z.string().max(80)).max(20).optional(),
-    })
-    .optional(),
+  webglStatus: webglStatusShape.optional(),
   // Worker 0.40.0+: what starts this worker and whether its agent-wake fired. Without it, a worker that is online with
   // every capability and does nothing is indistinguishable from one that is being given no work.
   runtimeStatus: z
@@ -74,6 +74,30 @@ const schema = z.object({
       wakeLastAt: z.string().max(40).nullable(),
       wakeLastError: z.string().max(300).nullable(),
       waiting: z.number().int().min(0).max(10_000),
+    })
+    .optional(),
+  // Worker 0.43.0+: what it proved about itself. Stored as sent; the page derives ready/degraded from the evidence
+  // rather than trusting the label (lib/studio/worker-readiness.ts), so a machine that claims ready without a browser is
+  // shown as the disagreement it is.
+  readiness: z
+    .object({
+      state: z.enum(["ready", "degraded"]),
+      at: z.string().max(40),
+      version: z.string().max(40),
+      render: z.object({
+        browser: z.string().max(80).nullable(),
+        browserPath: z.string().max(400).nullable(),
+        webgl: webglStatusShape.nullable(),
+        withheld: z.array(z.object({ capability: z.string().max(80), reason: z.string().max(300) })).max(20),
+        proved: z.array(z.string().max(80)).max(20),
+      }),
+      wake: z.object({
+        mechanism: z.enum(["muse-hook", "command", "none"]),
+        provedAt: z.string().max(40).nullable(),
+        detail: z.string().max(300).nullable(),
+      }),
+      refusal: z.object({ item: z.string().max(300), ok: z.boolean().nullable(), detail: z.string().max(300).nullable() }),
+      reasons: z.array(z.string().max(300)).max(20),
     })
     .optional(),
 });
@@ -97,12 +121,15 @@ export async function POST(req: Request) {
     const webglStatus = input.webglStatus ? JSON.stringify(input.webglStatus) : null;
     // A worker before 0.40.0 sends no runtimeStatus: NULL, so the page says "not reported" instead of "no scheduler".
     const runtimeStatus = input.runtimeStatus ? JSON.stringify(input.runtimeStatus) : null;
+    // A worker before 0.43.0 sends no readiness: NULL, which reads as `provisioning` — installed, nothing proved yet.
+    const readiness = input.readiness ? JSON.stringify(input.readiness) : null;
     const sql = db();
     await sql`
       UPDATE workers SET capabilities = ${capabilities}::text[], mode = ${input.mode}, version = ${input.version},
         job_types = ${jobTypes}::text[], environments = ${environments}::text::jsonb,
         agent_status = ${agentStatus}::text::jsonb, webgl_status = ${webglStatus}::text::jsonb,
         runtime_status = ${runtimeStatus}::text::jsonb,
+        readiness = ${readiness}::text::jsonb,
         last_claim_at = now()
       WHERE id = ${worker.id}
     `;

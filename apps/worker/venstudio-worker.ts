@@ -42,6 +42,8 @@ import type {
   DevicePairTokenResponse,
   EnrollResponse,
   HeartbeatResponse,
+  ReadinessEvidence,
+  ReadinessReport,
   RuntimeReport,
   UpdateCheckResponse,
   UpdateInfoResponse,
@@ -53,7 +55,7 @@ import type {
 } from "../../packages/protocol/src/index.ts";
 import type { TemplateProps } from "../render-remotion/src/props.ts";
 
-export const VERSION = "0.42.0";
+export const VERSION = "0.43.0";
 
 /**
  * The operator's VENSTUDIO_AGENT_TASKS as this process inherited it, before the Full Agent profile below can set it to
@@ -10775,6 +10777,126 @@ export async function runtimeReport(home: string, mode: WorkerMode): Promise<Run
   };
 }
 
+/** The renderer capabilities whose probe actually rendered something here, in the order an owner would read them. */
+const RENDER_PROOFS: readonly Capability[] = ["remotion-2d", "html-capture", "preview-frames", "command"];
+
+/**
+ * `readiness` (worker 0.43.0): what this worker can prove about itself, so "enrolled and holding" stops reading as
+ * ready. Everything here is evidence the worker already has — the capability probes that rendered on this machine, the
+ * WebGL2 verdict behind the withheld packs, the wake it can see, and the refusal path — so the summary cannot claim
+ * more than the machine showed.
+ *
+ * The installer runs this as its last step and prints it; the claim carries it, so the portal can show `degraded` with
+ * the reasons instead of a green light that only means the process is online.
+ */
+export async function readinessReport(home: string, mode: WorkerMode): Promise<ReadinessReport> {
+  const at = new Date().toISOString();
+  const reasons: string[] = [];
+  const dir = remotionDir(home);
+  // The probes are memoised per process and directory, and detectCapabilities has usually run already in this process,
+  // so this re-reads verdicts rather than re-rendering anything.
+  const caps = await detectCapabilities(home).catch(() => [] as Capability[]);
+  const proved = RENDER_PROOFS.filter((c) => caps.includes(c));
+  const chrome = await findChromium(dir).catch(() => null);
+  const webgl = await webglStatus(home).catch(() => null);
+
+  const withheld: { capability: string; reason: string }[] = [];
+  const note = async (capability: string, why: Promise<string | null>) => {
+    if (proved.includes(capability as Capability)) return;
+    const reason = await why.catch(() => null);
+    if (reason) withheld.push({ capability, reason: reason.slice(0, 300) });
+  };
+  await note("remotion-2d", remotionUnavailableReason(dir));
+  await note("html-capture", htmlCaptureUnavailableReason(dir));
+  if (caps.includes("html-capture")) await note("preview-frames", previewFramesUnavailableReason(dir));
+  const withheldReason = (capability: string) => withheld.find((w) => w.capability === capability)?.reason ?? null;
+
+  // A renderer that is installed but no longer passes its probe is a break; one that was never installed is a choice
+  // (a stills-only or command-only machine) and is only listed.
+  if (existsSync(dir) && withheldReason("remotion-2d")) {
+    reasons.push(`the renderer is installed at ${dir} but its probe fails: ${withheldReason("remotion-2d")}`);
+  }
+  if (!chrome) reasons.push("no Chromium to draw with: run run.sh selftest for the reason, then install.sh");
+  if (webgl?.needed && !webgl.ready) reasons.push(`packs that draw with WebGL2 are withheld: ${webgl.reason}`);
+  const missingPacks = webgl?.missing ?? [];
+  if (missingPacks.length > 0) {
+    reasons.push(`the style index names packs that are not installed here (${missingPacks.join(", ")}): run install.sh to provision them`);
+  }
+  if (proved.length === 0) reasons.push("no renderer passed its probe on this machine: this worker can only echo");
+
+  // The wake: a worker that advertises agent-task and cannot be woken is the failure that cost five jobs in one batch.
+  const runtime = await runtimeReport(home, mode).catch(() => null);
+  const mechanism = runtime?.wakeMechanism ?? "none";
+  const hookRuns = Boolean(runtime?.hookId && runtime.hookEnabled);
+  const wakeDetail =
+    mechanism === "muse-hook"
+      ? `the agent's own hook (${runtime?.hookId}) polls inbox/; last run ${runtime?.lastHookPoll ?? "not seen"}`
+      : mechanism === "command"
+        ? "install.sh pinned a wake command in app/agent-wake"
+        : "nothing this worker can see starts the agent";
+  // "agent-task" is a job type, not a capability: ask the same source the claim uses.
+  const takesAgentTasks = advertisedJobTypes(process.env, mode).includes("agent-task");
+  if (takesAgentTasks) {
+    if (mechanism === "none") {
+      reasons.push("this worker advertises agent-task but nothing starts its agent: install the inbox hook (install.sh --inbox-hook) or pin a command (--agent-wake \"<cmd>\")");
+    } else if (mechanism === "muse-hook" && !hookRuns) {
+      reasons.push("the inbox hook is installed but no schedule runs it: no fresh poll mark (logs/hook-poll), no unit, no crontab line");
+    }
+  }
+
+  // The refusal path: the worst silent failure in the installer review is a browser fallback that succeeds, so ask for
+  // an engine this worker has none for and insist on a refusal that names it.
+  const item = "a job this machine cannot run is refused by name, never run by a fallback";
+  let refusal: ReadinessEvidence = { item, ok: null, detail: null };
+  const missingEngine = "venstudio-readiness-probe";
+  try {
+    rendererFor(missingEngine);
+    const detail = `this worker answered for engine ${missingEngine}, which it has no renderer for: a job could run on something it does not control`;
+    refusal = { item, ok: false, detail };
+    reasons.push(detail);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const named = err instanceof NonRetryableError && msg.includes(missingEngine);
+    refusal = { item, ok: named, detail: named ? `refused with "${msg.slice(0, 200)}"` : msg.slice(0, 300) };
+    if (!named) reasons.push(`the unsupported-engine path did not refuse by name: ${msg.slice(0, 200)}`);
+  }
+
+  return {
+    state: reasons.length === 0 ? "ready" : "degraded",
+    at,
+    version: VERSION,
+    render: {
+      browser: chrome ? path.basename(chrome) : null,
+      browserPath: chrome,
+      webgl,
+      withheld,
+      proved: proved.map(String),
+    },
+    wake: { mechanism, provedAt: mechanism === "muse-hook" ? (runtime?.lastHookPoll ?? null) : null, detail: wakeDetail },
+    refusal,
+    reasons,
+  };
+}
+
+/** The `readiness` command's human summary: what the installer prints last, in the owner's reading order. */
+export function readinessSummary(r: ReadinessReport): string {
+  const lines: string[] = [];
+  lines.push(`worker ${r.version}: ${r.state}`);
+  lines.push(`  browser: ${r.render.browser ?? "none"}${r.render.browserPath ? ` (${r.render.browserPath})` : ""}`);
+  lines.push(`  webgl:   ${r.render.webgl ? JSON.stringify(r.render.webgl) : "not reported"}`);
+  lines.push(`  renders: ${r.render.proved.length > 0 ? r.render.proved.join(", ") : "none passed their probe"}`);
+  if (r.render.withheld.length > 0) {
+    lines.push(`  withheld:`);
+    for (const w of r.render.withheld) lines.push(`    ${w.capability}: ${w.reason}`);
+  } else {
+    lines.push(`  withheld: none`);
+  }
+  lines.push(`  wake:    ${r.wake.mechanism} — ${r.wake.detail ?? ""}`);
+  lines.push(`  refusal: ${r.refusal.ok === true ? "ok" : r.refusal.ok === false ? "FAILED" : "unknown"} — ${r.refusal.detail ?? ""}`);
+  for (const why of r.reasons) lines.push(`  degraded: ${why}`);
+  return lines.join("\n");
+}
+
 /**
  * Runs the portal's own installer as this account, so a worker that is missing the renderer (or an environment) fills
  * the gap without anyone typing a command: this is the same install.sh the owner would run, fetched over the enrolled
@@ -11320,6 +11442,9 @@ export async function loop(opts: {
   runtimeStatus?: RuntimeReport;
   /** This machine's WebGL2 verdict; reported with every claim so the portal can say why a `pack:*` is absent. */
   webglStatus?: WebglStatusReport;
+  /** What this machine proved about itself (worker 0.43.0+); reported with every claim so the portal shows ready or
+   * degraded from evidence rather than calling an enrolled machine ready. */
+  readiness?: ReadinessReport;
 }): Promise<{ restart: boolean; deadline: number }> {
   const cfg = await loadConfig(opts.home);
   const client = new PortalClient(cfg.portalUrl, cfg.token);
@@ -11475,6 +11600,7 @@ export async function loop(opts: {
           ...(opts.agentStatus ? { agentStatus: opts.agentStatus } : {}),
           ...(runtime ? { runtimeStatus: runtime } : {}),
           ...(opts.webglStatus ? { webglStatus: opts.webglStatus } : {}),
+          ...(opts.readiness ? { readiness: opts.readiness } : {}),
         });
       } catch (err) {
         if (err instanceof HttpError && err.status === 401) throw new Error("Portal rejected the worker token (revoked?). Enroll again.");
@@ -11699,6 +11825,7 @@ Usage:
   node venstudio-worker.ts status
   node venstudio-worker.ts profile [--set muse-full --inbox-confirmed | --set standard]   inspect/repair next hold
   node venstudio-worker.ts selftest                    load, check the portal and capabilities; claims nothing
+  node venstudio-worker.ts readiness [--mode hold] [--json]   what this machine proved: ready or degraded, and why
   node venstudio-worker.ts pin-key --key <base64>      pin the portal's update key (used by install.sh)
   node venstudio-worker.ts unpack-bundle --file <bundle.json> --dir <dir>   (used by install.sh --with-remotion)
   node venstudio-worker.ts install-packs --file <style-packs.json>          (used by install.sh)
@@ -11729,7 +11856,18 @@ function ensureProxyEnv(): boolean {
 async function runMode(home: string, mode: WorkerMode, argv: string[], maxMinutes: number, pollSeconds: number): Promise<void> {
   const agent = await readAgentStatus(home, mode, INHERITED_AGENT_TASKS);
   if (agent.enabled) process.env.VENSTUDIO_AGENT_TASKS = "1";
-  const r = await loop({ home, mode, maxMinutes, pollSeconds, agentStatus: agent, runtimeStatus: await runtimeReport(home, mode), webglStatus: await webglStatus(home) });
+  const r = await loop({
+    home,
+    mode,
+    maxMinutes,
+    pollSeconds,
+    agentStatus: agent,
+    runtimeStatus: await runtimeReport(home, mode),
+    webglStatus: await webglStatus(home),
+    // The evidence the portal turns into ready/degraded. Refreshed once per start, like the others: the probes are
+    // memoised, and a machine's browser and wake do not change between claim and claim.
+    readiness: await readinessReport(home, mode).catch(() => undefined),
+  });
   if (!r.restart) return;
   const outcome = await superviseUpdatedWorker(home, argv, r.deadline);
   if (outcome.kind === "exited") {
@@ -11835,6 +11973,17 @@ export async function main(argv: string[]) {
     case "selftest":
       if (!(await selftest(home))) process.exitCode = 1;
       return;
+    case "readiness": {
+      // The installer's last step and what every claim reports: the evidence behind ready/degraded. `--json` is the
+      // report itself, which is what a page or a ticket wants; without it the summary is what an owner reads.
+      const mode = (flags.mode === "tick" || flags.mode === "daemon" ? flags.mode : "hold") as WorkerMode;
+      const report = await readinessReport(home, mode);
+      if (flags.json === "true") console.log(JSON.stringify(report));
+      else console.log(readinessSummary(report));
+      // Degraded is not a failed install: a stills-only or command-only machine is degraded by choice, and it is exactly
+      // the state the portal should show rather than hide. The exit code stays 0 so install.sh can print it and carry on.
+      return;
+    }
     case "pin-key": {
       // Used by install.sh, with the key the portal templated into it.
       if (!flags.key) throw new Error("pin-key needs --key");

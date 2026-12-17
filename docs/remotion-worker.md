@@ -51,6 +51,37 @@ sudo bash install.sh --portal https://<portal> --mode hold --with-remotion
 No `--code`: the enrollment is kept. Without `--with-remotion` the worker updates to 0.18.0 and renders stills and
 cross-fades only.
 
+### Readiness: `ready` is evidence, not a pulse
+
+An enrolled worker calling claim used to read as ready. It never was: a machine with a browser that draws black, packs
+that never arrived, or nothing that starts its agent looked exactly like a working one. From 0.43.0 the worker reports
+what it proved, the installer prints it as its last step, and the portal derives the verdict itself —
+`provisioning` (no report yet), `degraded` (something did not pass, with reasons), or `ready`:
+
+```bash
+run.sh readiness            # or: bash install.sh ... (which prints this last)
+run.sh readiness --json     # the report the portal stores
+```
+
+The evidence, all of it from probes the worker already runs:
+
+- **render** — the renderer capabilities that actually rendered here (`proved`), and for each one that did not, the
+  probe's own reason (`withheld`), plus the Chromium it would draw with and its path;
+- **webgl** — the same verdict the advertised capabilities come from, so the report and the capability list cannot
+  disagree;
+- **wake** — `muse-hook` (the agent's own inbox hook, with its last poll), `command` (a pinned agent-wake), or `none` —
+  and a worker that takes agent tasks with no wake is degraded, because that is five timed-out jobs in one batch;
+- **refusal** — the worker is asked for an engine it has none for and must refuse *by name* (`NonRetryableError` naming
+  `venstudio-readiness-probe`). This is the answer to the worst silent failure in the installer review: a browser
+  fallback that succeeds. A refusal that never happened is degraded, whatever else passed.
+
+The portal does not take the worker's word for the state: it re-derives it (see `lib/studio/worker-readiness.ts`), so a
+report that says `ready` with no browser, no exercised refusal, or no wake is shown as degraded — and the page says which
+side it does not believe. A report older than 26 hours is degraded too: silence is not evidence of a working machine.
+
+`degraded` is not a failed install. A stills-only or command-only worker is degraded by choice, and it is exactly the
+state the portal should show rather than hide — so `readiness` exits 0 and says which reasons apply.
+
 ### Pairing: an approval, not a secret in a chat
 
 A worker joins a portal by device approval (0.42.0). The machine asks the portal for a pairing, keeps the secret —

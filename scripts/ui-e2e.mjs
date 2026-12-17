@@ -970,6 +970,9 @@ try {
   if (spent.status !== "claimed") throw new Error(`a device code worked twice: ${JSON.stringify(spent)}`);
   await page.goto(`${APP}/workers`);
   await page.getByText("CI Paired").first().waitFor();
+  // A worker that has never reported reads as provisioning, not as ready — "enrolled and calling claim" used to be the
+  // whole story, and this machine has not claimed once.
+  await page.getByText("Readiness: provisioning: no readiness report yet").first().waitFor();
 
   step("worker updates: the owner switches the update mode on the Workers page");
   const updatesCard = page.getByTestId("worker-updates");

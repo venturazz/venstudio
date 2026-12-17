@@ -916,3 +916,16 @@ test("--pair crosses the account hand-off, and refuses to be two ways of enrolli
   assert.match(help, /pair --portal/);
   assert.match(help, /owner approves it in the portal/);
 });
+
+test("the install ends with what the machine proved, not with a list of intentions", () => {
+  const script = readFileSync(path.join(import.meta.dirname, "install.sh"), "utf8");
+  // The last thing an owner reads is the same report the portal shows and every claim carries, from the same probes.
+  assert.match(script, /readiness --mode "\$MODE"/);
+  assert.ok(
+    script.indexOf("install complete") < script.indexOf('readiness --mode "$MODE"'),
+    "readiness is printed after the install summary, as its evidence",
+  );
+  // A machine that is degraded by choice (stills-only, command-only) must still exit 0: this is a report, not a verdict
+  // on the install.
+  assert.match(script, /readiness --mode "\$MODE" 2>&1 \| sed 's\/\^\/  \/' \|\| true/);
+});
