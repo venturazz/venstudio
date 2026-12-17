@@ -14,7 +14,7 @@ export function PairDecision({ code, name }: { code: string; name: string }) {
   if (state?.approved) {
     return (
       <Alert tone="ok">
-        Approved {state.approved}. The machine collects its token on its next poll — a few seconds — and then appears on
+        Approved {state.approved}. The worker collects its token on its next poll — a few seconds — and then appears on
         the Workers page.
       </Alert>
     );

@@ -929,10 +929,22 @@ try {
   await fetch(pairStart.verifyUrl).then((r) => r.text());
   if (pairedWorkers() !== 0) throw new Error("fetching the approval link paired a worker");
 
-  // The owner approves, signed in, seeing what is asking.
+  // The owner approves, signed in, seeing what is asking. The page revalidates into its approved state, so the wait is
+  // on that sentence rather than on the form's own answer — either is fine, both say the same thing.
   await page.goto(pairStart.verifyUrl);
   await page.getByRole("button", { name: "Approve" }).click();
-  await page.getByText(/Approved CI Paired/).waitFor();
+  // Approval is the server's business, so poll the row — and if it never lands, say what the page was actually showing
+  // rather than leaving a bare locator timeout to explain it.
+  let approvedRow = false;
+  for (let i = 0; i < 40 && !approvedRow; i++) {
+    approvedRow =
+      Number(dbValue(`SELECT count(*) FROM device_pairings WHERE user_code = '${pairStart.userCode}' AND approved_at IS NOT NULL`)) === 1;
+    if (!approvedRow) await new Promise((r) => setTimeout(r, 250));
+  }
+  if (!approvedRow) {
+    throw new Error(`the approval never landed; the page shows: ${(await page.locator("main").innerText().catch(() => "")).slice(0, 500)}`);
+  }
+  await page.getByText(/worker collects its token/).waitFor();
   await shot("05a-pair-desktop");
 
   // The machine collects its token, exactly once, and the token is a real worker token.
