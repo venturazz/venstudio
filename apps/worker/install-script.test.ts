@@ -728,3 +728,46 @@ test("--check reports the inbox hook, since it is what --inbox-confirmed is a cl
 });
 
 
+
+test("the hook learns --loop and the watchdog lands beside it, both runnable", () => {
+  const home = mkdtempSync(path.join(tmpdir(), "standby-"));
+  try {
+    const wrote = spawnSync("bash", ["install.sh", "--home", home, "--inbox-hook"], { cwd: import.meta.dirname, encoding: "utf8" });
+    assert.equal(wrote.status, 0, wrote.stderr + wrote.stdout);
+    const hook = path.join(home, "agent-hooks", "venstudio-inbox.sh");
+    const text = readFileSync(hook, "utf8");
+    // The loop is what a systemd unit runs; without it the unit would poll and do nothing.
+    assert.match(text, /\[ "\$\{1:-\}" = "--loop" \]/);
+    assert.match(text, /agent-hooks\/woken/, "one wake per task per ten minutes, shared with the worker's own push");
+    assert.match(text, /bash -lc "\$cmd"/, "the command is the owner's, run as a shell line and sent the standing rule on stdin");
+    assert.equal(spawnSync("bash", ["-n", hook], { encoding: "utf8" }).status, 0);
+
+    const dog = path.join(home, "agent-hooks", "venstudio-watchdog.sh");
+    assert.equal(statSync(dog).mode & 0o777, 0o755);
+    assert.match(readFileSync(dog, "utf8"), /no worker is running/, "silence needs a reason to break: a missing lock is one");
+    assert.equal(spawnSync("bash", ["-n", dog], { encoding: "utf8" }).status, 0);
+    // Nothing is scheduled by writing these: the watchdog says what it would do and stops.
+    const dry = spawnSync("bash", [dog, "--dry-run"], { encoding: "utf8" });
+    assert.equal(dry.status, 0);
+    assert.match(dry.stdout, /would wake the agent: no worker is running/);
+    assert.equal(existsSync(path.join(home, "logs", "watchdog.log")), false, "a dry run writes nothing");
+
+    // The units are written by --systemd; the installer has to name them even where it cannot enable them.
+    assert.match(SCRIPT, /venstudio-worker\.service/);
+    assert.match(SCRIPT, /ExecStart=\$HOME_DIR\/run\.sh daemon/);
+    assert.match(SCRIPT, /venstudio-inbox\.service/);
+    assert.match(SCRIPT, /venstudio-watchdog\.timer/);
+    assert.match(SCRIPT, /systemctl --user enable --now/);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("--agent-wake refuses to pin a wake the owner has not confirmed", () => {
+  const home = mkdtempSync(path.join(tmpdir(), "wake-consent-"));
+  try {
+    const refused = spawnSync("bash", ["install.sh", "--home", home, "--agent-wake", "claude -p"], { cwd: import.meta.dirname, encoding: "utf8" });
+    assert.equal(refused.status, 2);
+    assert.match(refused.stderr, /needs --inbox-confirmed/);
+    assert.match(refused.stderr, /--inbox-hook-dry-run/);
+    assert.equal(existsSync(path.join(home, "app", "agent-wake")), false, "a refusal writes no pin");
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});

@@ -68,8 +68,8 @@ async function sampleInbox(dir: string) {
   await symlink("/etc/passwd", path.join(dir, "keep", "link.txt"));
 }
 
-test("worker 0.25.0 or newer reports run-workspace (0.39.0 now)", async () => {
-  assert.equal(VERSION, "0.39.0");
+test("worker 0.25.0 or newer reports run-workspace (0.40.0 now)", async () => {
+  assert.equal(VERSION, "0.40.0");
   assert.ok((await detectCapabilities(await mkdtemp(path.join(os.tmpdir(), "vs-caps-")))).includes("run-workspace"));
 });
 

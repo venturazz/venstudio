@@ -11,6 +11,7 @@ import { needsAttention, presence, RUN_NOW_MESSAGE } from "@/lib/server/workers.
 import { isRootRefusalDetail, packCapability, parseWorkerEnvironments, workerEnvironmentLabel } from "@/lib/studio/style-registry.ts";
 import { fullAgentReason, parseWorkerAgentStatus } from "@/lib/studio/worker-agent-status.ts";
 import { parseWorkerWebglStatus, webglGapNote } from "@/lib/studio/worker-webgl-status.ts";
+import { parseWorkerRuntimeStatus, runtimeGapNote } from "@/lib/studio/worker-runtime.ts";
 import { isPortalEngine } from "@/lib/studio/render-engine.ts";
 import { skillCapability } from "@/lib/agent-skills.ts";
 import { servedAgentSkills, vendoredStyles } from "@/lib/server/style-packs.ts";
@@ -139,6 +140,9 @@ export default async function WorkersPage() {
               // Why a WebGL2 pack is absent, in this machine's own words (worker 0.34.0+): "1 missing" alone reads as a
               // portal problem when it is a Chromium/WebGL2 one, and the withholding cascades into muse-still.
               const webglNote = webglGapNote(parseWorkerWebglStatus(w.webgl_status));
+              // What starts this machine, and whether its wake command fired (0.40.0+): the difference between a worker
+              // that is given no work and one that cannot pick any up.
+              const runtimeNote = runtimeGapNote(parseWorkerRuntimeStatus(w.runtime_status), { agentEnabled: agent });
               // Why agent-task is off, from the worker's own report (0.32.0+): names the one unmet requirement.
               const agentReason = agent ? null : fullAgentReason(String(w.name), w.mode == null ? null : String(w.mode), parseWorkerAgentStatus(w.agent_status));
               const repair = "On this Muse VM, verify the authorized venstudio-inbox hook first. Stop if unavailable or not approved. After the current job finishes, run as the worker account: /home/hatch/venstudio/run.sh profile --set muse-full --inbox-confirmed . Keep the existing hourly hold schedule. Check logs for an environment override. Verify signed updates and send an inbox test after the next hold. Do not change enrollment or channel.";
@@ -190,6 +194,7 @@ export default async function WorkersPage() {
                             <p>Last report vs. Full Agent. This does not verify the inbox hook. {skills.length === 0 && "Skill catalog unavailable."}</p>
                             {missing.length > 0 && <p className="break-words">Not advertised: {missing.join(", ")}</p>}
                             {webglNote && <p className="break-words text-warn" data-testid={`webgl-gap-${w.id}`}>{webglNote}</p>}
+                            {runtimeNote && <p className="break-words text-warn" data-testid={`runtime-gap-${w.id}`}>{runtimeNote}</p>}
                             {agentReason
                               ? <p className="font-medium text-warn">{agentReason}</p>
                               : <p>Check hold mode, inbox authorization and signed update approval. Test the inbox on this VM after any change.</p>}
