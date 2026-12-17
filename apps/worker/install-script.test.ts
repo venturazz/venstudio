@@ -177,7 +177,10 @@ test("started as root: creates the account, hands over the worker directory and 
   // the rest of the install ran as the account, with every flag carried over
   assert.match(r.actions, /runuser -u vstest -- env HOME=.* VENSTUDIO_SERVICE_USER=vstest bash .*install\.sh /);
   assert.match(r.stdout, /MARKER .*--with-remotion/);
-  assert.match(r.stdout, /MARKER .*--code C1/);
+  // The pairing code crosses the account boundary as a file, never as an argument every process can read.
+  assert.doesNotMatch(r.actions + r.stdout, /--code C1/, "a code in argv is readable by any process on the machine");
+  const handed = r.stdout.match(/--code-file (\S+)/)?.[1];
+  assert.ok(handed, "the re-exec gets --code-file");
   assert.match(r.stdout, /MARKER .*--mode tick/);
   assert.match(r.stdout, /MARKER service-user=vstest/);
   assert.match(r.stdout, new RegExp(`MARKER home=${box.home}`));
@@ -770,4 +773,122 @@ test("--agent-wake refuses to pin a wake the owner has not confirmed", () => {
     assert.match(refused.stderr, /--inbox-hook-dry-run/);
     assert.equal(existsSync(path.join(home, "app", "agent-wake")), false, "a refusal writes no pin");
   } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("the hook marks every run, and the archive retires the folders nothing will ever finish", () => {
+  const home = mkdtempSync(path.join(tmpdir(), "standby-archive-"));
+  try {
+    const wrote = spawnSync("bash", ["install.sh", "--home", home, "--inbox-hook"], { cwd: import.meta.dirname, encoding: "utf8" });
+    assert.equal(wrote.status, 0, wrote.stderr + wrote.stdout);
+
+    const hook = path.join(home, "agent-hooks", "venstudio-inbox.sh");
+    const text = readFileSync(hook, "utf8");
+    assert.match(text, /logs\/hook-poll/, "the worker proves the hook runs from this timestamp, not from a printed line");
+    assert.match(text, /out\/CANCELLED/, "a retired folder must stop waking the agent");
+
+    // A dry run is a preview: it must leave no poll mark, or the portal would believe a hook that never ran.
+    assert.equal(spawnSync("bash", [hook, "--dry-run"], { encoding: "utf8" }).status, 0);
+    assert.equal(existsSync(path.join(home, "logs", "hook-poll")), false);
+
+    // A real run marks itself.
+    assert.equal(spawnSync("bash", [hook], { encoding: "utf8" }).status, 0);
+    assert.equal(existsSync(path.join(home, "logs", "hook-poll")), true);
+
+    const archive = path.join(home, "agent-hooks", "venstudio-inbox-archive.sh");
+    assert.equal(statSync(archive).mode & 0o777, 0o755);
+    assert.equal(spawnSync("bash", ["-n", archive], { encoding: "utf8" }).status, 0);
+    assert.equal(spawnSync("bash", [archive, "--help"], { encoding: "utf8" }).status, 0);
+
+    // One antique, one live task, one already finished.
+    const mk = (name: string, age: string | null, extra: string | null = null) => {
+      const d = path.join(home, "inbox", name, "out");
+      mkdirSync(d, { recursive: true });
+      writeFileSync(path.join(home, "inbox", name, "TASK.md"), "task");
+      if (age) spawnSync("touch", ["-d", age, path.join(home, "inbox", name, "TASK.md")]);
+      if (extra) writeFileSync(path.join(d, extra), "{}");
+    };
+    mk("old-job", "8 hours ago");
+    mk("fresh-job", null);
+    mk("finished", "9 hours ago", "DONE");
+
+    const dry = spawnSync("bash", [archive], { encoding: "utf8" });
+    assert.match(dry.stdout, /would retire old-job/);
+    assert.doesNotMatch(dry.stdout, /fresh-job/, "a live task is not stale");
+    assert.doesNotMatch(dry.stdout, /finished/, "a folder with DONE is not stale");
+    assert.equal(existsSync(path.join(home, "inbox", "old-job", "out", "CANCELLED")), false, "a dry run writes nothing");
+
+    const acted = spawnSync("bash", [archive, "--write"], { encoding: "utf8" });
+    assert.match(acted.stdout, /retired old-job/);
+    const cancelled = JSON.parse(readFileSync(path.join(home, "inbox", "old-job", "out", "CANCELLED"), "utf8"));
+    assert.match(cancelled.reason, /stale: no out\/DONE or out\/FAILED\.json/);
+    assert.match(cancelled.cancelledAt, /^\d{4}-\d{2}-\d{2}T/, "the reason and the moment are recorded");
+    assert.match(spawnSync("bash", [archive], { encoding: "utf8" }).stdout, /nothing stale/, "one run is enough");
+
+    // And the hook now walks past it to the live task.
+    assert.match(spawnSync("bash", [hook], { encoding: "utf8" }).stdout, /fresh-job\/TASK\.md/);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("a pairing code is read without echoing it, and a file anyone can read is refused", () => {
+  // Only resolve_code() runs here: the rest of the installer needs a portal. Its contract is what matters for pairing —
+  // a code arrives from a 0600 file or from stdin, never printed, and the file is marked for deletion.
+  const src = readFileSync(path.join(import.meta.dirname, "install.sh"), "utf8");
+  const fn = src.match(/^resolve_code\(\) \{[\s\S]*?\n\}\n/m)?.[0];
+  assert.ok(fn, "resolve_code is the one place a pairing code is read");
+  const dir = mkdtempSync(path.join(tmpdir(), "pairing-"));
+  try {
+    const run = (vars: string, stdin = "") => {
+      const script = [
+        "set -uo pipefail",
+        `CODE=""; CODE_FILE="${vars.includes("FILE=") ? vars.split("FILE=")[1] : ""}"; CODE_STDIN=${vars.includes("STDIN") ? 1 : 0}; CODE_TEMP=""`,
+        fn,
+        "if resolve_code; then printf 'OK code=%s temp=%s\\n' \"$CODE\" \"$CODE_TEMP\"; else echo NOTHING; fi",
+      ].join("\n");
+      return spawnSync("bash", ["-c", script], { encoding: "utf8", input: stdin });
+    };
+
+    // A file only the owner can read: read once, remembered as the file to delete afterwards.
+    const secret = path.join(dir, "code");
+    writeFileSync(secret, "VS-AAAA-BBBB-CCCC\n", { mode: 0o600 });
+    const ok = run(`FILE=${secret}`);
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.match(ok.stdout, /OK code=VS-AAAA-BBBB-CCCC temp=\S+code/);
+    assert.doesNotMatch(ok.stderr, /VS-AAAA/, "the code is never echoed");
+
+    // A file any account can read is refused before a byte of it is used.
+    const loose = path.join(dir, "loose");
+    writeFileSync(loose, "VS-DDDD-EEEE-FFFF\n", { mode: 0o644 });
+    const refused = run(`FILE=${loose}`);
+    assert.equal(refused.status, 2);
+    assert.match(refused.stderr, /chmod 600 it first/);
+    assert.doesNotMatch(refused.stdout, /VS-DDDD/);
+
+    // A missing file is named, not guessed at.
+    assert.match(run(`FILE=${path.join(dir, "nope")}`).stderr, /no such file/);
+
+    // Piped on stdin (no TTY): the way a script hands it over.
+    const piped = run("STDIN", "VS-GGGG-HHHH-IIII\n");
+    assert.equal(piped.status, 0, piped.stderr);
+    assert.match(piped.stdout, /OK code=VS-GGGG-HHHH-IIII/);
+    assert.equal(piped.stderr.trim(), "", "nothing is printed while a code is being read");
+
+    // Nothing given and no terminal: the caller has to be told what to do.
+    assert.match(run("").stdout, /NOTHING/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a code given as a file survives the account hand-off, and the owner's copy does not", async () => {
+  const box = sandbox({ noUser: true });
+  writeFileSync(path.join(box.root, "install.sh"), SCRIPT);
+  const codeFile = path.join(box.root, "pairing");
+  writeFileSync(codeFile, "VS-AAAA-BBBB-CCCC\n", { mode: 0o600 });
+  const r = await box.install(["--user", "vstest", "--mode", "tick", "--code-file", codeFile, "--name", "T1"]);
+  // The child runs as another account and enrolls there, so the code has to arrive with it — as a file in the temp dir
+  // it already owns, not as an argument.
+  const handed = /MARKER .*--code-file (\S+)/.exec(r.stdout)?.[1];
+  assert.ok(handed, `the re-exec gets --code-file, not the original path: ${r.stdout}`);
+  assert.equal(statSync(handed).mode & 0o777, 0o600, "only the service account may read it");
+  assert.equal(readFileSync(handed, "utf8").trim(), "VS-AAAA-BBBB-CCCC");
+  assert.equal(existsSync(codeFile), false, "the owner's copy goes once it has been handed over");
+  assert.doesNotMatch(r.stdout, /VS-AAAA/, "and it is nowhere in the transcript");
 });

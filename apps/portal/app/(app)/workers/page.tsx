@@ -11,7 +11,7 @@ import { needsAttention, presence, RUN_NOW_MESSAGE } from "@/lib/server/workers.
 import { isRootRefusalDetail, packCapability, parseWorkerEnvironments, workerEnvironmentLabel } from "@/lib/studio/style-registry.ts";
 import { fullAgentReason, parseWorkerAgentStatus } from "@/lib/studio/worker-agent-status.ts";
 import { parseWorkerWebglStatus, webglGapNote } from "@/lib/studio/worker-webgl-status.ts";
-import { parseWorkerRuntimeStatus, runtimeGapNote } from "@/lib/studio/worker-runtime.ts";
+import { parseWorkerRuntimeStatus, runtimeGapNote, staleInboxNote } from "@/lib/studio/worker-runtime.ts";
 import { isPortalEngine } from "@/lib/studio/render-engine.ts";
 import { skillCapability } from "@/lib/agent-skills.ts";
 import { servedAgentSkills, vendoredStyles } from "@/lib/server/style-packs.ts";
@@ -141,8 +141,12 @@ export default async function WorkersPage() {
               // portal problem when it is a Chromium/WebGL2 one, and the withholding cascades into muse-still.
               const webglNote = webglGapNote(parseWorkerWebglStatus(w.webgl_status));
               // What starts this machine, and whether its wake command fired (0.40.0+): the difference between a worker
-              // that is given no work and one that cannot pick any up.
-              const runtimeNote = runtimeGapNote(parseWorkerRuntimeStatus(w.runtime_status), { agentEnabled: agent });
+              // that is given no work and one that cannot pick any up. The mechanism is judged, not just the command —
+              // these VMs wake by their agent's own hook, and a hook has no command to pin.
+              const runtime = parseWorkerRuntimeStatus(w.runtime_status);
+              const runtimeNote = runtimeGapNote(runtime, { agentEnabled: agent });
+              // Leftovers from nights nobody woke: quiet, not a fault, but they inflate every count that includes them.
+              const staleNote = staleInboxNote(runtime);
               // Why agent-task is off, from the worker's own report (0.32.0+): names the one unmet requirement.
               const agentReason = agent ? null : fullAgentReason(String(w.name), w.mode == null ? null : String(w.mode), parseWorkerAgentStatus(w.agent_status));
               const repair = "On this Muse VM, verify the authorized venstudio-inbox hook first. Stop if unavailable or not approved. After the current job finishes, run as the worker account: /home/hatch/venstudio/run.sh profile --set muse-full --inbox-confirmed . Keep the existing hourly hold schedule. Check logs for an environment override. Verify signed updates and send an inbox test after the next hold. Do not change enrollment or channel.";
@@ -195,6 +199,7 @@ export default async function WorkersPage() {
                             {missing.length > 0 && <p className="break-words">Not advertised: {missing.join(", ")}</p>}
                             {webglNote && <p className="break-words text-warn" data-testid={`webgl-gap-${w.id}`}>{webglNote}</p>}
                             {runtimeNote && <p className="break-words text-warn" data-testid={`runtime-gap-${w.id}`}>{runtimeNote}</p>}
+                            {staleNote && <p className="break-words text-xs text-muted" data-testid={`runtime-stale-${w.id}`}>{staleNote}</p>}
                             {agentReason
                               ? <p className="font-medium text-warn">{agentReason}</p>
                               : <p>Check hold mode, inbox authorization and signed update approval. Test the inbox on this VM after any change.</p>}

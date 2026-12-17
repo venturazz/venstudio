@@ -64,6 +64,13 @@ const schema = z.object({
       mode: z.enum(["hold", "tick", "daemon"]),
       scheduler: z.enum(["systemd", "cron", "none"]),
       agentWake: z.boolean(),
+      // Worker 0.41.0+: which wake this machine actually has. A Muse VM wakes by its agent's own hook and has no shell
+      // command to pin, so `agentWake: false` there means "no command", not "nothing wakes it".
+      wakeMechanism: z.enum(["muse-hook", "command", "none"]).optional(),
+      hookId: z.string().max(80).nullable().optional(),
+      hookEnabled: z.boolean().optional(),
+      lastHookPoll: z.string().max(40).nullable().optional(),
+      staleInboxTasks: z.number().int().min(0).max(100_000).optional(),
       wakeLastAt: z.string().max(40).nullable(),
       wakeLastError: z.string().max(300).nullable(),
       waiting: z.number().int().min(0).max(10_000),

@@ -4,11 +4,19 @@
 # It also pins the portal's update signing key (below), so from worker 0.8.0 on the worker installs later updates by
 # itself, but only files signed by this key (docs/worker-updates.md). Running this script again stays the manual way.
 #
-#   curl -fsSL {{PORTAL_URL}}/install/install.sh | bash -s -- --code VS-XXXX-XXXX-XXXX --name "Muse 01"
+#   curl -fsSL {{PORTAL_URL}}/install/install.sh -o install.sh
+#   chmod +x install.sh
+#   ./install.sh --code-stdin --name "Muse 01"      # then paste the code at the hidden prompt
 #
 # Options:
 #   --portal URL   portal address (default: {{PORTAL_URL}})
-#   --code CODE    one-time enrollment code from the portal (only needed the first time)
+#   --code-file PATH
+#                  read the one-time enrollment code from a 0600 file and delete it once it has enrolled. The preferred
+#                  way when something else runs the install: the code is in no transcript, no shell history, no argv.
+#   --code-stdin   read the code from stdin, or from a hidden prompt when stdin is a terminal (only needed the first
+#                  time; see --code-file for scripted installs)
+#   --code CODE    one-time enrollment code on the command line. It lands in the shell history and in `ps`, so it is
+#                  kept for compatibility only
 #   --name NAME    worker name shown in the portal
 #   --mode MODE    hold (Muse hourly task, default on Muse), tick, or daemon (always-on VPS)
 #   --home DIR     install directory (default /home/hatch/venstudio on Muse, else ~/.venstudio)
@@ -76,6 +84,9 @@ UPDATE_KEY="{{UPDATE_PUBLIC_KEY}}"
 # a browser), and then the renderer's own browser is left in place.
 BROWSER_VERSION="{{BROWSER_VERSION}}"
 CODE=""
+CODE_FILE=""
+CODE_STDIN=0
+CODE_TEMP=""
 NAME="$(hostname)"
 MODE=""
 PROFILE=""
@@ -115,6 +126,8 @@ while [ $# -gt 0 ]; do
     --systemd) SYSTEMD=1; shift ;;
     --portal) PORTAL="$2"; shift 2 ;;
     --code) CODE="$2"; shift 2 ;;
+    --code-file) CODE_FILE="${2:-}"; shift 2 ;;
+    --code-stdin) CODE_STDIN=1; shift ;;
     --name) NAME="$2"; shift 2 ;;
     --profile) PROFILE="${2:-invalid}"; shift 2 ;;
     --inbox-confirmed) INBOX_CONFIRMED=1; shift ;;
@@ -123,6 +136,58 @@ while [ $# -gt 0 ]; do
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
+
+# --- the enrollment code: a one-time secret that must not land in a transcript --------------------------------
+# A pairing code unlocks exactly one worker on this portal, once, for a few minutes. Passed as --code it also lands in
+# the shell history and in `ps` for every account on the machine — and a bootstrap prompt that carries it puts it in a
+# chat log too, which is where these codes were being lost. The two ways in that do not expose it are a 0600 file
+# (--code-file, deleted once it has enrolled) and stdin (--code-stdin, or the hidden prompt). --code still works, and it
+# says what it costs.
+resolve_code() {
+  if [ -n "$CODE" ]; then
+    echo "[venstudio] --code puts the enrollment code in your shell history and in ps; prefer --code-file or --code-stdin" >&2
+    return 0
+  fi
+  if [ -n "$CODE_FILE" ]; then
+    if [ ! -f "$CODE_FILE" ]; then
+      echo "--code-file $CODE_FILE: no such file" >&2
+      exit 2
+    fi
+    _mode="$(stat -c %a "$CODE_FILE" 2>/dev/null || echo '')"
+    case "$_mode" in
+      600|400) ;;
+      *)
+        # Nothing is read from a file any account can read: the mode is the whole point of handing it over this way.
+        echo "--code-file $CODE_FILE is mode ${_mode:-unknown}: a pairing code is a secret, so chmod 600 it first" >&2
+        exit 2
+        ;;
+    esac
+    CODE="$(head -n1 "$CODE_FILE" | tr -d '[:space:]')"
+    CODE_TEMP="$CODE_FILE"
+    [ -n "$CODE" ] && return 0
+    return 1
+  fi
+  if [ "$CODE_STDIN" = 1 ]; then
+    if [ -t 0 ]; then
+      printf 'Enrollment code (input hidden): ' >&2
+      IFS= read -rs CODE || true
+      printf '\n' >&2
+    else
+      IFS= read -r CODE || true
+    fi
+    CODE="$(printf '%s' "$CODE" | tr -d '[:space:]')"
+    [ -n "$CODE" ] && return 0
+    return 1
+  fi
+  if [ -t 0 ]; then
+    printf 'Enrollment code (input hidden): ' >&2
+    IFS= read -rs CODE || true
+    printf '\n' >&2
+    CODE="$(printf '%s' "$CODE" | tr -d '[:space:]')"
+    [ -n "$CODE" ] && return 0
+  fi
+  return 1
+}
 
 if [ -d /home/hatch ]; then
   HOME_DIR="${HOME_DIR:-/home/hatch/venstudio}"
@@ -189,6 +254,13 @@ INBOX="__VENSTUDIO_HOME__/inbox"
 DRY=0
 [ "${1:-}" = "--dry-run" ] && DRY=1
 
+# Every real run leaves a timestamp, so the worker can tell the portal "the hook ran at 07:41" without starting an agent
+# or printing anything: proof of life for the wake mechanism, six bytes and no token. --dry-run writes nothing.
+if [ "$DRY" != 1 ]; then
+  mkdir -p "__VENSTUDIO_HOME__/logs" 2>/dev/null || true
+  : > "__VENSTUDIO_HOME__/logs/hook-poll" 2>/dev/null || true
+fi
+
 # --loop: standby, for the systemd unit (venstudio-inbox.service). Poll every 60 s and start the agent only when a task
 # is actually waiting, so an empty inbox costs no agent turn. The command is the owner's, pinned in app/agent-wake
 # (install.sh --agent-wake), and it receives the standing rule below on stdin — the same words --inbox-hook-dry-run
@@ -222,13 +294,15 @@ if [ "${1:-}" = "--loop" ]; then
   done
 fi
 
-# A folder is worth waking for when TASK.md is present and the work is neither finished (out/DONE) nor given up
-# (out/FAILED.json). First waiting folder wins; the rest keep waiting for their next wake.
+# A folder is worth waking for when TASK.md is present and the work is neither finished (out/DONE), given up
+# (out/FAILED.json) nor retired (out/CANCELLED — venstudio-inbox-archive.sh writes it for folders from nights nobody
+# woke, so they stop counting as work). First waiting folder wins; the rest keep waiting for their next wake.
 task=""
 for d in "$INBOX"/*/; do
   [ -f "$d/TASK.md" ] || continue
   [ -e "$d/out/DONE" ] && continue
   [ -e "$d/out/FAILED.json" ] && continue
+  [ -e "$d/out/CANCELLED" ] && continue
   task="${d%/}"
   break
 done
@@ -356,6 +430,59 @@ WATCHDOGEOF
   sed -i "s|__VENSTUDIO_HOME__|$HOME_DIR|g" "$HOME_DIR/agent-hooks/venstudio-watchdog.sh"
   chmod 0755 "$HOME_DIR/agent-hooks/venstudio-watchdog.sh"
   printf '[venstudio] watchdog: written to %s (silent while the worker is healthy; --systemd runs it)\n' "$HOME_DIR/agent-hooks/venstudio-watchdog.sh"
+  # The archive: the hook skips finished, failed and retired folders, so a folder from a night nobody woke keeps being
+  # skipped while every count that reads inbox/ calls it work. This retires them — dry run first, then --write, writing
+  # out/CANCELLED and leaving the folder where it is, because deleting someone's task is not this script's business.
+  cat > "$HOME_DIR/agent-hooks/venstudio-inbox-archive.sh" <<'ARCHIVEEOF'
+#!/usr/bin/env bash
+# venstudio-inbox-archive: retires task folders nothing will ever finish, so they stop counting as waiting work.
+# Written by install.sh --inbox-hook. Usage: venstudio-inbox-archive.sh [--hours N] [--write]
+#   (no flags)   list the folders older than 6 hours with no out/DONE, out/FAILED.json or out/CANCELLED
+#   --write      retire them: write out/CANCELLED with the age and the reason; the folder stays where it is
+#   --hours N    use N hours instead of 6
+# The hook and the worker both skip a folder that has out/CANCELLED, so one run is enough. Nothing is deleted.
+set -uo pipefail
+HOME_DIR="__VENSTUDIO_HOME__"
+HOURS=6
+WRITE=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --hours) HOURS="${2:-}"; shift 2 ;;
+    --write) WRITE=1; shift ;;
+    -h|--help) sed -n '2,9p' "$0"; exit 0 ;;
+    *) echo "unknown flag: $1 (try --help)" >&2; exit 2 ;;
+  esac
+done
+case "$HOURS" in ''|*[!0-9]*) echo "--hours wants a number of hours" >&2; exit 2 ;; esac
+INBOX="$HOME_DIR/inbox"
+n=0
+for d in "$INBOX"/*/; do
+  [ -d "$d" ] || continue
+  [ -f "$d/TASK.md" ] || continue
+  [ -e "$d/out/DONE" ] && continue
+  [ -e "$d/out/FAILED.json" ] && continue
+  [ -e "$d/out/CANCELLED" ] && continue
+  age=$(( $(date +%s) - $(stat -c %Y "$d/TASK.md" 2>/dev/null || date +%s) ))
+  [ "$age" -lt $(( HOURS * 3600 )) ] && continue
+  n=$(( n + 1 ))
+  if [ "$WRITE" = 1 ]; then
+    mkdir -p "$d/out"
+    printf '{"cancelledAt": "%s", "reason": "stale: no out/DONE or out/FAILED.json after %s hours; retired by venstudio-inbox-archive.sh"}\n' \
+      "$(date -u +%FT%TZ)" "$(( age / 3600 ))" > "$d/out/CANCELLED"
+    echo "retired $(basename "$d") ($(( age / 3600 )) h old)"
+  else
+    echo "would retire $(basename "$d") ($(( age / 3600 )) h old)"
+  fi
+done
+if [ "$n" = 0 ]; then
+  echo "nothing stale: no TASK.md older than ${HOURS} h without DONE, FAILED.json or CANCELLED"
+elif [ "$WRITE" != 1 ]; then
+  echo "dry run: $n folder(s); re-run with --write to retire them"
+fi
+ARCHIVEEOF
+  sed -i "s|__VENSTUDIO_HOME__|$HOME_DIR|g" "$HOME_DIR/agent-hooks/venstudio-inbox-archive.sh"
+  chmod 0755 "$HOME_DIR/agent-hooks/venstudio-inbox-archive.sh"
+  printf '[venstudio] archive: written to %s (dry run by default; --write retires stale inbox folders)\n' "$HOME_DIR/agent-hooks/venstudio-inbox-archive.sh"
   # --inbox-hook on its own still stops here: it writes the hook and schedules nothing, which is the consent step.
   # --systemd is the flag that schedules, so it goes on to the install below with the hook in place, because the units
   # it writes point at this file.
@@ -520,7 +647,7 @@ if [ "$CHECK_ONLY" = 1 ]; then
   if [ -f "$HOME_DIR/config.json" ]; then
     echo "  enrollment:     already enrolled (this run repairs it; no new code needed)"
   else
-    echo "  enrollment:     not enrolled (the install needs --code)"
+    echo "  enrollment:     not enrolled (the install needs a code: --code-file <0600 file>, --code-stdin, or paste it at the prompt)"
   fi
   if [ -f "$INBOX_HOOK_FILE" ]; then
     echo "  inbox hook:     present ($INBOX_HOOK_FILE)"
@@ -650,7 +777,28 @@ if [ "$(id -u)" -eq 0 ] && [ "$STAY_ROOT" = 0 ]; then
     [ "$INBOX_CONFIRMED" = 1 ] && _args+=(--inbox-confirmed)
     [ "$SYSTEMD" = 1 ] && _args+=(--systemd)
     [ -n "$AGENT_WAKE" ] && _args+=(--agent-wake "$AGENT_WAKE" --inbox-confirmed)
-    [ -n "$CODE" ] && _args+=(--code "$CODE")
+    # The code has to survive the account hand-off: the child runs as another user and reads it there, so a code given
+    # by file or on stdin is resolved once, here, and handed over in this temp dir — otherwise --code-file would be
+    # dropped with this process and the install would fail at enrollment in a way that looks like a bad code.
+    if [ -z "$CODE" ] && { [ -n "$CODE_FILE" ] || [ "$CODE_STDIN" = 1 ]; }; then
+      if ! resolve_code; then
+        echo "no enrollment code to hand over: the install cannot enroll as $AS_USER without one" >&2
+        exit 2
+      fi
+      # The owner's file is copied below; the original is not needed and does not stay behind.
+      if [ -n "$CODE_TEMP" ] && [ "$CODE_TEMP" != "$_tmp/code" ]; then
+        rm -f "$CODE_TEMP"
+      fi
+      CODE_TEMP=""
+    fi
+    if [ -n "$CODE" ]; then
+      # Over as a file, never as argv: the re-exec runs as another account, and any process on the machine can read an
+      # argument list. The child deletes it once it has enrolled.
+      printf '%s\n' "$CODE" > "$_tmp/code"
+      chmod 600 "$_tmp/code"
+      chown "$AS_USER": "$_tmp/code" 2>/dev/null || true
+      _args+=(--code-file "$_tmp/code")
+    fi
     [ "$WITH_REMOTION" = 1 ] && _args+=(--with-remotion)
     [ "$NO_PROVISION" = 1 ] && _args+=(--no-provision)
     [ -n "$CHROMIUM_PATH" ] && _args+=(--chromium "$CHROMIUM_PATH")
@@ -950,11 +1098,35 @@ chmod 700 "$HOME_DIR/run.sh"
 if [ -f "$HOME_DIR/config.json" ]; then
   say "already enrolled; kept existing config"
 elif [ -n "$CODE" ]; then
-  VENSTUDIO_HOME="$HOME_DIR" FFMPEG_PATH="$FFMPEG_BIN" NODE_USE_ENV_PROXY=1 \
-    "$NODE_BIN" --no-warnings "$HOME_DIR/app/venstudio-worker.ts" enroll --portal "$PORTAL" --code "$CODE" --name "$NAME"
+  say "enrollment code: given with --code (it is in this shell's history now; --code-file or --code-stdin next time)"
+  if ! printf '%s\n' "$CODE" | VENSTUDIO_HOME="$HOME_DIR" FFMPEG_PATH="$FFMPEG_BIN" NODE_USE_ENV_PROXY=1 \
+      "$NODE_BIN" --no-warnings "$HOME_DIR/app/venstudio-worker.ts" enroll --portal "$PORTAL" --code-stdin --name "$NAME"; then
+    [ -n "$CODE_TEMP" ] && rm -f "$CODE_TEMP"
+    echo "enrollment failed: the code may be expired, already used, or for another portal" >&2
+    exit 1
+  fi
+  if [ -n "$CODE_TEMP" ]; then
+    rm -f "$CODE_TEMP"
+    say "enrollment code: spent, and removed from $CODE_TEMP"
+  fi
 else
-  echo "not enrolled yet: re-run with --code <enrollment code from the portal>" >&2
-  exit 1
+  # Nothing is enrolled yet, so this is where a code is needed — and where it is read in a way that does not echo it.
+  if ! resolve_code; then
+    echo "not enrolled and no enrollment code. From the portal's Workers page, either save the one-time code to a file" >&2
+    echo "  (chmod 600 ~/.venstudio-code) and pass --code-file ~/.venstudio-code, or run this script from a terminal with" >&2
+    echo "  --code-stdin and paste it at the hidden prompt. The installer deletes the file once it has enrolled." >&2
+    exit 1
+  fi
+  if ! printf '%s\n' "$CODE" | VENSTUDIO_HOME="$HOME_DIR" FFMPEG_PATH="$FFMPEG_BIN" NODE_USE_ENV_PROXY=1 \
+      "$NODE_BIN" --no-warnings "$HOME_DIR/app/venstudio-worker.ts" enroll --portal "$PORTAL" --code-stdin --name "$NAME"; then
+    [ -n "$CODE_TEMP" ] && rm -f "$CODE_TEMP"
+    echo "enrollment failed: the code may be expired, already used, or for another portal" >&2
+    exit 1
+  fi
+  if [ -n "$CODE_TEMP" ]; then
+    rm -f "$CODE_TEMP"
+    say "enrollment code: spent, and removed from $CODE_TEMP"
+  fi
 fi
 
 # --- update key: pinned on every run (this file's sha256 is what the owner checked) ------------------------

@@ -60,8 +60,12 @@ export async function createEnrollment(_prev: EnrollState, fd: FormData): Promis
     `curl -fsSL ${url}/install/install.sh -o install.sh`,
     `sha256sum install.sh`,
     ``,
-    `The sha256 must be ${installSha256}. If it is different, stop and tell me. ` +
-      `${code} is a one-time code from my portal, valid for ${ENROLLMENT_MINUTES} minutes; it unlocks nothing else.`,
+    `The sha256 must be ${installSha256}. If it is different, stop and tell me.`,
+    ``,
+    `The one-time code is not in this message on purpose: a code in a prompt ends up in chat logs and shell history. ` +
+      `The Workers page shows it once, valid for ${ENROLLMENT_MINUTES} minutes and good for one worker. You will not ` +
+      `need to see it: I save it to /home/hatch/.venstudio-code myself, mode 600, and the installer deletes that file ` +
+      `as soon as it has enrolled. If the file is not there when you get to the install step, stop and ask me.`,
     ``,
     `Next, check what this machine already has. This changes nothing:`,
     `bash install.sh --check${remotion}`,
@@ -72,28 +76,32 @@ export async function createEnrollment(_prev: EnrollState, fd: FormData): Promis
     ``,
     `Then install and enroll. Run it as the account that owns /home/hatch/venstudio, with no sudo — it creates no ` +
       `account and moves no ownership when it is not root:`,
-    `bash install.sh --portal ${url} --code ${code} --name "${name}" --mode hold${remotion}${full ? " --profile muse-full --inbox-confirmed" : ""}`,
+    `bash install.sh --portal ${url} --code-file /home/hatch/.venstudio-code --name "${name}" --mode hold${remotion}${full ? " --profile muse-full --inbox-confirmed" : ""}`,
     ``,
-    `Use sudo for that one command only, and install nothing from any other source.`,
+    `Install nothing from any other source, and do not print the code or ask me for it in this chat.`,
     ...(full
       ? [
           ``,
-          `The venstudio-inbox hook is used only for Muse agent tasks, not for rendering, so there is nothing to verify ` +
-            `before this install. After the worker's first scheduled hold I will check signed updates and test the inbox ` +
-            `from the portal's Workers page.`,
+          `The venstudio-inbox hook is what wakes the Muse agent for these jobs, so read its wording and show it to me ` +
+            `before it is written. It writes nothing:`,
+          `bash install.sh --inbox-hook-dry-run`,
+          ``,
+          `If I approve that wording, write it — it schedules and registers nothing — and then run the install step above:`,
+          `bash install.sh --inbox-hook`,
         ]
       : []),
     ``,
     `Then create a recurring scheduled task named "VenStudio worker" that runs every hour and does this: ` +
-      `run sudo /home/hatch/venstudio/run.sh hold in the foreground and wait for it to finish (started as root it hands off to that account itself; it stays online up to about 59 minutes, ` +
-      `then exits by itself), then read the last 5 lines of /home/hatch/venstudio/logs/worker.log. ` +
-      `Only message me if those lines contain "fatal"; "already running" is normal.`,
+      `run /home/hatch/venstudio/run.sh hold in the foreground as the account that owns the directory, and wait for it ` +
+      `to finish (it stays online up to about 59 minutes, then exits by itself), then read the last 5 lines of ` +
+      `/home/hatch/venstudio/logs/worker.log. No sudo: the worker runs as its owner, and a recurring root schedule is ` +
+      `exactly what this setup avoids. Only message me if those lines contain "fatal"; "already running" is normal.`,
     ``,
     `When done, show me the last 5 lines of /home/hatch/venstudio/logs/worker.log and confirm the scheduled task exists.`,
   ].join("\n");
   const command =
     `curl -fsSL ${url}/install/install.sh -o install.sh && sha256sum install.sh && ` +
-    `sudo bash install.sh --portal ${url} --code ${code} --name "${name}" --mode daemon${remotion}`;
+    `sudo bash install.sh --portal ${url} --code-file /home/hatch/.venstudio-code --name "${name}" --mode daemon${remotion}`;
   return { code, expiresAt: expiresAt.toISOString(), prompt, command, installSha256 };
 }
 

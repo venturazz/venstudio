@@ -4,7 +4,11 @@ import { ENV_CAPABILITY_RE, SKILL_CAPABILITY_RE, PACK_CAPABILITY_RE, parseWorker
 import { db } from "./db.ts";
 import { enrollmentCode, normalizeCode, randomToken, sha256Hex } from "../crypto/tokens.ts";
 
-export const ENROLLMENT_MINUTES = 30;
+/**
+ * How long a pairing code lives. Short on purpose: it is a one-time secret that unlocks one worker, and a code that
+ * sits valid for half a day is a code that ends up in a log somewhere. Fifteen minutes is one bootstrap.
+ */
+export const ENROLLMENT_MINUTES = 15;
 
 export interface AuthedWorker {
   id: string;

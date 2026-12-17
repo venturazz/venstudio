@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -7,7 +7,9 @@ import {
   AGENT_WAKE_MAX_ATTEMPTS,
   AGENT_WAKE_RETRY_MS,
   agentWakeCommand,
+  hookStatus,
   runtimeReport,
+  scanInbox,
   wakeAgent,
   wakeDue,
   waitingInboxCount,
@@ -102,8 +104,68 @@ test("the claim's runtime report carries the mode, the waiting count and whether
   const r = await runtimeReport(h, "hold");
   assert.equal(r.mode, "hold");
   assert.equal(r.agentWake, false);
+  assert.equal(r.wakeMechanism, "none", "no command and no hook: nothing here wakes the agent");
+  assert.equal(r.hookId, null);
   assert.equal(r.waiting, 1);
+  assert.equal(r.staleInboxTasks, 0);
   assert.ok(["systemd", "cron", "none"].includes(r.scheduler));
   await writeFile(path.join(h, "app", "agent-wake"), "true\n");
-  assert.equal((await runtimeReport(h, "hold")).agentWake, true);
+  const pinned = await runtimeReport(h, "hold");
+  assert.equal(pinned.agentWake, true);
+  assert.equal(pinned.wakeMechanism, "command");
+});
+
+test("a folder nobody touched for seven hours is an antique, not work", async () => {
+  const h = await home();
+  const mk = async (name: string, ageHours: number, extra: string | null = null) => {
+    const d = path.join(h, "inbox", name);
+    await mkdir(path.join(d, "out"), { recursive: true });
+    const task = path.join(d, "TASK.md");
+    await writeFile(task, "task");
+    const when = new Date(Date.now() - ageHours * 3600_000);
+    await utimes(task, when, when);
+    if (extra) await writeFile(path.join(d, "out", extra), "{}");
+  };
+  await mk("fresh", 0);
+  await mk("last-night", 7);
+  await mk("retired", 9, "CANCELLED");
+  await mk("done", 9, "DONE");
+  const scan = await scanInbox(h);
+  assert.equal(scan.waiting, 1, "only the fresh folder is work");
+  assert.equal(scan.stale, 1, "the untouched one is a leftover");
+  assert.equal(await waitingInboxCount(h), 1);
+});
+
+test("the hook is the wake this fleet has, and its poll marker is the proof it runs", async () => {
+  const h = await home();
+  assert.deepEqual(await hookStatus(h), { present: false, enabled: false, lastPoll: null });
+  await mkdir(path.join(h, "agent-hooks"), { recursive: true });
+  await writeFile(path.join(h, "agent-hooks", "venstudio-inbox.sh"), "#!/usr/bin/env bash\n");
+  assert.deepEqual(await hookStatus(h), { present: true, enabled: false, lastPoll: null }, "a file is not proof of a running hook");
+  await mkdir(path.join(h, "logs"), { recursive: true });
+  await writeFile(path.join(h, "logs", "hook-poll"), "");
+  const running = await hookStatus(h);
+  assert.equal(running.present, true);
+  assert.equal(running.enabled, true);
+  assert.match(String(running.lastPoll), /^\d{4}-\d{2}-\d{2}T/);
+});
+
+test("a hooked machine that also has last week's folders reports the hook, not a missing command", async () => {
+  const h = await home();
+  await mkdir(path.join(h, "agent-hooks"), { recursive: true });
+  await mkdir(path.join(h, "logs"), { recursive: true });
+  await mkdir(path.join(h, "inbox", "ancient"), { recursive: true });
+  await writeFile(path.join(h, "agent-hooks", "venstudio-inbox.sh"), "#!/usr/bin/env bash\n");
+  await writeFile(path.join(h, "logs", "hook-poll"), "");
+  const task = path.join(h, "inbox", "ancient", "TASK.md");
+  await writeFile(task, "task");
+  const old = new Date(Date.now() - 10 * 3600_000);
+  await utimes(task, old, old);
+  const r = await runtimeReport(h, "hold");
+  assert.equal(r.agentWake, false, "no shell command is pinned on these machines");
+  assert.equal(r.wakeMechanism, "muse-hook");
+  assert.equal(r.hookId, "venstudio-inbox");
+  assert.equal(r.hookEnabled, true);
+  assert.equal(r.waiting, 0, "the antique is not work");
+  assert.equal(r.staleInboxTasks, 1);
 });

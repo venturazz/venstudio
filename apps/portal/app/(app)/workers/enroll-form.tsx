@@ -12,16 +12,38 @@ export function EnrollForm({ channels }: { channels: Array<{ id: string; name: s
     return (
       <div className="space-y-4">
         <Alert tone="ok">
-          Code created. It works once and expires at {new Date(state.expiresAt!).toLocaleTimeString()}.
+          Code created. It works once, for one worker, and expires at {new Date(state.expiresAt!).toLocaleTimeString()}.
+          It is not written into the message or the command below: a code in a prompt ends up in chat logs and shell
+          history.
         </Alert>
-        <div className="rounded-lg border border-border bg-surface-2 p-3 text-center font-mono text-lg tracking-wider">
+        <div
+          data-testid="enrollment-code"
+          className="rounded-lg border border-border bg-surface-2 p-3 text-center font-mono text-lg tracking-wider"
+        >
           {state.code}
+        </div>
+        <div className="flex justify-center">
+          <CopyButton value={state.code!} label="Copy code" />
+        </div>
+        <div className="rounded-lg border border-border p-3 text-xs text-muted">
+          <p className="font-medium text-fg">Give it to the installer without typing it into a chat</p>
+          <p className="mt-1">
+            In a terminal on that machine: <code className="font-mono">bash install.sh --code-stdin …</code> and paste it
+            at the hidden prompt. Or write it to a file the install reads and deletes:
+          </p>
+          <p className="mt-1 font-mono">install -m 600 /dev/null ~/.venstudio-code</p>
+          <p className="mt-1">
+            open that file, paste the code, save — then add{" "}
+            <code className="font-mono">--code-file ~/.venstudio-code</code> to the install command. Either way the code
+            is spent once and the installer removes the file.
+          </p>
         </div>
         <div className="space-y-2">
           <p className="text-sm font-medium">For a Muse account</p>
           <p className="text-xs text-muted">
             Open the Muse account (browser profile, app or WhatsApp) and send this message as your own. It lists every
-            command, so Muse can check them before running anything. Approve the network access Muse asks for.
+            command, so Muse can check them before running anything. Approve the network access Muse asks for. It tells
+            Muse to use ~/.venstudio-code, so save the code there first.
           </p>
           <pre className="whitespace-pre-wrap break-words rounded-lg border border-border bg-surface-2 p-3 text-xs">{state.prompt}</pre>
           <CopyButton value={state.prompt!} label="Copy message" />
