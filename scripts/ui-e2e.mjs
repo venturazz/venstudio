@@ -970,6 +970,12 @@ try {
   if (spent.status !== "claimed") throw new Error(`a device code worked twice: ${JSON.stringify(spent)}`);
   await page.goto(`${APP}/workers`);
   await page.getByText("CI Paired").first().waitFor();
+  // A fixture worker is fleet-wide state: render-gate counts every worker that reports ffmpeg, and this one reports no
+  // audio-mix or caption-style, so leaving it enrolled would hold back the music bed, the ambience and the caption style
+  // for every later render in this run. That is the product's rule ("every render worker must honour the mix"), not a
+  // bug — and the pairing it was here to prove is already proved, so the fixture goes.
+  dbExec(`DELETE FROM workers WHERE id = '${claim.workerId}'`);
+  if (pairedWorkers() !== 0) throw new Error("the pairing fixture worker was not removed");
 
   step("worker updates: the owner switches the update mode on the Workers page");
   const updatesCard = page.getByTestId("worker-updates");
