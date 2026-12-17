@@ -158,7 +158,7 @@ export interface EnrollResponse {
 }
 
 /** Latest worker release. Workers older than this are shown as out of date in the portal. */
-export const WORKER_VERSION = "0.39.0";
+export const WORKER_VERSION = "0.40.0";
 
 export interface ClaimRequest {
   capabilities: Capability[];
@@ -173,6 +173,9 @@ export interface ClaimRequest {
   /** The worker's Full Agent decision and why (worker 0.32.0+): the profile file, an environment override, and the
    * effective state. Lets the portal name the exact reason `agent-task` is not advertised. */
   agentStatus?: AgentStatusReport;
+  /** What keeps this machine's agent awake (worker 0.40.0+), so "online with every capability and doing nothing" is a
+   * fact the portal can show instead of a puzzle an owner solves with `crontab -l` on each VM. */
+  runtimeStatus?: RuntimeReport;
   /** This machine's WebGL2 verdict (worker 0.34.0+): why the packs that draw with WebGL2 are withheld. The probe is the
    * one `detectCapabilities` already runs, so the report and the advertised capabilities cannot disagree. */
   webglStatus?: WebglStatusReport;
@@ -180,11 +183,13 @@ export interface ClaimRequest {
 
 /**
  * The WebGL2 verdict behind the `pack:*` capabilities that need a GPU-less Chromium to draw (worker 0.34.0+).
- * `needed` is false when no installed pack draws with WebGL2: then nothing is withheld and there is nothing to explain.
- * When `needed` and `!ready`, the portal can print `reason` and name the packs it costs.
+ * `needed` is false when this machine neither has nor is named a pack that draws with WebGL2: then nothing is withheld
+ * and there is nothing to explain. When `needed` and `!ready`, the portal can print `reason` and name the packs it
+ * costs; when `needed`, `ready` and `missing` is non-empty, the pack was never installed and the installer is the
+ * repair.
  */
 export interface WebglStatusReport {
-  /** Whether an installed pack draws with WebGL2, so the probe ran at all. */
+  /** Whether this machine wants a pack that draws with WebGL2 — one is installed, or the style index names one. */
   needed: boolean;
   /** Whether the probe passed. Always true when `!needed`. */
   ready: boolean;
@@ -192,6 +197,28 @@ export interface WebglStatusReport {
   reason: string | null;
   /** The WebGL2 packs actually installed here, whatever the verdict: what a failure costs. */
   packs: string[];
+  /** Style-index packs that draw with WebGL2 and are NOT installed here (worker 0.40.0+): what tells "withheld" apart
+   * from "never arrived". Absent from a worker older than that, which reads as "not reported". */
+  missing?: string[];
+}
+
+/**
+ * What keeps this worker's agent awake (worker 0.40.0+). A worker can be online with every capability and still do
+ * nothing, because nothing starts its agent when a job lands — five of ten workers in one batch did exactly that. This
+ * report makes the difference visible in the portal instead of in `crontab -l` on each machine.
+ */
+export interface RuntimeReport {
+  /** The mode this process runs in: hold (a timer starts it), tick, or daemon (always on). */
+  mode: WorkerMode;
+  /** What starts it: a systemd user unit, a crontab entry, or nothing this worker can see. */
+  scheduler: "systemd" | "cron" | "none";
+  /** Whether `<home>/app/agent-wake` names a command (install.sh --agent-wake) that starts the agent on a job. */
+  agentWake: boolean;
+  /** When that command last ran here, and why it last failed, or null. */
+  wakeLastAt: string | null;
+  wakeLastError: string | null;
+  /** Task folders waiting in inbox/ right now by the hook's rule: TASK.md, no out/DONE, no out/FAILED.json. */
+  waiting: number;
 }
 
 /**

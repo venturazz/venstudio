@@ -62,3 +62,46 @@ test("a browser that draws black gets the browser repair, not the library one", 
     "the no-root route has to come first",
   );
 });
+
+test("parseWorkerWebglStatus: keeps the missing packs, and their absence stays absent", () => {
+  assert.deepEqual(parseWorkerWebglStatus({ needed: true, ready: true, reason: null, packs: [], missing: ["blocky-story"] }), {
+    needed: true,
+    ready: true,
+    reason: null,
+    packs: [],
+    missing: ["blocky-story"],
+  });
+  // A worker before 0.40.0 sends no field: it must not come back as "nothing is missing".
+  assert.deepEqual(parseWorkerWebglStatus({ needed: true, ready: true, reason: null, packs: [] }), {
+    needed: true,
+    ready: true,
+    reason: null,
+    packs: [],
+  });
+  assert.deepEqual(
+    parseWorkerWebglStatus({ needed: true, ready: true, reason: null, packs: [], missing: [1, "blocky-story", "voxel-build"] })?.missing,
+    ["blocky-story", "voxel-build"],
+  );
+});
+
+test("webglGapNote: a pack the index names but the machine never installed is an install, not a library", () => {
+  const note = webglGapNote({ needed: true, ready: true, reason: null, packs: [], missing: ["blocky-story"] });
+  assert.match(note, /pack:blocky-story is named by the style index but not installed/);
+  assert.match(note, /no root needed/);
+  assert.match(note, /run\.sh selftest/);
+  assert.doesNotMatch(note, /--system-deps-only/, "the libraries are not the fault here");
+
+  const two = webglGapNote({ needed: true, ready: true, reason: null, packs: [], missing: ["blocky-story", "voxel-build"] });
+  assert.match(two, /pack:blocky-story, pack:voxel-build are named by the style index/);
+
+  // Both faults at once: the withheld story still leads, and the missing pack is named after it.
+  const both = webglGapNote({
+    needed: true,
+    ready: false,
+    reason: "WebGL2 context unavailable",
+    packs: ["voxel-build"],
+    missing: ["blocky-story"],
+  });
+  assert.match(both, /WebGL2 is unavailable on this machine/);
+  assert.match(both, /also named by the style index and not installed here/);
+});

@@ -13,8 +13,8 @@ const facade = { stage: "facade", facadeType: "research", facadeTaskCode: "MU-00
 const md = (payload: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
   agentTaskMarkdown({ jobId: ID, payload, prompt: "x", context: [], inputs: [], ...extra });
 
-test("the worker is 0.39.0", () => {
-  assert.equal(VERSION, "0.39.0");
+test("the worker is 0.40.0", () => {
+  assert.equal(VERSION, "0.40.0");
 });
 
 test("pre-approval is stated only when listed tools are present", () => {
