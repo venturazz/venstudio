@@ -186,7 +186,50 @@ export interface DevicePairTokenResponse {
 }
 
 /** Latest worker release. Workers older than this are shown as out of date in the portal. */
-export const WORKER_VERSION = "0.42.0";
+export const WORKER_VERSION = "0.43.0";
+
+/** One thing a worker proved about itself, and how (worker 0.43.0+). */
+export interface ReadinessEvidence {
+  /** What was checked, in the worker's own words, e.g. "a render this machine cannot run is refused by name". */
+  item: string;
+  /** true = proved here and now, false = the check failed, null = it could not be judged on this machine. */
+  ok: boolean | null;
+  /** The probe's own words: the error, the reason a capability is withheld, or what proved it. */
+  detail: string | null;
+}
+
+/**
+ * What a worker can prove about itself (worker 0.43.0+). Until this existed, a worker that had enrolled and was holding
+ * read as ready — even with a browser that drew black, packs that never arrived, or nothing that starts its agent. The
+ * portal shows this instead: `ready` is a claim with evidence behind it, `degraded` names what is missing, and a worker
+ * that has not reported yet is `provisioning`.
+ *
+ * `refusal` is the answer to the worst silent failure in the installer review: a browser fallback that succeeds. A
+ * machine that cannot run a job must say so by name, so the probe here asks for an engine this worker has none for and
+ * fails if anything but a named refusal comes back.
+ */
+export interface ReadinessReport {
+  /** ready = every check passed; degraded = at least one did not, and `reasons` says which. */
+  state: "ready" | "degraded";
+  at: string;
+  version: string;
+  render: {
+    /** The Chromium the worker would draw with, and where it is: a pin that moved is a different machine's problem. */
+    browser: string | null;
+    browserPath: string | null;
+    webgl: WebglStatusReport | null;
+    /** Capabilities whose probes failed or never ran here, with the probe's own reason. */
+    withheld: { capability: string; reason: string }[];
+    /** Renderer capabilities whose probe passed on this machine. */
+    proved: string[];
+  };
+  /** What starts the agent: the hook, a pinned command, or nothing this worker can see. */
+  wake: { mechanism: "muse-hook" | "command" | "none"; provedAt: string | null; detail: string | null };
+  /** A job this worker cannot run is refused by name — never quietly handed to a fallback renderer. */
+  refusal: ReadinessEvidence;
+  /** Why the state is not ready, in the order the installer would fix them. */
+  reasons: string[];
+}
 
 export interface ClaimRequest {
   capabilities: Capability[];
@@ -207,6 +250,8 @@ export interface ClaimRequest {
   /** This machine's WebGL2 verdict (worker 0.34.0+): why the packs that draw with WebGL2 are withheld. The probe is the
    * one `detectCapabilities` already runs, so the report and the advertised capabilities cannot disagree. */
   webglStatus?: WebglStatusReport;
+  /** What this worker proved about itself (worker 0.43.0+): the render evidence, the wake, and the refusal path. */
+  readiness?: ReadinessReport;
 }
 
 /**

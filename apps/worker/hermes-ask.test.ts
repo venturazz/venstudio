@@ -30,8 +30,8 @@ const TOKEN = "vsb_" + "C".repeat(43);
 const ID = "dddddddd-1111-4111-8111-000000000003";
 type After = { after: (fn: () => Promise<void> | void) => void };
 
-test("worker 0.42.0 has the ask commands", () => {
-  assert.equal(VERSION, "0.42.0");
+test("worker 0.43.0 has the ask commands", () => {
+  assert.equal(VERSION, "0.43.0");
 });
 
 test("hermes-ask: the words are the question; it is required and at most 4000 characters", () => {

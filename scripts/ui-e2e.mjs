@@ -970,6 +970,9 @@ try {
   if (spent.status !== "claimed") throw new Error(`a device code worked twice: ${JSON.stringify(spent)}`);
   await page.goto(`${APP}/workers`);
   await page.getByText("CI Paired").first().waitFor();
+  // A worker that has never reported reads as provisioning, not as ready — "enrolled and calling claim" used to be the
+  // whole story, and this machine has not claimed once.
+  await page.getByText("Readiness: provisioning: no readiness report yet").first().waitFor();
   // A fixture worker is fleet-wide state: render-gate counts every worker that reports ffmpeg, and this one reports no
   // audio-mix or caption-style, so leaving it enrolled would hold back the music bed, the ambience and the caption style
   // for every later render in this run. That is the product's rule ("every render worker must honour the mix"), not a
