@@ -4,11 +4,19 @@
 # It also pins the portal's update signing key (below), so from worker 0.8.0 on the worker installs later updates by
 # itself, but only files signed by this key (docs/worker-updates.md). Running this script again stays the manual way.
 #
-#   curl -fsSL {{PORTAL_URL}}/install/install.sh | bash -s -- --code VS-XXXX-XXXX-XXXX --name "Muse 01"
+#   curl -fsSL {{PORTAL_URL}}/install/install.sh -o install.sh
+#   chmod +x install.sh
+#   ./install.sh --code-stdin --name "Muse 01"      # then paste the code at the hidden prompt
 #
 # Options:
 #   --portal URL   portal address (default: {{PORTAL_URL}})
-#   --code CODE    one-time enrollment code from the portal (only needed the first time)
+#   --code-file PATH
+#                  read the one-time enrollment code from a 0600 file and delete it once it has enrolled. The preferred
+#                  way when something else runs the install: the code is in no transcript, no shell history, no argv.
+#   --code-stdin   read the code from stdin, or from a hidden prompt when stdin is a terminal (only needed the first
+#                  time; see --code-file for scripted installs)
+#   --code CODE    one-time enrollment code on the command line. It lands in the shell history and in `ps`, so it is
+#                  kept for compatibility only
 #   --name NAME    worker name shown in the portal
 #   --mode MODE    hold (Muse hourly task, default on Muse), tick, or daemon (always-on VPS)
 #   --home DIR     install directory (default /home/hatch/venstudio on Muse, else ~/.venstudio)
@@ -76,6 +84,9 @@ UPDATE_KEY="{{UPDATE_PUBLIC_KEY}}"
 # a browser), and then the renderer's own browser is left in place.
 BROWSER_VERSION="{{BROWSER_VERSION}}"
 CODE=""
+CODE_FILE=""
+CODE_STDIN=0
+CODE_TEMP=""
 NAME="$(hostname)"
 MODE=""
 PROFILE=""
@@ -115,6 +126,8 @@ while [ $# -gt 0 ]; do
     --systemd) SYSTEMD=1; shift ;;
     --portal) PORTAL="$2"; shift 2 ;;
     --code) CODE="$2"; shift 2 ;;
+    --code-file) CODE_FILE="${2:-}"; shift 2 ;;
+    --code-stdin) CODE_STDIN=1; shift ;;
     --name) NAME="$2"; shift 2 ;;
     --profile) PROFILE="${2:-invalid}"; shift 2 ;;
     --inbox-confirmed) INBOX_CONFIRMED=1; shift ;;
@@ -123,6 +136,58 @@ while [ $# -gt 0 ]; do
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
+
+# --- the enrollment code: a one-time secret that must not land in a transcript --------------------------------
+# A pairing code unlocks exactly one worker on this portal, once, for a few minutes. Passed as --code it also lands in
+# the shell history and in `ps` for every account on the machine — and a bootstrap prompt that carries it puts it in a
+# chat log too, which is where these codes were being lost. The two ways in that do not expose it are a 0600 file
+# (--code-file, deleted once it has enrolled) and stdin (--code-stdin, or the hidden prompt). --code still works, and it
+# says what it costs.
+resolve_code() {
+  if [ -n "$CODE" ]; then
+    echo "[venstudio] --code puts the enrollment code in your shell history and in ps; prefer --code-file or --code-stdin" >&2
+    return 0
+  fi
+  if [ -n "$CODE_FILE" ]; then
+    if [ ! -f "$CODE_FILE" ]; then
+      echo "--code-file $CODE_FILE: no such file" >&2
+      exit 2
+    fi
+    _mode="$(stat -c %a "$CODE_FILE" 2>/dev/null || echo '')"
+    case "$_mode" in
+      600|400) ;;
+      *)
+        # Nothing is read from a file any account can read: the mode is the whole point of handing it over this way.
+        echo "--code-file $CODE_FILE is mode ${_mode:-unknown}: a pairing code is a secret, so chmod 600 it first" >&2
+        exit 2
+        ;;
+    esac
+    CODE="$(head -n1 "$CODE_FILE" | tr -d '[:space:]')"
+    CODE_TEMP="$CODE_FILE"
+    [ -n "$CODE" ] && return 0
+    return 1
+  fi
+  if [ "$CODE_STDIN" = 1 ]; then
+    if [ -t 0 ]; then
+      printf 'Enrollment code (input hidden): ' >&2
+      IFS= read -rs CODE || true
+      printf '\n' >&2
+    else
+      IFS= read -r CODE || true
+    fi
+    CODE="$(printf '%s' "$CODE" | tr -d '[:space:]')"
+    [ -n "$CODE" ] && return 0
+    return 1
+  fi
+  if [ -t 0 ]; then
+    printf 'Enrollment code (input hidden): ' >&2
+    IFS= read -rs CODE || true
+    printf '\n' >&2
+    CODE="$(printf '%s' "$CODE" | tr -d '[:space:]')"
+    [ -n "$CODE" ] && return 0
+  fi
+  return 1
+}
 
 if [ -d /home/hatch ]; then
   HOME_DIR="${HOME_DIR:-/home/hatch/venstudio}"
@@ -582,7 +647,7 @@ if [ "$CHECK_ONLY" = 1 ]; then
   if [ -f "$HOME_DIR/config.json" ]; then
     echo "  enrollment:     already enrolled (this run repairs it; no new code needed)"
   else
-    echo "  enrollment:     not enrolled (the install needs --code)"
+    echo "  enrollment:     not enrolled (the install needs a code: --code-file <0600 file>, --code-stdin, or paste it at the prompt)"
   fi
   if [ -f "$INBOX_HOOK_FILE" ]; then
     echo "  inbox hook:     present ($INBOX_HOOK_FILE)"
@@ -712,7 +777,14 @@ if [ "$(id -u)" -eq 0 ] && [ "$STAY_ROOT" = 0 ]; then
     [ "$INBOX_CONFIRMED" = 1 ] && _args+=(--inbox-confirmed)
     [ "$SYSTEMD" = 1 ] && _args+=(--systemd)
     [ -n "$AGENT_WAKE" ] && _args+=(--agent-wake "$AGENT_WAKE" --inbox-confirmed)
-    [ -n "$CODE" ] && _args+=(--code "$CODE")
+    if [ -n "$CODE" ]; then
+      # Over as a file, never as argv: the re-exec runs as another account, and any process on the machine can read an
+      # argument list. The child deletes it once it has enrolled.
+      printf '%s\n' "$CODE" > "$_tmp/code"
+      chmod 600 "$_tmp/code"
+      chown "$AS_USER": "$_tmp/code" 2>/dev/null || true
+      _args+=(--code-file "$_tmp/code")
+    fi
     [ "$WITH_REMOTION" = 1 ] && _args+=(--with-remotion)
     [ "$NO_PROVISION" = 1 ] && _args+=(--no-provision)
     [ -n "$CHROMIUM_PATH" ] && _args+=(--chromium "$CHROMIUM_PATH")
@@ -1012,11 +1084,35 @@ chmod 700 "$HOME_DIR/run.sh"
 if [ -f "$HOME_DIR/config.json" ]; then
   say "already enrolled; kept existing config"
 elif [ -n "$CODE" ]; then
-  VENSTUDIO_HOME="$HOME_DIR" FFMPEG_PATH="$FFMPEG_BIN" NODE_USE_ENV_PROXY=1 \
-    "$NODE_BIN" --no-warnings "$HOME_DIR/app/venstudio-worker.ts" enroll --portal "$PORTAL" --code "$CODE" --name "$NAME"
+  say "enrollment code: given with --code (it is in this shell's history now; --code-file or --code-stdin next time)"
+  if ! printf '%s\n' "$CODE" | VENSTUDIO_HOME="$HOME_DIR" FFMPEG_PATH="$FFMPEG_BIN" NODE_USE_ENV_PROXY=1 \
+      "$NODE_BIN" --no-warnings "$HOME_DIR/app/venstudio-worker.ts" enroll --portal "$PORTAL" --code-stdin --name "$NAME"; then
+    [ -n "$CODE_TEMP" ] && rm -f "$CODE_TEMP"
+    echo "enrollment failed: the code may be expired, already used, or for another portal" >&2
+    exit 1
+  fi
+  if [ -n "$CODE_TEMP" ]; then
+    rm -f "$CODE_TEMP"
+    say "enrollment code: spent, and removed from $CODE_TEMP"
+  fi
 else
-  echo "not enrolled yet: re-run with --code <enrollment code from the portal>" >&2
-  exit 1
+  # Nothing is enrolled yet, so this is where a code is needed — and where it is read in a way that does not echo it.
+  if ! resolve_code; then
+    echo "not enrolled and no enrollment code. From the portal's Workers page, either save the one-time code to a file" >&2
+    echo "  (chmod 600 ~/.venstudio-code) and pass --code-file ~/.venstudio-code, or run this script from a terminal with" >&2
+    echo "  --code-stdin and paste it at the hidden prompt. The installer deletes the file once it has enrolled." >&2
+    exit 1
+  fi
+  if ! printf '%s\n' "$CODE" | VENSTUDIO_HOME="$HOME_DIR" FFMPEG_PATH="$FFMPEG_BIN" NODE_USE_ENV_PROXY=1 \
+      "$NODE_BIN" --no-warnings "$HOME_DIR/app/venstudio-worker.ts" enroll --portal "$PORTAL" --code-stdin --name "$NAME"; then
+    [ -n "$CODE_TEMP" ] && rm -f "$CODE_TEMP"
+    echo "enrollment failed: the code may be expired, already used, or for another portal" >&2
+    exit 1
+  fi
+  if [ -n "$CODE_TEMP" ]; then
+    rm -f "$CODE_TEMP"
+    say "enrollment code: spent, and removed from $CODE_TEMP"
+  fi
 fi
 
 # --- update key: pinned on every run (this file's sha256 is what the owner checked) ------------------------

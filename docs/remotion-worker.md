@@ -51,6 +51,29 @@ sudo bash install.sh --portal https://<portal> --mode hold --with-remotion
 No `--code`: the enrollment is kept. Without `--with-remotion` the worker updates to 0.18.0 and renders stills and
 cross-fades only.
 
+### Pairing: the code goes to the installer, never into a transcript
+
+A worker joins a portal with a one-time code from Workers → Add a worker. It is good for one worker, once, for 15
+minutes, and it is a secret — so nothing on that page writes it into the copyable message or command, because those get
+pasted into chat, tickets and shell history.
+
+Three ways to hand it over, best first:
+
+```bash
+install -m 600 /dev/null ~/.venstudio-code     # then open it, paste the code, save
+bash install.sh --portal https://<portal> --code-file ~/.venstudio-code --name "Muse 01" --mode hold --with-remotion
+# the installer deletes that file as soon as it has enrolled
+
+bash install.sh --portal https://<portal> --code-stdin --name "Muse 01"   # paste at the hidden prompt (a terminal)
+
+bash install.sh --portal https://<portal> --code VS-XXXX-XXXX-XXXX        # works, and says what it costs: history + ps
+```
+
+`--code-file` is the one to use when something else runs the install — a Muse agent, a provisioning script. It is the
+only form that survives the installer's own root hand-off without the code appearing in an argument list, and a file
+anyone can read is refused before it is opened. If an agent is doing the install, the owner writes the file; the agent
+is never told the code and the prompt says so.
+
 ### The account and the system libraries
 
 `install.sh` is meant to be **started as root and finished as an ordinary account**, and does that by itself:

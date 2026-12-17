@@ -11603,7 +11603,7 @@ export function parseArgs(argv: string[]) {
 
 const HELP = `venstudio-worker ${VERSION}
 Usage:
-  node venstudio-worker.ts enroll --portal <url> --code <code> [--name <name>]
+  node venstudio-worker.ts enroll --portal <url> (--code-stdin | --code <code>) [--name <name>]
   node venstudio-worker.ts tick   [--max-minutes 50]   run until the queue is empty
   node venstudio-worker.ts hold   [--max-minutes 59]   stay online for the budget (Muse hourly task)
   node venstudio-worker.ts daemon [--poll 30]
@@ -11703,14 +11703,30 @@ async function configureProfile(home: string, flags: Record<string, string>) {
   console.log(`Next hold: agent tasks ${enabled ? "on" : "off"}${override !== undefined ? " (environment override)" : ""}. Check signed skill sync and test the inbox on Workers.`);
 }
 
+/**
+ * One line from stdin, for a secret that must not appear in argv: `install.sh` pipes the pairing code in this way, so
+ * `ps` on the machine never shows it and the shell history never keeps it. Only read when the caller asked
+ * (`--code-stdin`), because a TTY would otherwise wait forever.
+ */
+async function readStdinLine(): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks).toString("utf8").split(/\r?\n/)[0].trim();
+}
+
 export async function main(argv: string[]) {
   const { command, flags } = parseArgs(argv);
   const home = flags.home ? path.resolve(flags.home) : defaultHome();
   quiet = flags.quiet === "true";
   switch (command) {
-    case "enroll":
-      if (!flags.portal || !flags.code) throw new Error("enroll needs --portal and --code");
-      return enroll({ home, portal: flags.portal, code: flags.code, name: flags.name ?? os.hostname() });
+    case "enroll": {
+      if (!flags.portal) throw new Error("enroll needs --portal");
+      // The pairing code is a one-time secret. `--code-stdin` keeps it out of the process list and the shell history;
+      // install.sh pipes it that way, and --code stays for anyone typing it by hand.
+      const code = flags.code ?? (flags["code-stdin"] === "true" ? await readStdinLine() : null);
+      if (!code) throw new Error("enroll needs the one-time code: --code-stdin (piped, recommended) or --code <code>");
+      return enroll({ home, portal: flags.portal, code, name: flags.name ?? os.hostname() });
+    }
     case "tick":
       return runMode(home, "tick", argv, Number(flags["max-minutes"] ?? 50), 30);
     case "profile":

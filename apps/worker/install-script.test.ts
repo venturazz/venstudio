@@ -177,7 +177,10 @@ test("started as root: creates the account, hands over the worker directory and 
   // the rest of the install ran as the account, with every flag carried over
   assert.match(r.actions, /runuser -u vstest -- env HOME=.* VENSTUDIO_SERVICE_USER=vstest bash .*install\.sh /);
   assert.match(r.stdout, /MARKER .*--with-remotion/);
-  assert.match(r.stdout, /MARKER .*--code C1/);
+  // The pairing code crosses the account boundary as a file, never as an argument every process can read.
+  assert.doesNotMatch(r.actions + r.stdout, /--code C1/, "a code in argv is readable by any process on the machine");
+  const handed = r.stdout.match(/--code-file (\S+)/)?.[1];
+  assert.ok(handed, "the re-exec gets --code-file");
   assert.match(r.stdout, /MARKER .*--mode tick/);
   assert.match(r.stdout, /MARKER service-user=vstest/);
   assert.match(r.stdout, new RegExp(`MARKER home=${box.home}`));
@@ -824,4 +827,52 @@ test("the hook marks every run, and the archive retires the folders nothing will
     // And the hook now walks past it to the live task.
     assert.match(spawnSync("bash", [hook], { encoding: "utf8" }).stdout, /fresh-job\/TASK\.md/);
   } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("a pairing code is read without echoing it, and a file anyone can read is refused", () => {
+  // Only resolve_code() runs here: the rest of the installer needs a portal. Its contract is what matters for pairing —
+  // a code arrives from a 0600 file or from stdin, never printed, and the file is marked for deletion.
+  const src = readFileSync(path.join(import.meta.dirname, "install.sh"), "utf8");
+  const fn = src.match(/^resolve_code\(\) \{[\s\S]*?\n\}\n/m)?.[0];
+  assert.ok(fn, "resolve_code is the one place a pairing code is read");
+  const dir = mkdtempSync(path.join(tmpdir(), "pairing-"));
+  try {
+    const run = (vars: string, stdin = "") => {
+      const script = [
+        "set -uo pipefail",
+        `CODE=""; CODE_FILE="${vars.includes("FILE=") ? vars.split("FILE=")[1] : ""}"; CODE_STDIN=${vars.includes("STDIN") ? 1 : 0}; CODE_TEMP=""`,
+        fn,
+        "if resolve_code; then printf 'OK code=%s temp=%s\\n' \"$CODE\" \"$CODE_TEMP\"; else echo NOTHING; fi",
+      ].join("\n");
+      return spawnSync("bash", ["-c", script], { encoding: "utf8", input: stdin });
+    };
+
+    // A file only the owner can read: read once, remembered as the file to delete afterwards.
+    const secret = path.join(dir, "code");
+    writeFileSync(secret, "VS-AAAA-BBBB-CCCC\n", { mode: 0o600 });
+    const ok = run(`FILE=${secret}`);
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.match(ok.stdout, /OK code=VS-AAAA-BBBB-CCCC temp=\S+code/);
+    assert.doesNotMatch(ok.stderr, /VS-AAAA/, "the code is never echoed");
+
+    // A file any account can read is refused before a byte of it is used.
+    const loose = path.join(dir, "loose");
+    writeFileSync(loose, "VS-DDDD-EEEE-FFFF\n", { mode: 0o644 });
+    const refused = run(`FILE=${loose}`);
+    assert.equal(refused.status, 2);
+    assert.match(refused.stderr, /chmod 600 it first/);
+    assert.doesNotMatch(refused.stdout, /VS-DDDD/);
+
+    // A missing file is named, not guessed at.
+    assert.match(run(`FILE=${path.join(dir, "nope")}`).stderr, /no such file/);
+
+    // Piped on stdin (no TTY): the way a script hands it over.
+    const piped = run("STDIN", "VS-GGGG-HHHH-IIII\n");
+    assert.equal(piped.status, 0, piped.stderr);
+    assert.match(piped.stdout, /OK code=VS-GGGG-HHHH-IIII/);
+    assert.equal(piped.stderr.trim(), "", "nothing is printed while a code is being read");
+
+    // Nothing given and no terminal: the caller has to be told what to do.
+    assert.match(run("").stdout, /NOTHING/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
