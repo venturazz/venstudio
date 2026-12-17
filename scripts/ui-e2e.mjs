@@ -909,6 +909,56 @@ try {
   await page.goto(`${APP}/workers`);
   await page.getByText("CI Worker").first().waitFor();
 
+  step("pair a worker by device approval: the machine asks, the owner approves, and the token arrives on its own");
+  // The request a machine with no token makes — the one a Muse VM makes, because the owner has a chat window there and
+  // not a terminal. Nothing secret crosses either: the device code stays with this process, the code below is typable.
+  const pairStart = (await (
+    await fetch(`${APP}/api/worker/pair/start`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "CI Paired", host: "muse", version: "0.42.0" }),
+    })
+  ).json());
+  if (!/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(pairStart.userCode ?? "")) throw new Error(`no user code: ${JSON.stringify(pairStart)}`);
+  if (pairStart.verifyUrl !== `${APP}/pair?c=${pairStart.userCode}`) throw new Error(`verify url: ${pairStart.verifyUrl}`);
+  const pairedWorkers = () => Number(dbValue("SELECT count(*) FROM workers WHERE name = 'CI Paired'"));
+  if (pairedWorkers() !== 0) throw new Error("a pairing request created a worker before anyone approved it");
+
+  // The link is safe in a chat: following it approves nothing. Telegram and WhatsApp fetch links for previews, so a
+  // link that paired on GET would be spent by a preview bot — this is that fetch, and it must leave the worker absent.
+  await fetch(pairStart.verifyUrl).then((r) => r.text());
+  if (pairedWorkers() !== 0) throw new Error("fetching the approval link paired a worker");
+
+  // The owner approves, signed in, seeing what is asking.
+  await page.goto(pairStart.verifyUrl);
+  await page.getByRole("button", { name: "Approve" }).click();
+  await page.getByText(/Approved CI Paired/).waitFor();
+  await shot("05a-pair-desktop");
+
+  // The machine collects its token, exactly once, and the token is a real worker token.
+  const claim = (await (
+    await fetch(`${APP}/api/worker/pair/token`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ deviceCode: pairStart.deviceCode, capabilities: ["echo", "ffmpeg"] }),
+    })
+  ).json());
+  if (claim.status !== "paired" || !claim.token || !claim.workerId) throw new Error(`claim: ${JSON.stringify(claim)}`);
+  const update = await fetch(`${APP}/api/worker/update`, { headers: { authorization: `Bearer ${claim.token}` } });
+  if (!update.ok) throw new Error(`the paired worker's token was refused: HTTP ${update.status}`);
+  if (pairedWorkers() !== 1) throw new Error("the approved pairing did not create exactly one worker");
+
+  const spent = (await (
+    await fetch(`${APP}/api/worker/pair/token`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ deviceCode: pairStart.deviceCode }),
+    })
+  ).json());
+  if (spent.status !== "claimed") throw new Error(`a device code worked twice: ${JSON.stringify(spent)}`);
+  await page.goto(`${APP}/workers`);
+  await page.getByText("CI Paired").first().waitFor();
+
   step("worker updates: the owner switches the update mode on the Workers page");
   const updatesCard = page.getByTestId("worker-updates");
   const modeNow = updatesCard.getByTestId("update-mode-current");
