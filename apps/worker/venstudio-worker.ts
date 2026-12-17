@@ -40,6 +40,7 @@ import type {
   ClaimResponse,
   EnrollResponse,
   HeartbeatResponse,
+  RuntimeReport,
   UpdateCheckResponse,
   UpdateInfoResponse,
   UpdateManifest,
@@ -50,7 +51,7 @@ import type {
 } from "../../packages/protocol/src/index.ts";
 import type { TemplateProps } from "../render-remotion/src/props.ts";
 
-export const VERSION = "0.39.0";
+export const VERSION = "0.40.0";
 
 /**
  * The operator's VENSTUDIO_AGENT_TASKS as this process inherited it, before the Full Agent profile below can set it to
@@ -9493,6 +9494,12 @@ async function agentTaskHandler(ctx: JobContext): Promise<Record<string, unknown
   log(`agent-task ${ctx.job.id}: wrote ${path.join(dir, "TASK.md")}`);
   await report(0.05, `TASK.md written (${context.length} context file${context.length === 1 ? "" : "s"}, ${written.length} input${written.length === 1 ? "" : "s"}); waiting for the Muse agent to create out/DONE`);
 
+  // Something is waiting *now*, so start the agent instead of hoping a timer coincides with this claim. The command is
+  // the owner's (`install.sh --agent-wake`), it runs detached so this hold keeps holding, and a failure is logged and
+  // retried in the wait loop below — never silently swallowed.
+  const woke = await wakeAgent({ home, taskDir: dir });
+  log(woke.ok ? `agent-task ${ctx.job.id}: started the agent (${AGENT_WAKE_FILE})` : `agent-task ${ctx.job.id}: no wake: ${woke.reason}`);
+
   // A task that renders on this machine may take hours, like a Hermes project render; every other task waits at most
   // 50 min. What counts as rendering is in agentTaskBudget.
   const { timeoutSec, rendersHere } = agentTaskBudget({ timeoutSec: p.timeoutSec, stage: p.stage, produce, still: p.stillOperation !== undefined, capability: ctx.job.capability });
@@ -9517,6 +9524,10 @@ async function agentTaskHandler(ctx: JobContext): Promise<Record<string, unknown
         await report(r.fraction, r.message);
       }
     }
+    // Nothing after the last wake? Try again, bounded (three tries, five minutes apart): a wake command that cannot
+    // start the agent must not be re-run on every poll, and a task that is being worked must not spawn a second agent.
+    const again = await wakeAgent({ home, taskDir: dir });
+    if (again.ok) log(`agent-task ${ctx.job.id}: woke the agent again, no out/DONE yet`);
     if (Date.now() > deadline) {
       throw new NonRetryableError(
         `The Muse agent did not create out/DONE within ${timeoutSec >= 120 ? `${Math.round(timeoutSec / 60)} min` : `${timeoutSec} s`}. ` +
@@ -10527,6 +10538,157 @@ async function writeProvisionState(home: string, state: ProvisionState): Promise
   await writeFile(path.join(home, "app", "provision-state.json"), `${JSON.stringify(state, null, 2)}\n`);
 }
 
+/** `<home>/app/agent-wake`: the command install.sh --agent-wake pinned, which starts the owner's Muse agent. */
+export const AGENT_WAKE_FILE = "agent-wake";
+
+/** The pinned wake command, or null when this machine has none — then nothing here starts the agent. */
+export async function agentWakeCommand(home: string): Promise<string | null> {
+  try {
+    const raw = await readFile(path.join(home, "app", AGENT_WAKE_FILE), "utf8");
+    const line = raw.split(/\r?\n/).map((l) => l.trim()).find((l) => l.length > 0 && !l.startsWith("#"));
+    return line ? line.slice(0, 500) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** `<home>/app/agent-wake-state.json`: how often this machine has started the agent for a waiting task. */
+interface WakeState {
+  attempts: number;
+  lastAt: string | null;
+  lastError: string | null;
+}
+
+export const AGENT_WAKE_MAX_ATTEMPTS = 3;
+export const AGENT_WAKE_RETRY_MS = 5 * 60_000;
+
+/** Pure: is another wake worth trying now? Not within five minutes of the last one, and not after three. */
+export function wakeDue(state: WakeState, now: number): boolean {
+  if (state.attempts >= AGENT_WAKE_MAX_ATTEMPTS) return false;
+  const last = state.lastAt ? Date.parse(state.lastAt) : NaN;
+  if (!Number.isFinite(last)) return true;
+  return now - last >= AGENT_WAKE_RETRY_MS;
+}
+
+async function readWakeState(home: string): Promise<WakeState> {
+  try {
+    const raw = JSON.parse(await readFile(path.join(home, "app", "agent-wake-state.json"), "utf8")) as Partial<WakeState>;
+    return {
+      attempts: Number.isFinite(raw.attempts) ? Number(raw.attempts) : 0,
+      lastAt: typeof raw.lastAt === "string" ? raw.lastAt : null,
+      lastError: typeof raw.lastError === "string" ? raw.lastError : null,
+    };
+  } catch {
+    return { attempts: 0, lastAt: null, lastError: null };
+  }
+}
+
+async function writeWakeState(home: string, state: WakeState): Promise<void> {
+  await writeFile(path.join(home, "app", "agent-wake-state.json"), `${JSON.stringify(state, null, 2)}\n`);
+}
+
+/**
+ * Starts the agent for a task folder that is waiting, with the command this machine pinned
+ * (`install.sh --agent-wake`), and records that it did. Detached, because the hold keeps holding while the agent
+ * works; bounded to three tries five minutes apart, so a wrong command cannot spawn an agent on every poll.
+ *
+ * The worker does not decide what the agent is or what it is told: the command is the owner's, and the wording the
+ * agent wakes to is the hook's, approved by the owner in the file. This is only the "something is waiting" push that
+ * removes the need for a timer to coincide with a claim.
+ */
+export async function wakeAgent(opts: {
+  home: string;
+  taskDir: string;
+  now?: number;
+  run?: (cmd: string, cwd: string, env: NodeJS.ProcessEnv) => Promise<void>;
+}): Promise<{ ok: boolean; reason?: string }> {
+  const cmd = await agentWakeCommand(opts.home);
+  if (!cmd) return { ok: false, reason: "no agent-wake command on this machine (install.sh --agent-wake)" };
+  const state = await readWakeState(opts.home);
+  const now = opts.now ?? Date.now();
+  if (!wakeDue(state, now)) {
+    return { ok: false, reason: `not due (${state.attempts} of ${AGENT_WAKE_MAX_ATTEMPTS} tried, last ${state.lastAt ?? "never"})` };
+  }
+  state.attempts += 1;
+  state.lastAt = new Date(now).toISOString();
+  const env = { ...process.env, VENSTUDIO_HOME: opts.home, VENSTUDIO_TASK_DIR: opts.taskDir };
+  try {
+    if (opts.run) {
+      await opts.run(cmd, opts.taskDir, env);
+    } else {
+      const logDir = path.join(opts.home, "logs");
+      await mkdir(logDir, { recursive: true });
+      const fh = await open(path.join(logDir, "agent-wake.log"), "a");
+      try {
+        // -lc so the command is the owner's shell line, exactly as it would be typed; it outlives this process.
+        const child = spawn("bash", ["-lc", cmd], { cwd: opts.taskDir, detached: true, stdio: ["ignore", fh.fd, fh.fd], env });
+        child.unref();
+      } finally {
+        await fh.close();
+      }
+    }
+    state.lastError = null;
+    await writeWakeState(opts.home, state);
+    return { ok: true };
+  } catch (err) {
+    state.lastError = (err as Error).message.slice(0, 300);
+    await writeWakeState(opts.home, state);
+    return { ok: false, reason: `the wake command failed: ${state.lastError}` };
+  }
+}
+
+/** Task folders waiting in inbox/ by the hook's own rule: TASK.md present, no out/DONE, no out/FAILED.json. */
+export async function waitingInboxCount(home: string): Promise<number> {
+  let names: string[];
+  try {
+    names = await readdir(path.join(home, "inbox"));
+  } catch {
+    return 0;
+  }
+  let n = 0;
+  for (const name of names) {
+    const dir = path.join(home, "inbox", name);
+    if (!existsSync(path.join(dir, "TASK.md"))) continue;
+    if (existsSync(path.join(dir, "out", "DONE"))) continue;
+    if (existsSync(path.join(dir, "out", AGENT_FAILED_FILE))) continue;
+    n += 1;
+  }
+  return n;
+}
+
+/** What starts this worker: a systemd user unit, a crontab entry, or nothing this worker can see. Memoised per process. */
+async function detectScheduler(home: string): Promise<RuntimeReport["scheduler"]> {
+  if (existsSync(path.join(os.homedir(), ".config", "systemd", "user", "venstudio-worker.service"))) return "systemd";
+  const out = await new Promise<string>((resolve) => {
+    try {
+      const c = spawn("crontab", ["-l"], { stdio: ["ignore", "pipe", "ignore"] });
+      let text = "";
+      c.stdout?.on("data", (d: Buffer) => { text += d.toString("utf8"); });
+      c.on("error", () => resolve(""));
+      c.on("close", () => resolve(text));
+    } catch {
+      resolve("");
+    }
+  });
+  return out.includes(home) ? "cron" : "none";
+}
+
+let schedulerMemo: Promise<RuntimeReport["scheduler"]> | null = null;
+
+/** The claim's `runtimeStatus`: what would start this worker, whether a wake command exists, and what it last did. */
+export async function runtimeReport(home: string, mode: WorkerMode): Promise<RuntimeReport> {
+  schedulerMemo ??= detectScheduler(home);
+  const wake = await readWakeState(home);
+  return {
+    mode,
+    scheduler: await schedulerMemo,
+    agentWake: (await agentWakeCommand(home)) !== null,
+    wakeLastAt: wake.lastAt,
+    wakeLastError: wake.lastError,
+    waiting: await waitingInboxCount(home),
+  };
+}
+
 /**
  * Runs the portal's own installer as this account, so a worker that is missing the renderer (or an environment) fills
  * the gap without anyone typing a command: this is the same install.sh the owner would run, fetched over the enrolled
@@ -11068,6 +11230,8 @@ export async function loop(opts: {
   claimWaitSeconds?: number;
   /** The Full Agent decision made for this start; reported with every claim so the portal can name the cause. */
   agentStatus?: AgentStatusReport;
+  /** What would start this machine and whether its wake command fired; reported with every claim (worker 0.40.0+). */
+  runtimeStatus?: RuntimeReport;
   /** This machine's WebGL2 verdict; reported with every claim so the portal can say why a `pack:*` is absent. */
   webglStatus?: WebglStatusReport;
 }): Promise<{ restart: boolean; deadline: number }> {
@@ -11211,6 +11375,9 @@ export async function loop(opts: {
       const waitSeconds =
         opts.mode === "tick" ? 0 : Math.max(0, Math.min(maxWait, Math.floor(opts.mode === "hold" ? timeLeft() / 1000 : maxWait)));
       let res: ClaimResponse | null;
+      // Fresh per claim, not once per run: "waiting" changes while this run holds, and a stale count would read as a
+      // lie. `opts.runtimeStatus` is the test seam.
+      const runtime = opts.runtimeStatus ?? (await runtimeReport(opts.home, opts.mode).catch(() => undefined));
       try {
         res = await client.json<ClaimResponse>("POST", "/api/worker/claim", {
           capabilities,
@@ -11220,6 +11387,7 @@ export async function loop(opts: {
           waitSeconds,
           ...(environments.length > 0 ? { environments } : {}),
           ...(opts.agentStatus ? { agentStatus: opts.agentStatus } : {}),
+          ...(runtime ? { runtimeStatus: runtime } : {}),
           ...(opts.webglStatus ? { webglStatus: opts.webglStatus } : {}),
         });
       } catch (err) {
@@ -11388,7 +11556,7 @@ function ensureProxyEnv(): boolean {
 async function runMode(home: string, mode: WorkerMode, argv: string[], maxMinutes: number, pollSeconds: number): Promise<void> {
   const agent = await readAgentStatus(home, mode, INHERITED_AGENT_TASKS);
   if (agent.enabled) process.env.VENSTUDIO_AGENT_TASKS = "1";
-  const r = await loop({ home, mode, maxMinutes, pollSeconds, agentStatus: agent, webglStatus: await webglStatus(home) });
+  const r = await loop({ home, mode, maxMinutes, pollSeconds, agentStatus: agent, runtimeStatus: await runtimeReport(home, mode), webglStatus: await webglStatus(home) });
   if (!r.restart) return;
   const outcome = await superviseUpdatedWorker(home, argv, r.deadline);
   if (outcome.kind === "exited") {

@@ -94,6 +94,10 @@ SYSTEM_DEPS_ONLY=0
 NO_USER_LIBS=0
 INBOX_HOOK=0
 INBOX_HOOK_DRY=0
+# The owner's command that starts their Muse agent, pinned in app/agent-wake (--agent-wake), and the switch that writes
+# standby units for it (--systemd).
+AGENT_WAKE=""
+SYSTEMD=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --with-remotion) WITH_REMOTION=1; shift ;;
@@ -107,6 +111,8 @@ while [ $# -gt 0 ]; do
     --no-user-libs) NO_USER_LIBS=1; shift ;;
     --inbox-hook) INBOX_HOOK=1; shift ;;
     --inbox-hook-dry-run) INBOX_HOOK_DRY=1; shift ;;
+    --agent-wake) AGENT_WAKE="${2:-}"; shift 2 ;;
+    --systemd) SYSTEMD=1; shift ;;
     --portal) PORTAL="$2"; shift 2 ;;
     --code) CODE="$2"; shift 2 ;;
     --name) NAME="$2"; shift 2 ;;
@@ -155,13 +161,22 @@ case "$PROFILE" in
   *) echo "invalid --profile (use muse-full or standard)" >&2; exit 2 ;;
 esac
 case "$MODE" in tick|hold|daemon) ;; *) echo "--mode must be hold, tick or daemon" >&2; exit 2 ;; esac
+# --agent-wake hands the agent's own starting command to the worker, so a task that lands is worked without a timer
+# having to coincide with it. That is a wake, and a wake runs the wording the owner has read: no --inbox-confirmed, no
+# pin.
+if [ -n "$AGENT_WAKE" ] && [ "$INBOX_CONFIRMED" != 1 ]; then
+  echo "--agent-wake starts the owner's agent, so it needs --inbox-confirmed: read the wording the agent wakes to first" >&2
+  echo "  bash install.sh --inbox-hook-dry-run" >&2
+  echo "  bash install.sh --systemd --agent-wake '<command that starts the agent>' --inbox-confirmed" >&2
+  exit 2
+fi
 # --- the inbox hook: written on demand, printed whole on demand, and the thing --inbox-confirmed is a claim about ----
 # muse-full means the worker writes inbox/<jobId>/TASK.md for an agent to work on and upload from out/. Enabling that
 # needs a hook that is actually there, not a flag that asserts one: without it, --inbox-confirmed would confirm nothing,
 # and the owner would never have seen the wording their agent wakes to. So the hook is its own step, and writing it
 # exits: creating the hook and enrolling in one command is exactly the order the confirmation exists to prevent.
 # Nothing is scheduled or registered here; pointing the agent's timer at the file is the owner's step.
-if [ "$INBOX_HOOK" = 1 ] || [ "$INBOX_HOOK_DRY" = 1 ]; then
+if [ "$INBOX_HOOK" = 1 ] || [ "$INBOX_HOOK_DRY" = 1 ] || { [ "$SYSTEMD" = 1 ] && [ "$INBOX_CONFIRMED" = 1 ]; }; then
   hook="$(mktemp)"
   cat > "$hook" <<'HOOKEOF'
 #!/usr/bin/env bash
@@ -173,6 +188,39 @@ set -uo pipefail
 INBOX="__VENSTUDIO_HOME__/inbox"
 DRY=0
 [ "${1:-}" = "--dry-run" ] && DRY=1
+
+# --loop: standby, for the systemd unit (venstudio-inbox.service). Poll every 60 s and start the agent only when a task
+# is actually waiting, so an empty inbox costs no agent turn. The command is the owner's, pinned in app/agent-wake
+# (install.sh --agent-wake), and it receives the standing rule below on stdin — the same words --inbox-hook-dry-run
+# printed. A marker under agent-hooks/woken/ holds one wake per task for ten minutes, so the worker's own push and this
+# loop cannot start two agents for the same job; ten minutes without DONE, FAILED.json or a fresh PROGRESS.json wakes
+# it again.
+if [ "${1:-}" = "--loop" ]; then
+  WAKE_FILE="__VENSTUDIO_HOME__/app/agent-wake"
+  MARKERS="__VENSTUDIO_HOME__/agent-hooks/woken"
+  WLOG="__VENSTUDIO_HOME__/logs/agent-wake.log"
+  mkdir -p "$MARKERS" "${WLOG%/*}"
+  while :; do
+    out="$(bash "$0" 2>/dev/null || true)"
+    folder="$(printf '%s\n' "$out" | sed -n 's/^FOLDER: //p' | head -n1)"
+    if [ -n "$folder" ]; then
+      marker="$MARKERS/$(basename "$folder")"
+      due=1
+      if [ -f "$marker" ]; then
+        age=$(( $(date +%s) - $(date -r "$marker" +%s 2>/dev/null || date +%s) ))
+        [ "$age" -lt 600 ] && due=0
+      fi
+      if [ "$due" = 1 ] && [ -s "$WAKE_FILE" ]; then
+        cmd="$(head -n1 "$WAKE_FILE")"
+        if [ -n "$cmd" ]; then
+          printf '%s\n' "$out" | bash -lc "$cmd" >> "$WLOG" 2>&1 &
+          : > "$marker"
+        fi
+      fi
+    fi
+    sleep 60
+  done
+fi
 
 # A folder is worth waking for when TASK.md is present and the work is neither finished (out/DONE) nor given up
 # (out/FAILED.json). First waiting folder wins; the rest keep waiting for their next wake.
@@ -221,14 +269,100 @@ HOOKEOF
   if [ "$INBOX_HOOK_DRY" = 1 ]; then
     cat "$hook"
     printf '[venstudio] inbox hook: nothing was written; --inbox-hook writes it to %s\n' "$INBOX_HOOK_FILE"
-  else
-    mkdir -p "${INBOX_HOOK_FILE%/*}"
-    cp "$hook" "$INBOX_HOOK_FILE"
-    chmod 0755 "$INBOX_HOOK_FILE"
-    printf '[venstudio] inbox hook: written to %s (nothing scheduled or enrolled; point your agent timer at it, then re-run the install to enroll)\n' "$INBOX_HOOK_FILE"
+    rm -f "$hook"
+    exit 0
   fi
+  mkdir -p "${INBOX_HOOK_FILE%/*}" "$HOME_DIR/logs" "$HOME_DIR/app"
+  cp "$hook" "$INBOX_HOOK_FILE"
+  chmod 0755 "$INBOX_HOOK_FILE"
   rm -f "$hook"
+  printf '[venstudio] inbox hook: written to %s\n' "$INBOX_HOOK_FILE"
+  # The watchdog: silent while the worker is healthy, one bounded repair wake when it is not (no process, a log gone
+  # quiet, a task waiting too long with no progress). Writing it schedules nothing, like the hook; --systemd runs it.
+  cat > "$HOME_DIR/agent-hooks/venstudio-watchdog.sh" <<'WATCHDOGEOF'
+#!/usr/bin/env bash
+# venstudio-watchdog: silent while the worker is healthy; wakes the owner's agent only to repair it.
+# Written by install.sh --inbox-hook / --systemd. Usage: venstudio-watchdog.sh [--dry-run]
+# Costs no agent turn when there is nothing to repair: it reads the lock, the worker log and the inbox, and exits.
+set -uo pipefail
+HOME_DIR="__VENSTUDIO_HOME__"
+DRY=0
+[ "${1:-}" = "--dry-run" ] && DRY=1
+LOCK="$HOME_DIR/worker.lock"
+LOG="$HOME_DIR/logs/worker.log"
+WAKE="$HOME_DIR/app/agent-wake"
+STATE="$HOME_DIR/agent-hooks/watchdog-state.json"
+MARKERS="$HOME_DIR/agent-hooks/woken"
+WAIT_LIMIT=900
+LOG_LIMIT=900
+MAX_ATTEMPTS=3
+reason=""
+pid=""
+[ -f "$LOCK" ] && pid="$(tr -cd '0-9' < "$LOCK")"
+if [ -z "$pid" ]; then
+  reason="no worker is running (no $LOCK)"
+elif ! kill -0 "$pid" 2>/dev/null; then
+  reason="the worker lock names pid $pid, which is not running"
+else
+  if [ -f "$LOG" ]; then
+    age=$(( $(date +%s) - $(stat -c %Y "$LOG" 2>/dev/null || date +%s) ))
+    [ "$age" -gt "$LOG_LIMIT" ] && reason="the worker log has not changed for $((age / 60)) min"
+  fi
+  if [ -z "$reason" ]; then
+    for d in "$HOME_DIR"/inbox/*/; do
+      [ -f "$d/TASK.md" ] || continue
+      [ -e "$d/out/DONE" ] && continue
+      [ -e "$d/out/FAILED.json" ] && continue
+      last="$d/TASK.md"
+      [ -e "$d/out/PROGRESS.json" ] && last="$d/out/PROGRESS.json"
+      waited=$(( $(date +%s) - $(stat -c %Y "$last" 2>/dev/null || date +%s) ))
+      if [ "$waited" -gt "$WAIT_LIMIT" ]; then
+        reason="$(basename "$d") has waited $((waited / 60)) min with no progress"
+        break
+      fi
+    done
+  fi
+fi
+if [ -z "$reason" ]; then
+  [ "$DRY" = 1 ] && echo "watchdog: healthy (worker pid ${pid:-?})"
   exit 0
+fi
+if [ "$DRY" = 1 ]; then
+  echo "watchdog: would wake the agent: $reason"
+  exit 0
+fi
+mkdir -p "${HOME_DIR}/logs" "$MARKERS"
+if [ ! -s "$WAKE" ]; then
+  echo "$(date -u +%FT%TZ) watchdog: $reason — no app/agent-wake command on this machine, so nothing was started" >> "$HOME_DIR/logs/watchdog.log"
+  exit 0
+fi
+attempts=0
+[ -f "$STATE" ] && attempts="$(tr -cd '0-9' < "$STATE")"
+attempts="${attempts:-0}"
+case "$attempts" in ''|*[!0-9]*) attempts=0 ;; esac
+if [ "$attempts" -ge "$MAX_ATTEMPTS" ]; then
+  echo "$(date -u +%FT%TZ) watchdog: $reason — gave up after $attempts repair wakes; a person has to look" >> "$HOME_DIR/logs/watchdog.log"
+  exit 0
+fi
+printf '%s\n' \
+  "VenStudio watchdog. This is a repair wake, not a task: no task folder is waiting for you." \
+  "Reason: $reason" \
+  "Do: read the last lines of $HOME_DIR/logs/worker.log, start the worker once if it is not running (bash $HOME_DIR/run.sh daemon &), confirm it announces agent-task and claims again. If it fails the same way, report the exact log lines and stop; do not loop." \
+  | bash -lc "$(head -n1 "$WAKE")" >> "$HOME_DIR/logs/agent-wake.log" 2>&1 &
+attempts=$((attempts + 1))
+printf '{"attempts": %s, "lastAt": "%s"}\n' "$attempts" "$(date -u +%FT%TZ)" > "$STATE"
+echo "$(date -u +%FT%TZ) watchdog: $reason — woke the agent (attempt $attempts of $MAX_ATTEMPTS)" >> "$HOME_DIR/logs/watchdog.log"
+WATCHDOGEOF
+  sed -i "s|__VENSTUDIO_HOME__|$HOME_DIR|g" "$HOME_DIR/agent-hooks/venstudio-watchdog.sh"
+  chmod 0755 "$HOME_DIR/agent-hooks/venstudio-watchdog.sh"
+  printf '[venstudio] watchdog: written to %s (silent while the worker is healthy; --systemd runs it)\n' "$HOME_DIR/agent-hooks/venstudio-watchdog.sh"
+  # --inbox-hook on its own still stops here: it writes the hook and schedules nothing, which is the consent step.
+  # --systemd is the flag that schedules, so it goes on to the install below with the hook in place, because the units
+  # it writes point at this file.
+  if [ "$INBOX_HOOK" = 1 ] && [ "$SYSTEMD" != 1 ]; then
+    printf '[venstudio] nothing scheduled or enrolled; point your agent timer at it, then re-run the install to enroll\n'
+    exit 0
+  fi
 fi
 
 
@@ -514,6 +648,8 @@ if [ "$(id -u)" -eq 0 ] && [ "$STAY_ROOT" = 0 ]; then
     _args=(--portal "$PORTAL" --name "$NAME" --mode "$MODE" --home "$HOME_DIR")
     [ -n "$PROFILE" ] && _args+=(--profile "$PROFILE")
     [ "$INBOX_CONFIRMED" = 1 ] && _args+=(--inbox-confirmed)
+    [ "$SYSTEMD" = 1 ] && _args+=(--systemd)
+    [ -n "$AGENT_WAKE" ] && _args+=(--agent-wake "$AGENT_WAKE" --inbox-confirmed)
     [ -n "$CODE" ] && _args+=(--code "$CODE")
     [ "$WITH_REMOTION" = 1 ] && _args+=(--with-remotion)
     [ "$NO_PROVISION" = 1 ] && _args+=(--no-provision)
@@ -797,6 +933,17 @@ if [ "\$STATUS" -ne 0 ] && [ -f "\$APP/update-pending" ]; then
 fi
 exit "\$STATUS"
 EOF
+
+# The command that starts this machine's Muse agent, when the owner has one. `install.sh --agent-wake "<cmd>"` pins it in
+# app/agent-wake, where the worker reads it to wake the agent the moment a task lands, and where the inbox hook's --loop
+# reads it for standby. Self-update never touches app/agent-wake, so the pin survives it; re-running install.sh with
+# --agent-wake replaces it, and plain re-runs leave it alone.
+if [ -n "$AGENT_WAKE" ]; then
+  mkdir -p "$HOME_DIR/app"
+  printf '%s\n' "$AGENT_WAKE" > "$HOME_DIR/app/agent-wake"
+  chmod 600 "$HOME_DIR/app/agent-wake"
+  say "agent wake: pinned in $HOME_DIR/app/agent-wake"
+fi
 chmod 700 "$HOME_DIR/run.sh"
 
 # --- enroll (first time only) ---------------------------------------------------------
@@ -867,6 +1014,97 @@ if [ -n "$PROFILE" ]; then
   [ "$INBOX_CONFIRMED" = 1 ] && profile_args+=(--inbox-confirmed)
   "$NODE_BIN" --no-warnings "$HOME_DIR/app/venstudio-worker.ts" "${profile_args[@]}"
 fi
+# --- standby: what starts this worker, written as units instead of left to the owner's crontab ---------------------
+# Hybrid standby, the shape the Muse VMs run: the worker daemon stays up (claims in seconds, no hourly boundary), the
+# inbox hook polls every 60 s and starts the agent only when a task is waiting (no agent turn on an empty inbox), and a
+# watchdog every 5 minutes is silent while the worker is healthy and wakes the agent to repair it when it is not. The
+# hourly `run.sh hold` line stays the last resort: with the daemon holding worker.lock it exits immediately, so it is
+# silent while the hybrid path works.
+if [ "$SYSTEMD" = 1 ]; then
+  if [ "$(id -u)" -eq 0 ]; then
+    echo "install: --systemd writes user units for the account that runs the worker; run it as that account" >&2
+    UNIT_FAILED=1
+  else
+    UD="$HOME/.config/systemd/user"
+    mkdir -p "$UD"
+    cat > "$UD/venstudio-worker.service" <<UNIT
+[Unit]
+Description=VenStudio worker (standby: always on)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=$HOME_DIR
+ExecStart=$HOME_DIR/run.sh daemon
+# The worker's signed self-update replaces its own process and exits 0 when it hands over; a restart keeps standby
+# whole after a crash, and the delay stops a crash loop from spinning.
+Restart=always
+RestartSec=20
+KillSignal=SIGTERM
+
+[Install]
+WantedBy=default.target
+UNIT
+    WANT=(venstudio-worker.service)
+    if [ -f "$INBOX_HOOK_FILE" ]; then
+      cat > "$UD/venstudio-inbox.service" <<UNIT
+[Unit]
+Description=VenStudio inbox loop (starts the agent when a task is waiting)
+After=venstudio-worker.service
+
+[Service]
+Type=simple
+WorkingDirectory=$HOME_DIR
+ExecStart=$INBOX_HOOK_FILE --loop
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=default.target
+UNIT
+      cat > "$UD/venstudio-watchdog.service" <<UNIT
+[Unit]
+Description=VenStudio watchdog (repair wake; silent while healthy)
+
+[Service]
+Type=oneshot
+WorkingDirectory=$HOME_DIR
+ExecStart=$HOME_DIR/agent-hooks/venstudio-watchdog.sh
+UNIT
+      cat > "$UD/venstudio-watchdog.timer" <<UNIT
+[Unit]
+Description=VenStudio watchdog every 5 minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=5min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target
+UNIT
+      WANT+=(venstudio-inbox.service venstudio-watchdog.timer)
+    else
+      echo "install: no inbox hook at $INBOX_HOOK_FILE, so only the worker unit was written (add --inbox-confirmed --mode hold to get the loop and the watchdog)" >&2
+    fi
+    if command -v systemctl >/dev/null 2>&1 && systemctl --user daemon-reload >/dev/null 2>&1; then
+      if systemctl --user enable --now "${WANT[@]}" >/dev/null 2>&1; then
+        say "standby: enabled ${WANT[*]}"
+        command -v loginctl >/dev/null 2>&1 && loginctl enable-linger "$(id -un)" >/dev/null 2>&1 || true
+      else
+        echo "install: units written to $UD; enable them with:" >&2
+        echo "  systemctl --user enable --now ${WANT[*]}" >&2
+      fi
+    else
+      echo "install: units written to $UD, but there is no systemd user bus here. Either enable them where there is one," >&2
+      echo "or use these crontab lines instead:" >&2
+      echo "  0 * * * * $HOME_DIR/run.sh hold" >&2
+      echo "  */1 * * * * $INBOX_HOOK_FILE" >&2
+      echo "  */5 * * * * $HOME_DIR/agent-hooks/venstudio-watchdog.sh" >&2
+    fi
+  fi
+fi
+
 say "install complete (mode: $MODE)"
 if [ "$MODE" != "daemon" ]; then
   say "schedule this command every hour: $HOME_DIR/run.sh $MODE"
@@ -874,4 +1112,8 @@ if [ "$MODE" != "daemon" ]; then
 else
   say "start it with: nohup $HOME_DIR/run.sh daemon >/dev/null 2>&1 &   (or a systemd service)"
 fi
+if [ -f "$INBOX_HOOK_FILE" ]; then
+  say "inbox hook: $INBOX_HOOK_FILE (poll 60 s when run with --loop; --dry-run prints the standing rule)"
+fi
+[ "${UNIT_FAILED:-0}" = 0 ] || exit 1
 [ "$REMOTION_FAILED" = 0 ] || exit 1

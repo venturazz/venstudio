@@ -57,6 +57,18 @@ const schema = z.object({
       missing: z.array(z.string().max(80)).max(20).optional(),
     })
     .optional(),
+  // Worker 0.40.0+: what starts this worker and whether its agent-wake fired. Without it, a worker that is online with
+  // every capability and does nothing is indistinguishable from one that is being given no work.
+  runtimeStatus: z
+    .object({
+      mode: z.enum(["hold", "tick", "daemon"]),
+      scheduler: z.enum(["systemd", "cron", "none"]),
+      agentWake: z.boolean(),
+      wakeLastAt: z.string().max(40).nullable(),
+      wakeLastError: z.string().max(300).nullable(),
+      waiting: z.number().int().min(0).max(10_000),
+    })
+    .optional(),
 });
 
 /** Workers released before job types were sent can only run these. */
@@ -76,11 +88,14 @@ export async function POST(req: Request) {
     const agentStatus = input.agentStatus ? JSON.stringify(input.agentStatus) : null;
     // A worker before 0.34.0 sends no webglStatus: stored as NULL, so nothing is explained rather than guessed at.
     const webglStatus = input.webglStatus ? JSON.stringify(input.webglStatus) : null;
+    // A worker before 0.40.0 sends no runtimeStatus: NULL, so the page says "not reported" instead of "no scheduler".
+    const runtimeStatus = input.runtimeStatus ? JSON.stringify(input.runtimeStatus) : null;
     const sql = db();
     await sql`
       UPDATE workers SET capabilities = ${capabilities}::text[], mode = ${input.mode}, version = ${input.version},
         job_types = ${jobTypes}::text[], environments = ${environments}::text::jsonb,
         agent_status = ${agentStatus}::text::jsonb, webgl_status = ${webglStatus}::text::jsonb,
+        runtime_status = ${runtimeStatus}::text::jsonb,
         last_claim_at = now()
       WHERE id = ${worker.id}
     `;

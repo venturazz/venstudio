@@ -416,10 +416,11 @@ The portal checks context with the same rules (`contextIssues`) before it queues
 
 ## The hook (Muse side)
 
-The worker does not wake the agent. The owner's Muse agent has a first-party hook, `venstudio-inbox`, that looks in
-`/home/hatch/venstudio/inbox/` every 60 s and wakes the agent when a folder has a `TASK.md` and no `out/DONE`. Waking
-takes minutes. The worker holds the job (and its lease, through heartbeats) while it waits, up to 40 min — or up to four
-hours when the task renders (a render task, or a still capture).
+The worker does not compose the wake, and it does not decide what the agent is. Something has to start the agent: a hook
+the owner's Muse agent runs, `venstudio-inbox`, that looks in `/home/hatch/venstudio/inbox/` every 60 s and wakes the
+agent when a folder has a `TASK.md` and no `out/DONE`. Waking takes minutes. The worker holds the job (and its lease,
+through heartbeats) while it waits, up to 40 min — or up to four hours when the task renders (a render task, or a still
+capture).
 
 The hook is a claim you can check, written by the installer (worker 0.39.0): `install.sh --inbox-hook-dry-run` prints it
 whole and writes nothing, `install.sh --inbox-hook` writes it to `<home>/agent-hooks/venstudio-inbox.sh` and exits
@@ -434,6 +435,40 @@ hourly start and the next. A task claimed late in that window keeps the process 
 next start sees "already running" (`worker.lock`) and exits with code 0, which is normal. Nothing is lost at the hand
 over: a task that is still running is held by the first process through its heartbeats, and one that was not started
 waits in the queue for the next hold.
+
+### Standby: daemon, loop and watchdog (worker 0.40.0)
+
+A worker that is online with every capability and does nothing is the failure this section exists for: in one batch of
+ten tasks, five timed out at 40 minutes with `TASK.md` written and no `out/DONE`, because nothing ever woke the agent.
+Waiting for two independent clocks — the worker's claim and the agent's timer — to coincide is the cause, so the
+installer can now remove one of them.
+
+`install.sh --agent-wake "<command that starts your agent>" --inbox-confirmed` pins the owner's own starting command in
+`app/agent-wake` (mode 0600, untouched by self-update). `install.sh --systemd` then writes and enables three user units:
+`venstudio-worker.service` (`run.sh daemon`, `Restart=always`), `venstudio-inbox.service` (`venstudio-inbox.sh --loop`,
+poll 60 s) and `venstudio-watchdog.timer` (`venstudio-watchdog.sh`, every 5 min). With no systemd user bus the installer
+prints the three crontab lines instead.
+
+What each piece costs in agent turns: nothing while there is no work. The daemon polls the portal, the loop reads a
+directory, the watchdog reads a lock, a log mtime and folder mtimes. The agent runs when — and only when — a folder is
+waiting.
+
+- **Push.** When the worker writes `TASK.md` it runs `app/agent-wake` itself, detached, and again at most twice, five
+  minutes apart, while it waits (three tries, `AGENT_WAKE_MAX_ATTEMPTS`). The command is the owner's; the words the
+  agent receives are still the standing rule in the hook file. Latency: seconds.
+- **Loop.** The same command, run by `--loop` when a folder waits. Latency: 60 s at worst.
+- **One wake per task.** Both write a marker under `agent-hooks/woken/<job>`; a marker younger than ten minutes is
+  believed, so the push and the loop cannot start two agents for one job, and ten minutes without `out/DONE`,
+  `out/FAILED.json` or a fresh `out/PROGRESS.json` wakes it again.
+- **Watchdog.** Silent while the worker is healthy. It wakes the agent only when there is no `worker.lock`, the pid in
+  it is not running, the worker log has not changed for 15 min, or a waiting folder has gone 15 min without progress —
+  and gives up after three repair wakes, saying so in `logs/watchdog.log`.
+- **What the portal sees.** Every claim carries `runtimeStatus` (`mode`, `scheduler`, `agentWake`, `wakeLastAt`,
+  `wakeLastError`, `waiting`), and the Workers page prints one line when standby is broken: "nothing starts the agent
+  here", "N tasks waiting in inbox/ and no wake command", or the wake command's own error.
+
+The hourly `run.sh hold` line stays as the last resort: with the daemon holding `worker.lock` it exits immediately, so
+it is silent while the hybrid path works.
 
 ## Studio bridge, quiet tasks and acknowledged results (worker 0.22.0)
 
