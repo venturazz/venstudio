@@ -62,10 +62,20 @@ export async function createEnrollment(_prev: EnrollState, fd: FormData): Promis
     ``,
     `The sha256 must be ${installSha256}. If it is different, stop and tell me.`,
     ``,
-    `The one-time code is not in this message on purpose: a code in a prompt ends up in chat logs and shell history. ` +
-      `The Workers page shows it once, valid for ${ENROLLMENT_MINUTES} minutes and good for one worker. You will not ` +
-      `need to see it: I save it to /home/hatch/.venstudio-code myself, mode 600, and the installer deletes that file ` +
-      `as soon as it has enrolled. If the file is not there when you get to the install step, stop and ask me.`,
+    ...(p.data.host === "muse"
+      ? [
+          `Nothing secret is needed on this machine. The install step below asks the portal for a device approval: it ` +
+            `prints a link and a short code, you show them to me, and I approve them in the portal with my own session. ` +
+            `The token then arrives on the machine by itself. Neither the link nor the code is a secret, so it is safe ` +
+            `in this chat — the approval is what pairs the worker, and only I can give it.`,
+        ]
+      : [
+          `The one-time code is not in this message on purpose: a code in a prompt ends up in chat logs and shell ` +
+            `history. The Workers page shows it once, valid for ${ENROLLMENT_MINUTES} minutes and good for one worker. ` +
+            `You will not need to see it: I save it to /home/hatch/.venstudio-code myself, mode 600, and the installer ` +
+            `deletes that file as soon as it has enrolled. If the file is not there when you get to the install step, ` +
+            `stop and ask me.`,
+        ]),
     ``,
     `Next, check what this machine already has. This changes nothing:`,
     `bash install.sh --check${remotion}`,
@@ -76,9 +86,12 @@ export async function createEnrollment(_prev: EnrollState, fd: FormData): Promis
     ``,
     `Then install and enroll. Run it as the account that owns /home/hatch/venstudio, with no sudo — it creates no ` +
       `account and moves no ownership when it is not root:`,
-    `bash install.sh --portal ${url} --code-file /home/hatch/.venstudio-code --name "${name}" --mode hold${remotion}${full ? " --profile muse-full --inbox-confirmed" : ""}`,
+    `bash install.sh --portal ${url} ${p.data.host === "muse" ? "--pair" : "--code-file /home/hatch/.venstudio-code"} --name "${name}" --mode hold${remotion}${full ? " --profile muse-full --inbox-confirmed" : ""}`,
     ``,
-    `Install nothing from any other source, and do not print the code or ask me for it in this chat.`,
+    p.data.host === "muse"
+      ? `This step waits: it prints a link and a short code and then sits there until I approve it. Show me both and ` +
+        `leave it running. Install nothing from any other source, and do not paste a code into this chat — there is none.`
+      : `Install nothing from any other source, and do not print the code or ask me for it in this chat.`,
     ...(full
       ? [
           ``,
@@ -101,7 +114,7 @@ export async function createEnrollment(_prev: EnrollState, fd: FormData): Promis
   ].join("\n");
   const command =
     `curl -fsSL ${url}/install/install.sh -o install.sh && sha256sum install.sh && ` +
-    `sudo bash install.sh --portal ${url} --code-file /home/hatch/.venstudio-code --name "${name}" --mode daemon${remotion}`;
+    `sudo bash install.sh --portal ${url} --pair --name "${name}" --mode daemon${remotion}`;
   return { code, expiresAt: expiresAt.toISOString(), prompt, command, installSha256 };
 }
 

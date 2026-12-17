@@ -157,8 +157,36 @@ export interface EnrollResponse {
   token: string;
 }
 
+/**
+ * Device approval (0.42.0): pairing without a secret in a chat.
+ *
+ * The machine asks for a pairing, keeps `deviceCode` to itself (0600 `app/pair.json`, never printed), prints `userCode`
+ * and `verifyUrl`, and waits. The owner opens the link or types the code in the portal and approves; only then does
+ * `deviceCode` buy a worker token. `userCode` is not a secret — it does nothing without a signed-in owner — which is
+ * what makes it safe in a transcript.
+ */
+export interface DevicePairStartResponse {
+  /** The secret. Never printed, never in argv; the portal stores only its hash. */
+  deviceCode: string;
+  /** Not a secret: `WDJB-MJHT`. Safe to show the owner, safe in a chat log. */
+  userCode: string;
+  /** `<portal>/pair?c=WDJB-MJHT` — opens the approval page. Following it approves nothing by itself. */
+  verifyUrl: string;
+  expiresAt: string;
+  intervalSec: number;
+}
+
+/** One poll of the pairing. Everything but `paired` means the machine keeps waiting or gives up. */
+export interface DevicePairTokenResponse {
+  status: "pending" | "approved" | "denied" | "expired" | "claimed" | "paired";
+  /** Present only when `status` is `paired`, exactly once. */
+  workerId?: string;
+  token?: string;
+  name?: string;
+}
+
 /** Latest worker release. Workers older than this are shown as out of date in the portal. */
-export const WORKER_VERSION = "0.41.0";
+export const WORKER_VERSION = "0.42.0";
 
 export interface ClaimRequest {
   capabilities: Capability[];
@@ -203,7 +231,7 @@ export interface WebglStatusReport {
 }
 
 /**
- * What keeps this worker's agent awake (worker 0.40.0+, and `wakeMechanism` from 0.41.0). A worker can be online with
+ * What keeps this worker's agent awake (worker 0.40.0+, and `wakeMechanism` from 0.42.0). A worker can be online with
  * every capability and still do nothing, because nothing starts its agent when a job lands — five of ten workers in one
  * batch did exactly that. This report makes the difference visible in the portal instead of in `crontab -l` on each
  * machine.

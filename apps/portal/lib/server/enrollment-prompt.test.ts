@@ -27,3 +27,18 @@ test("a full agent reads the hook wording before it writes the hook", () => {
 test("a pairing code is short-lived", () => {
   assert.match(workers, /ENROLLMENT_MINUTES = 15/);
 });
+test("a Muse worker is paired by approval, and its prompt name no code at all", () => {
+  // The muse branch: --pair, no --code-file, and the sentence that tells the agent the step will wait.
+  assert.match(actions, /p\.data\.host === "muse" \? "--pair" : "--code-file/);
+  assert.match(actions, /Nothing secret is needed on this machine/);
+  assert.match(actions, /do not paste a code into this chat/);
+  // The code path survives for machines whose owner has the terminal.
+  assert.match(actions, /--code-file \/home\/hatch\/\.venstudio-code/);
+});
+
+test("the one-liner the page offers asks the portal for a pairing rather than carrying a code", () => {
+  const command = /const command =\s*\n([\s\S]*?);\n/.exec(actions)?.[1] ?? "";
+  assert.match(command, /--pair/);
+  assert.doesNotMatch(command, /--code/);
+  assert.doesNotMatch(command, /\$\{code\}/);
+});

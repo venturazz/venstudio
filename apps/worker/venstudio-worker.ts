@@ -38,6 +38,8 @@ import type {
   Capability,
   ClaimedJob,
   ClaimResponse,
+  DevicePairStartResponse,
+  DevicePairTokenResponse,
   EnrollResponse,
   HeartbeatResponse,
   RuntimeReport,
@@ -51,7 +53,7 @@ import type {
 } from "../../packages/protocol/src/index.ts";
 import type { TemplateProps } from "../render-remotion/src/props.ts";
 
-export const VERSION = "0.41.0";
+export const VERSION = "0.42.0";
 
 /**
  * The operator's VENSTUDIO_AGENT_TASKS as this process inherited it, before the Full Agent profile below can set it to
@@ -11567,6 +11569,93 @@ export async function enroll(opts: { home: string; portal: string; code: string;
   log(`enrolled as ${opts.name} (${res.workerId}); config saved to ${path.join(opts.home, "config.json")}`);
 }
 
+/**
+ * Device approval (0.42.0): pairing when no person can type a secret into this machine.
+ *
+ * The machine asks the portal for a pairing and keeps the device code to itself — never printed, never in argv, written
+ * 0600 into `app/pair.json` so a wait that is interrupted can be resumed. What it prints is the user code and a link,
+ * neither of which is a secret: the link opens the portal's approval page, and only a signed-in owner approving there
+ * turns the device code into a worker token. That is what makes this usable from a Muse VM, where the owner has a chat
+ * window rather than this terminal.
+ */
+export async function pairDevice(opts: {
+  home: string;
+  portal: string;
+  name: string;
+  host?: "muse" | "vps" | "local";
+  /** Test seam: the wait between polls. The portal's `intervalSec` is used when this is absent. */
+  pollMs?: number;
+}): Promise<{ workerId: string; name: string }> {
+  const base = opts.portal.replace(/\/+$/, "");
+  const cfgFile = path.join(opts.home, "config.json");
+  if (existsSync(cfgFile)) {
+    const cfg = await loadConfig(opts.home);
+    throw new Error(`this machine is already enrolled as ${cfg.name ?? cfg.workerId}; pair only a worker that is not enrolled (see: status)`);
+  }
+  const res = await fetch(`${base}/api/worker/pair/start`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ name: opts.name, host: opts.host ?? "muse", version: VERSION }),
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (!res.ok) throw new Error(`pair: the portal answered HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
+  const start = (await res.json()) as DevicePairStartResponse;
+  if (!start.deviceCode || !start.userCode) throw new Error("pair: the portal did not return a pairing");
+
+  // The three lines an agent can safely relay into a chat: a link, a short code, and how long they live.
+  const minutes = Math.max(1, Math.round((new Date(start.expiresAt).getTime() - Date.now()) / 60_000));
+  console.log(`Approve this worker: ${start.verifyUrl}`);
+  console.log(`  or open ${base}/pair and enter ${start.userCode}`);
+  console.log(`  waiting up to ${minutes} min; nothing is enrolled until an owner approves it in the portal`);
+
+  const pairingFile = path.join(opts.home, "app", "pair.json");
+  await mkdir(path.dirname(pairingFile), { recursive: true });
+  const saved = JSON.stringify({ portal: base, deviceCode: start.deviceCode, userCode: start.userCode, startedAt: new Date().toISOString() }, null, 1);
+  await writeFile(pairingFile, `${saved}\n`, { mode: 0o600 });
+  await chmod(pairingFile, 0o600).catch(() => {});
+
+  const deadline = new Date(start.expiresAt).getTime();
+  let interval = opts.pollMs ?? Math.max(2, start.intervalSec || 5) * 1000;
+  const capabilities = await detectCapabilities(opts.home).catch(() => [] as Capability[]);
+  try {
+    for (;;) {
+      if (Date.now() >= deadline) throw new Error("pair: the request expired before it was approved — run pair again for a new code");
+      await sleep(interval);
+      const poll = await fetch(`${base}/api/worker/pair/token`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ deviceCode: start.deviceCode, capabilities }),
+        signal: AbortSignal.timeout(20_000),
+      });
+      if (!poll.ok) {
+        // A portal hiccup is not a decision: back off and keep the request alive until it expires.
+        if (poll.status >= 500 || poll.status === 429) {
+          interval = Math.min(interval * 2, 30_000);
+          continue;
+        }
+        throw new Error(`pair: the portal answered HTTP ${poll.status} ${(await poll.text()).slice(0, 200)}`);
+      }
+      const t = (await poll.json()) as DevicePairTokenResponse;
+      if (t.status === "pending" || t.status === "approved") continue;
+      if (t.status === "paired" && t.token && t.workerId) {
+        const name = (t.name || opts.name).slice(0, 80);
+        await saveConfig(opts.home, { portalUrl: base, token: t.token, workerId: t.workerId, name });
+        log(`paired as ${name} (${t.workerId}); config saved to ${cfgFile}`);
+        return { workerId: t.workerId, name };
+      }
+      if (t.status === "denied") throw new Error("pair: the owner denied this pairing; no token was issued");
+      throw new Error(`pair: this request is ${t.status} — run pair again for a new code`);
+    }
+  } finally {
+    // The code is spent either way: the token was issued, or the request is finished and can never be approved. Only
+    // this pairing's own file is removed — a retry that started meanwhile owns its own.
+    const held = existsSync(pairingFile)
+      ? (JSON.parse(await readFile(pairingFile, "utf8").catch(() => "{}")) as { deviceCode?: string })
+      : null;
+    if (held?.deviceCode === start.deviceCode) await rm(pairingFile, { force: true });
+  }
+}
+
 async function status(home: string) {
   const cfg = await loadConfig(home);
   const updateKey = cfg.updateKey ? updateKeyId(cfg.updateKey) : null;
@@ -11726,6 +11815,12 @@ export async function main(argv: string[]) {
       const code = flags.code ?? (flags["code-stdin"] === "true" ? await readStdinLine() : null);
       if (!code) throw new Error("enroll needs the one-time code: --code-stdin (piped, recommended) or --code <code>");
       return enroll({ home, portal: flags.portal, code, name: flags.name ?? os.hostname() });
+    }
+    case "pair": {
+      // Device approval: the code path for machines whose owner cannot type a secret into them (Muse VMs).
+      if (!flags.portal) throw new Error("pair needs --portal");
+      const host = flags.host === "vps" || flags.host === "local" ? flags.host : "muse";
+      return pairDevice({ home, portal: flags.portal, name: flags.name ?? os.hostname(), host });
     }
     case "tick":
       return runMode(home, "tick", argv, Number(flags["max-minutes"] ?? 50), 30);
