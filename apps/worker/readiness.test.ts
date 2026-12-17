@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { readinessReport, readinessSummary } from "./venstudio-worker.ts";
 
 /**
- * Readiness (0.43.0), from the machine's side. A bare machine is the interesting case: it has nothing, and the report
+ * Readiness (0.44.0), from the machine's side. A bare machine is the interesting case: it has nothing, and the report
  * still has to be honest about that — including the one probe that proves a job it cannot run is refused by name rather
  * than quietly handed to a browser fallback.
  */
@@ -47,7 +47,7 @@ test("a machine with nothing says so, and still refuses an engine it does not ha
 test("the summary an owner reads ends with the reason it is degraded, not with a green light", async () => {
   const h = home();
   const text = readinessSummary(await readinessReport(h, "tick"));
-  assert.match(text, /^worker 0\.43\.0: degraded/m);
+  assert.match(text, /^worker 0\.44\.0: degraded/m);
   assert.match(text, /browser: none/);
   assert.match(text, /refusal: ok — refused with/);
   assert.match(text, /degraded: /);

@@ -138,16 +138,54 @@ test("a folder nobody touched for seven hours is an antique, not work", async ()
 
 test("the hook is the wake this fleet has, and its poll marker is the proof it runs", async () => {
   const h = await home();
-  assert.deepEqual(await hookStatus(h), { present: false, enabled: false, lastPoll: null });
+  assert.deepEqual(await hookStatus(h), { present: false, enabled: false, lastPoll: null, source: "none", declaredId: null });
   await mkdir(path.join(h, "agent-hooks"), { recursive: true });
   await writeFile(path.join(h, "agent-hooks", "venstudio-inbox.sh"), "#!/usr/bin/env bash\n");
-  assert.deepEqual(await hookStatus(h), { present: true, enabled: false, lastPoll: null }, "a file is not proof of a running hook");
+  assert.deepEqual(
+    await hookStatus(h),
+    { present: true, enabled: false, lastPoll: null, source: "script", declaredId: null },
+    "a file is not proof of a running hook",
+  );
   await mkdir(path.join(h, "logs"), { recursive: true });
   await writeFile(path.join(h, "logs", "hook-poll"), "");
   const running = await hookStatus(h);
   assert.equal(running.present, true);
   assert.equal(running.enabled, true);
+  assert.equal(running.source, "script");
   assert.match(String(running.lastPoll), /^\d{4}-\d{2}-\d{2}T/);
+});
+
+test("a native hook with no script is still a wake: the agent runs it, and the owner declares it", async () => {
+  // Muse_01's shape: the agent's own hook is enabled, no agent-hooks/venstudio-inbox.sh was ever written. Before the
+  // declaration the machine read as "nothing wakes this" — which is the assumption that refused its profile.
+  const h = await home();
+  assert.equal((await hookStatus(h)).source, "none");
+  await mkdir(path.join(h, "app"), { recursive: true });
+  await writeFile(path.join(h, "app", "agent-hook"), "venstudio-inbox\n");
+  const declared = await hookStatus(h);
+  assert.deepEqual(declared, { present: false, enabled: true, lastPoll: null, source: "native", declaredId: "venstudio-inbox" });
+  const r = await runtimeReport(h, "hold");
+  assert.equal(r.wakeMechanism, "muse-hook");
+  assert.equal(r.hookId, "venstudio-inbox", "the declared id, not null");
+  assert.equal(r.hookEnabled, true);
+
+  // Junk in the declaration is not a hook: it is a file that says nothing.
+  await writeFile(path.join(h, "app", "agent-hook"), "Not A Hook Id\n");
+  assert.equal((await hookStatus(h)).source, "none");
+  assert.equal((await hookStatus(h)).enabled, false);
+});
+
+test("a poll mark alone proves a hook ran, even with no script and no declaration", async () => {
+  const h = await home();
+  await mkdir(path.join(h, "logs"), { recursive: true });
+  await writeFile(path.join(h, "logs", "hook-poll"), "");
+  const st = await hookStatus(h);
+  assert.equal(st.source, "native");
+  assert.equal(st.enabled, true, "fresh mark: something ran the hook now");
+  assert.equal(st.declaredId, null);
+  const r = await runtimeReport(h, "hold");
+  assert.equal(r.wakeMechanism, "muse-hook");
+  assert.equal(r.hookId, null, "a mark does not name a hook");
 });
 
 test("a hooked machine that also has last week's folders reports the hook, not a missing command", async () => {

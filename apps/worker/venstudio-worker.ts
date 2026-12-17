@@ -55,7 +55,7 @@ import type {
 } from "../../packages/protocol/src/index.ts";
 import type { TemplateProps } from "../render-remotion/src/props.ts";
 
-export const VERSION = "0.43.0";
+export const VERSION = "0.44.0";
 
 /**
  * The operator's VENSTUDIO_AGENT_TASKS as this process inherited it, before the Full Agent profile below can set it to
@@ -10698,15 +10698,37 @@ export async function waitingInboxCount(home: string, now = Date.now()): Promise
  * the hook itself has run.
  */
 export interface HookStatus {
+  /** Our script, `agent-hooks/venstudio-inbox.sh`, is on disk. */
   present: boolean;
+  /** Something runs a hook: a fresh poll mark, a unit, a crontab line, or a declared native hook. */
   enabled: boolean;
   lastPoll: string | null;
+  /**
+   * Which hook this is. `script` = the file install.sh writes and the agent's timer runs. `native` = a hook the agent
+   * runs itself (Muse_01 has one, enabled, and no script file at all — requiring the file read that machine as "nothing
+   * wakes it"). `none` = nothing here knows of a hook.
+   */
+  source: "script" | "native" | "none";
+  /** The id a native hook was declared under, from `app/agent-hook` (`install.sh --native-hook venstudio-inbox`). */
+  declaredId: string | null;
 }
 
 /** The hook touches this on every run (never on --dry-run): proof it ran, six bytes, no output, no agent turn. */
 export const HOOK_POLL_MARKER = path.join("logs", "hook-poll");
 export const INBOX_HOOK_PATH = path.join("agent-hooks", "venstudio-inbox.sh");
+/**
+ * Owner-written declaration of a hook the agent runs itself: one line, the hook's id. It lives in `app/` beside
+ * `agent-wake`, which is the same idea for a shell command this worker can start.
+ */
+export const NATIVE_HOOK_FILE = path.join("app", "agent-hook");
 const HOOK_FRESH_MS = 3 * 60_000;
+
+/** Reads `app/agent-hook`: the id of a native hook the owner declares, or null. Junk is ignored, not guessed at. */
+export async function readDeclaredHook(home: string): Promise<string | null> {
+  const raw = await readFile(path.join(home, NATIVE_HOOK_FILE), "utf8").catch(() => "");
+  const id = raw.split(/\r?\n/)[0]?.trim() ?? "";
+  return /^[a-z0-9][a-z0-9._-]{0,63}$/.test(id) ? id : null;
+}
 
 async function crontabText(): Promise<string> {
   return new Promise<string>((resolve) => {
@@ -10726,16 +10748,23 @@ let crontabMemo: Promise<string> | null = null;
 
 export async function hookStatus(home: string, now = Date.now()): Promise<HookStatus> {
   const file = path.join(home, INBOX_HOOK_PATH);
-  if (!existsSync(file)) return { present: false, enabled: false, lastPoll: null };
+  const present = existsSync(file);
+  // The poll mark is read before the file: it is proof a hook ran, whoever runs it, and a machine with a native hook and
+  // no script has one. Requiring the file first is what read Muse_01 as "nothing wakes this machine".
   const marker = await stat(path.join(home, HOOK_POLL_MARKER)).then((s) => s.mtimeMs).catch(() => 0);
   const lastPoll = marker > 0 ? new Date(marker).toISOString() : null;
   const running = marker > 0 && now - marker <= HOOK_FRESH_MS;
+  const declaredId = await readDeclaredHook(home);
+  const source: HookStatus["source"] = present ? "script" : declaredId !== null || marker > 0 ? "native" : "none";
   const unit =
     existsSync(path.join(os.homedir(), ".config", "systemd", "user", "venstudio-inbox.service")) ||
     existsSync(path.join(os.homedir(), ".config", "systemd", "user", "venstudio-inbox.timer"));
   crontabMemo ??= crontabText();
   const cron = (await crontabMemo).includes(file);
-  return { present: true, enabled: running || unit || cron, lastPoll };
+  // A declared native hook is the owner saying "my agent's own hook runs this" — the same standing as a crontab line
+  // naming our script, and the only schedule this worker can see for a hook it does not own.
+  const declared = source === "native" && declaredId !== null;
+  return { present, enabled: running || unit || cron || declared, lastPoll, source, declaredId };
 }
 
 /** What starts this worker: a systemd user unit, a crontab entry, or nothing this worker can see. Memoised per process. */
@@ -10766,8 +10795,8 @@ export async function runtimeReport(home: string, mode: WorkerMode): Promise<Run
     mode,
     scheduler: await schedulerMemo,
     agentWake: command,
-    wakeMechanism: command ? "command" : hook.present ? "muse-hook" : "none",
-    hookId: hook.present ? "venstudio-inbox" : null,
+    wakeMechanism: command ? "command" : hook.source !== "none" ? "muse-hook" : "none",
+    hookId: hook.present ? "venstudio-inbox" : hook.declaredId,
     hookEnabled: hook.enabled,
     lastHookPoll: hook.lastPoll,
     staleInboxTasks: inbox.stale,
@@ -10838,9 +10867,16 @@ export async function readinessReport(home: string, mode: WorkerMode): Promise<R
   const takesAgentTasks = advertisedJobTypes(process.env, mode).includes("agent-task");
   if (takesAgentTasks) {
     if (mechanism === "none") {
-      reasons.push("this worker advertises agent-task but nothing starts its agent: install the inbox hook (install.sh --inbox-hook) or pin a command (--agent-wake \"<cmd>\")");
+      reasons.push("this worker advertises agent-task but nothing starts its agent: install the inbox hook (install.sh --inbox-hook) or declare the hook your agent runs (install.sh --native-hook venstudio-inbox), or pin a command (--agent-wake \"<cmd>\")");
     } else if (mechanism === "muse-hook" && !hookRuns) {
-      reasons.push("the inbox hook is installed but no schedule runs it: no fresh poll mark (logs/hook-poll), no unit, no crontab line");
+      reasons.push("the inbox hook is installed but no schedule runs it: no fresh poll mark (logs/hook-poll), no unit, no crontab line, no declared native hook");
+    }
+    // A hook that is declared or scheduled is still only a claim about waking: consent (--inbox-confirmed) is not proof
+    // either. The proof is a synthetic inbox task the portal sends: the agent must wake for it on its own, finish it,
+    // upload out/DONE, and the portal must have acked that. The portal holds that result, so it adds this reason too;
+    // saying it here keeps the installer's last line honest before any test has been sent.
+    if (mechanism !== "none" && hookRuns) {
+      reasons.push("wake is not proved yet: wake proof is a synthetic inbox task the portal sends from the Workers page (it must wake, finish, upload out/DONE, and be acked); a scheduled hook or --inbox-confirmed is not that proof");
     }
   }
 
@@ -11907,15 +11943,19 @@ async function configureProfile(home: string, flags: Record<string, string>) {
       throw new Error("Confirm the authorized venstudio-inbox hook first with --inbox-confirmed");
     // The flag is a claim about a state, so the state is checked here too: muse-full means portal jobs written to
     // inbox/<jobId>/TASK.md for an agent to work on and upload, and an agent woken by nothing is an agent whose owner
-    // never saw the wording it would act on. install.sh --inbox-hook writes the hook and exits before it will enroll,
-    // and this check keeps a direct `profile set` just as honest.
+    // never saw the wording it would act on. Either hook counts: the script install.sh writes, or the hook the agent
+    // runs itself and the owner declared (`app/agent-hook`) — Muse_01 has the second and no script at all.
+    // --inbox-confirmed says the owner read the wording; it is consent, not proof the agent wakes. The proof is a
+    // synthetic inbox task the portal sends, which the agent has to wake for, finish, upload and have acked.
     if (desired === "muse-full") {
-      const hook = path.join(home, "agent-hooks", "venstudio-inbox.sh");
+      const hook = path.join(home, INBOX_HOOK_PATH);
       const hookStat = await lstat(hook).catch(() => null);
-      if (!hookStat?.isFile())
+      const declared = await readDeclaredHook(home);
+      if (!hookStat?.isFile() && declared === null)
         throw new Error(
-          "No venstudio-inbox hook at " + hook + " (install.sh --inbox-hook writes it): muse-full without one means" +
-          " portal jobs written for an agent that was never shown the wording it wakes to",
+          "No venstudio-inbox hook at " + hook + " and no native hook declared in " + path.join(home, NATIVE_HOOK_FILE) +
+            ": run `install.sh --inbox-hook` to write the script (it changes nothing else), or `install.sh --native-hook venstudio-inbox` " +
+            "if your agent already runs its own hook for these jobs",
         );
     }
     const file = path.join(home, "agent-profile");
@@ -11926,8 +11966,23 @@ async function configureProfile(home: string, flags: Record<string, string>) {
     } finally { await rm(tmp,{recursive:true,force:true}); }
   }
   const override = process.env.VENSTUDIO_AGENT_TASKS;
-  const enabled = await agentProfileEnabled(home,"hold",override);
-  console.log(`Next hold: agent tasks ${enabled ? "on" : "off"}${override !== undefined ? " (environment override)" : ""}. Check signed skill sync and test the inbox on Workers.`);
+  const enabled = await agentProfileEnabled(home, "hold", override);
+  const profile = (await readAgentStatus(home, "hold", override)).profile;
+  console.log(`Next hold: agent tasks ${enabled ? "on" : "off"}.`);
+  if (override !== undefined) {
+    // The override wins, and a profile that says muse-full changes nothing while it is set. Saying so here is the only
+    // place an owner will read it: the schedule that sets the variable is not this process's to change.
+    console.log(
+      `  VENSTUDIO_AGENT_TASKS=${override} is set in the environment and wins over the profile${profile ? ` (${profile})` : ""}. ` +
+        `The profile is the fallback for a hold started without it; remove the variable from the schedule for it to take effect.`,
+    );
+  }
+  const hook = await hookStatus(home);
+  console.log(
+    `  hook: ${hook.source === "script" ? `script at agent-hooks/venstudio-inbox.sh` : hook.source === "native" ? `native hook declared (${hook.declaredId ?? "unnamed"})` : "none"}${hook.enabled ? "" : ", no schedule this worker can see"}; last run ${hook.lastPoll ?? "not seen"}.`,
+  );
+  // Consent is not proof. The proof is a task the portal sends and the agent has to wake for on its own.
+  console.log("  Wake is proved only by a synthetic inbox task the portal sends from the Workers page: it must wake, finish, upload out/DONE, and be acked there. --inbox-confirmed is your consent to the wording, not that proof.");
 }
 
 /**
