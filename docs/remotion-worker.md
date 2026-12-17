@@ -70,7 +70,13 @@ The evidence, all of it from probes the worker already runs:
 - **webgl** — the same verdict the advertised capabilities come from, so the report and the capability list cannot
   disagree;
 - **wake** — `muse-hook` (the agent's own inbox hook, with its last poll), `command` (a pinned agent-wake), or `none` —
-  and a worker that takes agent tasks with no wake is degraded, because that is five timed-out jobs in one batch;
+  and a worker that takes agent tasks with no wake is degraded, because that is five timed-out jobs in one batch. A hook
+  the agent runs itself counts: `install.sh --native-hook venstudio-inbox` declares it (`app/agent-hook`) without
+  writing the script, and `logs/hook-poll` is read before the script so a poll mark from any hook is proof it ran.
+  Consent is not proof: `--inbox-confirmed` only says the owner read the wording. The portal calls the wake *proved*
+  only when its own synthetic inbox task completes — the agent woke for it, finished it, uploaded `out/DONE` and the
+  portal acked it — so a worker that takes agent tasks stays degraded ("wake is not proved: no completed inbox test
+  yet") until that test has completed. The test is sent from the Workers page; an agent cannot send itself one;
 - **refusal** — the worker is asked for an engine it has none for and must refuse *by name* (`NonRetryableError` naming
   `venstudio-readiness-probe`). This is the answer to the worst silent failure in the installer review: a browser
   fallback that succeeds. A refusal that never happened is degraded, whatever else passed.

@@ -13,6 +13,7 @@ import { fullAgentReason, parseWorkerAgentStatus } from "@/lib/studio/worker-age
 import { parseWorkerWebglStatus, webglGapNote } from "@/lib/studio/worker-webgl-status.ts";
 import { parseWorkerRuntimeStatus, runtimeGapNote, staleInboxNote } from "@/lib/studio/worker-runtime.ts";
 import { readinessBadge, readinessLine } from "@/lib/studio/worker-readiness.ts";
+import { latestMuseTests } from "@/lib/server/muse-tasks.ts";
 import { isPortalEngine } from "@/lib/studio/render-engine.ts";
 import { skillCapability } from "@/lib/agent-skills.ts";
 import { servedAgentSkills, vendoredStyles } from "@/lib/server/style-packs.ts";
@@ -87,6 +88,9 @@ function ManualUpdate({ message, sha }: { message: string; sha: string }) {
 export default async function WorkersPage() {
   const user = await requireUser();
   await reapExpiredLeases();
+  // Wake is proved by the portal's own synthetic inbox test completing, and that fact lives here, not on the worker:
+  // the newest Muse test of each worker, by worker id.
+  const museTests = await latestMuseTests();
   const sql = db();
   const [workers, channels] = await Promise.all([
     sql`
@@ -150,10 +154,19 @@ export default async function WorkersPage() {
               const staleNote = staleInboxNote(runtime);
               // What this machine proved, from its own evidence (0.43.0+): the portal derives ready/degraded itself, so a
               // worker that reports "ready" with no browser, no exercised refusal or no wake is shown as degraded here.
-              const readiness = readinessBadge({ readiness: w.readiness, jobTypes: types });
+              const readiness = readinessBadge({ readiness: w.readiness, jobTypes: types, wakeTest: museTests.get(String(w.id)) ?? null });
               // Why agent-task is off, from the worker's own report (0.32.0+): names the one unmet requirement.
               const agentReason = agent ? null : fullAgentReason(String(w.name), w.mode == null ? null : String(w.mode), parseWorkerAgentStatus(w.agent_status));
-              const repair = "On this Muse VM, verify the authorized venstudio-inbox hook first. Stop if unavailable or not approved. After the current job finishes, run as the worker account: /home/hatch/venstudio/run.sh profile --set muse-full --inbox-confirmed . Keep the existing hourly hold schedule. Check logs for an environment override. Verify signed updates and send an inbox test after the next hold. Do not change enrollment or channel.";
+              const repair = [
+                "On this Muse VM, repair the worker in this order, and change nothing else: no reinstall, no re-pair, no change to enrollment or the channel.",
+                "1. Verify the hook before the profile. If your agent runs its own venstudio-inbox hook, declare it: bash install.sh --native-hook venstudio-inbox (writes app/agent-hook, nothing else). If you also want the script the worker asks for, write it: bash install.sh --inbox-hook (writes agent-hooks/venstudio-inbox.sh; it does not reinstall, re-pair or provision). Do not reinstall.",
+                "2. Do not change the profile while a hold or a job is active: wait until the current hold or job has finished.",
+                "3. As the worker account: /home/hatch/venstudio/run.sh profile --set muse-full --inbox-confirmed .",
+                "4. Check the environment override: if the schedule sets VENSTUDIO_AGENT_TASKS it wins over the profile, and the profile is only the fallback for a hold started without it. Report the value you found.",
+                "5. Check the signed update is in place and report the worker version.",
+                "6. Wake is proved only by a synthetic inbox test that the portal sends after the next hold: wait for it, do the task, upload out/DONE, and report. --inbox-confirmed is your consent to the wording, not proof the agent wakes.",
+                "7. Keep the existing hourly hold schedule.",
+              ].join(" ");
               const sum = summarizeWorker({
                 presence: p,
                 status: String(w.status),

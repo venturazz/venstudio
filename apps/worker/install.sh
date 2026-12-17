@@ -68,7 +68,19 @@
 #                  every wake it prints the standing rule and the limits, and when nothing waits it prints nothing. It
 #                  registers nothing and schedules nothing — pointing your agent's timer at the file is yours — and it
 #                  exits, so creating the hook and enrolling cannot happen in one command. muse-full refuses to enable
-#                  without the file present, which is what makes --inbox-confirmed a claim about a state.
+#                  without the file present, which is what makes --inbox-confirmed a claim about a state. On a worker
+#                  that is already enrolled it changes nothing else: no enrollment, no re-pairing, no provisioning.
+#   --native-hook ID
+#                  declare a hook your agent runs itself (e.g. venstudio-inbox) without writing the script. Writes
+#                  <home>/app/agent-hook and exits; changes nothing else (no enrollment, no re-pair, no provisioning,
+#                  no schedule). muse-full accepts it in place of the script, and the worker reports it as a native
+#                  hook instead of "nothing wakes this machine" — what Muse_01 needed, where the agent's own hook is
+#                  enabled and no venstudio-inbox.sh was ever written. The proof of wake is still a synthetic inbox
+#                  task the portal sends, not this declaration.
+#   --inbox-confirmed
+#                  the owner has read the hook wording (--inbox-hook-dry-run). Consent to the wording, not proof the
+#                  agent wakes: that is a synthetic inbox task the portal sends from the Workers page, which must
+#                  wake, finish, upload out/DONE and be acked there.
 #   --system-deps-only
 #                  install only the machine-level libraries headless Chromium needs (as root) and exit. Nothing else
 #                  is created, moved or downloaded: no account, no chown, no worker, no enrollment. It is one of two
@@ -110,6 +122,7 @@ SYSTEM_DEPS_ONLY=0
 NO_USER_LIBS=0
 INBOX_HOOK=0
 INBOX_HOOK_DRY=0
+NATIVE_HOOK=""
 # The owner's command that starts their Muse agent, pinned in app/agent-wake (--agent-wake), and the switch that writes
 # standby units for it (--systemd).
 AGENT_WAKE=""
@@ -127,6 +140,9 @@ while [ $# -gt 0 ]; do
     --no-user-libs) NO_USER_LIBS=1; shift ;;
     --inbox-hook) INBOX_HOOK=1; shift ;;
     --inbox-hook-dry-run) INBOX_HOOK_DRY=1; shift ;;
+    --native-hook)
+      [ "$#" -ge 2 ] || { echo "--native-hook needs a hook id, e.g. --native-hook venstudio-inbox" >&2; exit 2; }
+      NATIVE_HOOK="$2"; shift 2 ;;
     --agent-wake) AGENT_WAKE="${2:-}"; shift 2 ;;
     --systemd) SYSTEMD=1; shift ;;
     --portal) PORTAL="$2"; shift 2 ;;
@@ -219,17 +235,20 @@ LIBS_UNPACKED=0
 # is a claim about. Inside the worker's own directory, so removing the worker removes it, and nothing else on the
 # machine knows about it.
 INBOX_HOOK_FILE="$HOME_DIR/agent-hooks/venstudio-inbox.sh"
+# A hook the agent runs itself, declared by its id: the owner told us "my agent's own hook wakes it for these jobs".
+# Same standing as a crontab line naming our script, and the only schedule the worker can see for a hook it does not own.
+NATIVE_HOOK_FILE="$HOME_DIR/app/agent-hook"
 case "$PROFILE" in
   muse-full)
     if [ "$MODE" != hold ] || [ "$INBOX_CONFIRMED" != 1 ] || [ "$NO_PROVISION" = 1 ]; then
       echo "muse-full requires --mode hold and --inbox-confirmed, with provisioning enabled" >&2; exit 2
     fi
-    # --inbox-confirmed says a hook is authorized; the file is what makes it true. Without it the flag would enable
-    # muse-full on the strength of a word: portal jobs written to inbox/ for an agent to work on and upload, with
-    # nothing having shown the owner the wording the agent wakes to.
-    if [ ! -f "$INBOX_HOOK_FILE" ]; then
-      echo "muse-full needs the venstudio-inbox hook at $INBOX_HOOK_FILE; --inbox-confirmed confirms a hook that is not there" >&2
-      echo "read its wording first, then write it: bash install.sh --inbox-hook-dry-run ; bash install.sh --inbox-hook" >&2
+    # --inbox-confirmed says the owner read the wording about the hook; it is consent, not proof of wake. What muse-full
+    # needs in addition is a hook that exists: the script, or a native hook the owner declared (Muse_01 has the second
+    # and no script at all — requiring the file read that machine as "nothing wakes it").
+    if [ ! -f "$INBOX_HOOK_FILE" ] && [ ! -s "$NATIVE_HOOK_FILE" ]; then
+      echo "muse-full needs a hook: the venstudio-inbox script at $INBOX_HOOK_FILE, or a native hook declared with --native-hook <id>" >&2
+      echo "read the wording first, then either write the script (bash install.sh --inbox-hook) or declare yours (bash install.sh --native-hook venstudio-inbox)" >&2
       exit 2
     fi
     WITH_REMOTION=1 ;;
@@ -246,6 +265,37 @@ if [ -n "$AGENT_WAKE" ] && [ "$INBOX_CONFIRMED" != 1 ]; then
   echo "  bash install.sh --systemd --agent-wake '<command that starts the agent>' --inbox-confirmed" >&2
   exit 2
 fi
+# --- a native hook: the agent runs it, the owner says so, nothing is written but the declaration ------------------
+# Muse_01's shape: the agent's own hook (venstudio-inbox) is enabled and wakes it, and no agent-hooks/venstudio-inbox.sh
+# was ever written. The worker cannot see another program's schedule, so the owner declares it here, by id; the worker
+# then reports a native hook instead of "nothing wakes this machine", and muse-full accepts it in place of the script.
+# This changes nothing else — no enrollment, no re-pair, no provisioning, no schedule — so it is safe on a worker with a
+# hold or a job in flight. It is a declaration, not a proof: the proof stays a synthetic inbox task the portal sends.
+if [ -n "$NATIVE_HOOK" ]; then
+  # Its own step, like --inbox-hook: the hook is checked before the profile, and a declaration that rode along with an
+  # install would be a hook "verified" in the same command that depends on it. Refuse before writing anything.
+  if [ -n "$PROFILE" ] || [ "$INBOX_CONFIRMED" = 1 ] || [ "$INBOX_HOOK" = 1 ] || [ "$INBOX_HOOK_DRY" = 1 ] || [ "$SYSTEMD" = 1 ] ||
+     [ "$PAIR" = 1 ] || [ -n "$CODE" ] || [ -n "$CODE_FILE" ] || [ "$CODE_STDIN" = 1 ] || [ -n "$AGENT_WAKE" ]; then
+    echo "--native-hook declares the hook and exits: run it on its own first, then re-run the install (verify the hook before the profile)" >&2
+    exit 2
+  fi
+  case "$NATIVE_HOOK" in
+    [a-z0-9]*) ;;
+    *) echo "--native-hook: the id must start with a letter or digit (got '$NATIVE_HOOK')" >&2; exit 2 ;;
+  esac
+  case "$NATIVE_HOOK" in
+    *[!a-z0-9._-]*) echo "--native-hook: the id may only contain a-z 0-9 . _ - (got '$NATIVE_HOOK')" >&2; exit 2 ;;
+  esac
+  if [ "${#NATIVE_HOOK}" -gt 64 ]; then echo "--native-hook: the id is longer than 64 characters" >&2; exit 2; fi
+  mkdir -p "$HOME_DIR/app"
+  printf '%s\n' "$NATIVE_HOOK" > "$NATIVE_HOOK_FILE"
+  chmod 0644 "$NATIVE_HOOK_FILE"
+  printf '[venstudio] native hook declared: %s -> %s\n' "$NATIVE_HOOK" "$NATIVE_HOOK_FILE"
+  printf '[venstudio] nothing else changed: no enrollment, no re-pairing, no provisioning, no schedule\n'
+  printf '[venstudio] muse-full now accepts this instead of the script; wake is still proved only by a synthetic inbox task the portal sends\n'
+  exit 0
+fi
+
 # --- the inbox hook: written on demand, printed whole on demand, and the thing --inbox-confirmed is a claim about ----
 # muse-full means the worker writes inbox/<jobId>/TASK.md for an agent to work on and upload from out/. Enabling that
 # needs a hook that is actually there, not a flag that asserts one: without it, --inbox-confirmed would confirm nothing,
@@ -498,7 +548,11 @@ ARCHIVEEOF
   # --systemd is the flag that schedules, so it goes on to the install below with the hook in place, because the units
   # it writes point at this file.
   if [ "$INBOX_HOOK" = 1 ] && [ "$SYSTEMD" != 1 ]; then
-    printf '[venstudio] nothing scheduled or enrolled; point your agent timer at it, then re-run the install to enroll\n'
+    if [ -f "$HOME_DIR/config.json" ]; then
+      printf '[venstudio] written; this worker is already enrolled, so nothing else changed (no enrollment, no re-pairing, no provisioning)\n'
+    else
+      printf '[venstudio] nothing scheduled or enrolled; point your agent timer at it, then re-run the install to enroll\n'
+    fi
     exit 0
   fi
 fi
@@ -662,8 +716,10 @@ if [ "$CHECK_ONLY" = 1 ]; then
   fi
   if [ -f "$INBOX_HOOK_FILE" ]; then
     echo "  inbox hook:     present ($INBOX_HOOK_FILE)"
+  elif [ -s "$NATIVE_HOOK_FILE" ]; then
+    echo "  inbox hook:     native hook declared ($(head -n1 "$NATIVE_HOOK_FILE")); no script written, which muse-full accepts"
   else
-    echo "  inbox hook:     absent (muse-full needs it; --inbox-hook-dry-run prints it, --inbox-hook writes it)"
+    echo "  inbox hook:     absent (muse-full needs it; --inbox-hook-dry-run prints it, --inbox-hook writes it, --native-hook <id> declares the one your agent runs)"
   fi
   # The libraries say whether Chromium can start; only the worker can say whether it really gives this machine a WebGL2
   # context, which is what withholds blocky-story/voxel-build and cascades into muse-still. An existing install already
@@ -786,6 +842,7 @@ if [ "$(id -u)" -eq 0 ] && [ "$STAY_ROOT" = 0 ]; then
     _args=(--portal "$PORTAL" --name "$NAME" --mode "$MODE" --home "$HOME_DIR")
     [ -n "$PROFILE" ] && _args+=(--profile "$PROFILE")
     [ "$INBOX_CONFIRMED" = 1 ] && _args+=(--inbox-confirmed)
+    [ -n "$NATIVE_HOOK" ] && _args+=(--native-hook "$NATIVE_HOOK")
     [ "$PAIR" = 1 ] && _args+=(--pair)
     [ "$SYSTEMD" = 1 ] && _args+=(--systemd)
     [ -n "$AGENT_WAKE" ] && _args+=(--agent-wake "$AGENT_WAKE" --inbox-confirmed)

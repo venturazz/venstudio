@@ -424,11 +424,55 @@ capture).
 
 The hook is a claim you can check, written by the installer (worker 0.39.0): `install.sh --inbox-hook-dry-run` prints it
 whole and writes nothing, `install.sh --inbox-hook` writes it to `<home>/agent-hooks/venstudio-inbox.sh` and exits
-without enrolling, and `muse-full` refuses to enable while that file is missing — the installer and the worker both
-check it, so `--inbox-confirmed` states that the state exists instead of hoping it does. On every wake the hook prints
+without enrolling, and `muse-full` refuses to enable while that file is missing. On every wake the hook prints
 the standing rule and its limits before the task, so the wording an agent acts on is approved once, in the file, instead
 of pasted by hand; when nothing waits it prints nothing and exits 0. Because the hook step exits, creating the hook and
 enrolling cannot share one command: the owner reads the wording in between.
+
+### A native hook: the agent's own (worker 0.44.0)
+
+Not every Muse VM has that script. Muse_01 has its agent's own hook, named `venstudio-inbox`, enabled and provably
+waking the agent — and no `agent-hooks/venstudio-inbox.sh` at all. Treating "no script" as "nothing wakes this machine"
+was the wrong assumption: it refused the profile on a machine that wakes fine, and the worker reported `wakeMechanism:
+none` from a hook that could see nothing.
+
+So a hook the worker does not own can be declared, in one step of its own:
+
+```bash
+bash install.sh --native-hook venstudio-inbox      # writes <home>/app/agent-hook; nothing else changes
+bash install.sh --check                            # "inbox hook: native hook declared (venstudio-inbox)"
+```
+
+It writes one line and exits — no enrollment, no re-pairing, no provisioning, no schedule — so it is safe on a worker
+with a hold or a job in flight, and it refuses to ride along with an install in the same command (the hook is verified
+before the profile, not in the command that depends on it). `muse-full` accepts the declaration in place of the script.
+The worker reads `logs/hook-poll` before it reads the script, so a poll mark from any hook counts as proof it ran, and a
+declared hook reports `wakeMechanism: "muse-hook"` with the declared id.
+
+**Consent is not proof.** `--inbox-confirmed` only says the owner read the wording; a written script or a declaration
+only says a hook exists. The portal calls a worker's wake *proved* only when its own synthetic inbox task completes: the
+agent woke for it on its own, finished it, uploaded `out/DONE`, and the portal acked that. The channel test comes from
+the Workers page (the Muse test) — an agent cannot send itself one. A worker that takes agent tasks stays `degraded`
+("wake is not proved: no completed inbox test yet") until that test has completed.
+
+**The environment override wins.** If the schedule exports `VENSTUDIO_AGENT_TASKS=1` (Muse_01's hourly hold does), that
+variable overrides the profile: `muse-full` is only the fallback for a hold started without it. `run.sh profile` says so
+when it sees the variable, and changing the profile is not a substitute for reading what the schedule sets.
+
+### Repairing a Muse worker in the right order (worker 0.44.0)
+
+Verification before profile, and nothing disturbed on the way:
+
+1. **Verify the hook first.** If the agent runs its own hook: `bash install.sh --native-hook venstudio-inbox`
+   (writes `app/agent-hook`, nothing else). If the script is also wanted: `bash install.sh --inbox-hook`
+   (writes the script; no reinstall, no re-pair, no provisioning). Never reinstall or re-pair for this.
+2. **Do not switch the profile while a hold or a job is active** — wait for the current hold or job to finish.
+3. Set the profile: `run.sh profile --set muse-full --inbox-confirmed`.
+4. **Check the environment override** (`VENSTUDIO_AGENT_TASKS`) and report it; the profile is the fallback.
+5. Verify the signed update is in place and report the worker version.
+6. **The portal sends the synthetic inbox test** after the next hold; the agent waits for it, does it, uploads
+   `out/DONE`, and reports. `ready` only after the portal acks it.
+7. Keep the existing hourly hold schedule. Do not change enrollment or the channel.
 
 A hold run lasts about 59 minutes (worker 0.22.0; `--max-minutes N` changes it), which leaves about a minute between one
 hourly start and the next. A task claimed late in that window keeps the process running past the next hourly start; the

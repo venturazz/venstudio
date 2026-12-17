@@ -19,11 +19,43 @@ const good = {
   reasons: [],
 };
 
-test("a report that says ready with the evidence behind it is ready", () => {
-  const badge = readinessBadge({ readiness: good, jobTypes: ["agent-task", "echo"] });
+test("a report that says ready with the evidence behind it is ready — once the inbox test has completed", () => {
+  const badge = readinessBadge({
+    readiness: good,
+    jobTypes: ["agent-task", "echo"],
+    wakeTest: { status: "succeeded", wakeSec: 12.5 },
+  });
   assert.equal(badge.state, "ready");
   assert.deepEqual(badge.reasons, []);
   assert.match(readinessLine(badge), /^ready: proved remotion-2d, html-capture/);
+  assert.match(readinessLine(badge), /inbox test passed/);
+});
+
+test("wake is proved by the portal's inbox test completing, not by a hook being declared or a flag being given", () => {
+  const untested = readinessBadge({ readiness: good, jobTypes: ["agent-task", "echo"] });
+  assert.equal(untested.state, "degraded");
+  assert.match(untested.reasons.join("\n"), /no completed inbox test yet/);
+
+  const running = readinessBadge({
+    readiness: good,
+    jobTypes: ["agent-task"],
+    wakeTest: { status: "running", wakeSec: null },
+  });
+  assert.equal(running.state, "degraded");
+  assert.match(running.reasons.join("\n"), /inbox test the portal sent is running/);
+
+  const failed = readinessBadge({
+    readiness: good,
+    jobTypes: ["agent-task"],
+    wakeTest: { status: "failed", wakeSec: null },
+  });
+  assert.equal(failed.state, "degraded");
+  assert.match(failed.reasons.join("\n"), /inbox test the portal sent is failed/);
+});
+
+test("a render-only worker needs no inbox test, because nothing has to wake for a render", () => {
+  const renderOnly = readinessBadge({ readiness: good, jobTypes: ["render"] });
+  assert.equal(renderOnly.state, "ready");
 });
 
 test("a worker that says ready without a browser is not ready, and the page says which side it disbelieves", () => {
@@ -55,9 +87,6 @@ test("a machine with nothing that starts its agent is degraded only if it takes 
   const takes = readinessBadge({ readiness: noWake, jobTypes: ["agent-task"] });
   assert.equal(takes.state, "degraded");
   assert.match(takes.reasons.join("\n"), /takes agent tasks but has no wake/);
-
-  const renderOnly = readinessBadge({ readiness: noWake, jobTypes: ["render"] });
-  assert.equal(renderOnly.state, "ready", "a render-only worker needs no agent wake to be ready");
 });
 
 test("a report nobody heard from in a day is not evidence of a working machine", () => {

@@ -101,6 +101,12 @@ export async function createEnrollment(_prev: EnrollState, fd: FormData): Promis
           ``,
           `If I approve that wording, write it — it schedules and registers nothing — and then run the install step above:`,
           `bash install.sh --inbox-hook`,
+          ``,
+          `--inbox-confirmed is only my consent to that wording; it does not prove the agent wakes. Wake is proved by a ` +
+            `synthetic inbox test the portal sends from the Workers page after the first hold: the agent has to wake for ` +
+            `it, finish it, upload out/DONE, and the portal has to ack it. If the schedule already exports ` +
+            `VENSTUDIO_AGENT_TASKS=1, that variable wins over the profile — the profile is only the fallback for a hold ` +
+            `started without it — so tell me what the schedule sets.`,
         ]
       : []),
     ``,

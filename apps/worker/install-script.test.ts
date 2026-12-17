@@ -704,8 +704,8 @@ test("muse-full refuses to enable where the hook it is confirming is not there",
     const refuse = spawnSync("bash", ["install.sh", "--home", home, "--profile", "muse-full", "--mode", "hold", "--inbox-confirmed"],
       { cwd: import.meta.dirname, encoding: "utf8" });
     assert.equal(refuse.status, 2, refuse.stderr + refuse.stdout);
-    assert.match(refuse.stderr, /--inbox-confirmed confirms a hook that is not there/);
-    assert.match(refuse.stderr, /--inbox-hook-dry-run ; bash install\.sh --inbox-hook/);
+    assert.match(refuse.stderr, /muse-full needs a hook: the venstudio-inbox script .* or a native hook declared with --native-hook <id>/);
+    assert.match(refuse.stderr, /declare yours \(bash install\.sh --native-hook venstudio-inbox\)/);
     assert.equal(existsSync(path.join(home, "agent-hooks", "venstudio-inbox.sh")), false, "the refusal wrote nothing");
 
     // The hook step exits before the profile check ever runs, so creating the hook and enrolling cannot share a
@@ -713,7 +713,7 @@ test("muse-full refuses to enable where the hook it is confirming is not there",
     const both = spawnSync("bash", ["install.sh", "--home", home, "--inbox-hook", "--profile", "muse-full", "--mode", "hold", "--inbox-confirmed"],
       { cwd: import.meta.dirname, encoding: "utf8" });
     assert.equal(both.status, 2, both.stderr + both.stdout);
-    assert.match(both.stderr, /confirms a hook that is not there/);
+    assert.match(both.stderr, /muse-full needs a hook/);
     assert.equal(existsSync(path.join(home, "agent-hooks", "venstudio-inbox.sh")), false, "the combined command wrote no hook either");
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
@@ -928,4 +928,44 @@ test("the install ends with what the machine proved, not with a list of intentio
   // A machine that is degraded by choice (stills-only, command-only) must still exit 0: this is a report, not a verdict
   // on the install.
   assert.match(script, /readiness --mode "\$MODE" 2>&1 \| sed 's\/\^\/  \/' \|\| true/);
+});
+
+test("--native-hook declares the hook the agent already runs, and changes nothing else", async () => {
+  const box = sandbox({ noUser: true });
+  writeFileSync(path.join(box.root, "install.sh"), SCRIPT);
+
+  // Muse_01's shape: the agent runs its own venstudio-inbox hook and no script was ever written. Declaring it takes
+  // one flag, writes one line, and must not enroll, re-pair, provision or schedule anything.
+  const ok = await box.install(["--native-hook", "venstudio-inbox"]);
+  assert.match(ok.stdout, /native hook declared: venstudio-inbox/);
+  assert.match(ok.stdout, /nothing else changed: no enrollment, no re-pairing, no provisioning, no schedule/);
+  assert.equal(readFileSync(path.join(box.home, "app", "agent-hook"), "utf8"), "venstudio-inbox\n");
+  assert.equal(existsSync(path.join(box.home, "config.json")), false, "a declaration is not an enrollment");
+  assert.doesNotMatch(ok.actions, /runuser|npx/, "nothing was handed over or installed");
+
+  // muse-full accepts the declaration in place of the script — the gate that refused Muse_01's profile.
+  const without = sandbox({ noUser: true });
+  writeFileSync(path.join(without.root, "install.sh"), SCRIPT);
+  const refused = await without.installStatus(["--mode", "hold", "--profile", "muse-full", "--inbox-confirmed"]);
+  assert.equal(refused.code, 2);
+  assert.match(refused.stderr, /muse-full needs a hook: the venstudio-inbox script .* or a native hook declared with --native-hook <id>/);
+
+  const combined = await box.installStatus(["--mode", "hold", "--profile", "muse-full", "--inbox-confirmed", "--native-hook", "venstudio-inbox"]);
+  assert.equal(combined.code, 2, "the declaration is its own step: verify the hook first, then install");
+  assert.match(combined.stderr, /--native-hook declares the hook and exits: run it on its own first/);
+
+  // After it, the gate that refused Muse_01's profile no longer stops the install.
+  const accepted = await box.installStatus(["--mode", "hold", "--profile", "muse-full", "--inbox-confirmed"]);
+  assert.doesNotMatch(accepted.stderr, /muse-full needs a hook/, "with a declared hook the profile gate is not what stops it");
+
+  // --check says which hook the machine has, so an owner can see the declaration took.
+  const checked = await box.install(["--check"]);
+  assert.match(checked.stdout, /inbox hook:     native hook declared \(venstudio-inbox\)/);
+
+  // An id that is not an id is refused before anything is written.
+  const bad = await box.installStatus(["--native-hook", "bad hook!"]);
+  assert.equal(bad.code, 2);
+  assert.match(bad.stderr, /the id may only contain a-z 0-9/);
+  const notWritten = readFileSync(path.join(box.home, "app", "agent-hook"), "utf8");
+  assert.equal(notWritten, "venstudio-inbox\n", "the good declaration from before is untouched");
 });

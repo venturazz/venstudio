@@ -25,6 +25,8 @@ export interface ReadinessBadge {
   browser: string | null;
   /** What starts the agent, in the worker's words. */
   wake: string | null;
+  /** The newest synthetic inbox test the portal sent this worker, and where it stands. Null = none sent. */
+  wakeTest: { status: string; wakeSec: number | null } | null;
 }
 
 const STATE_VALUES = ["ready", "degraded"] as const;
@@ -104,9 +106,16 @@ function safeJson(text: string): unknown {
 export function readinessBadge(input: {
   readiness: unknown;
   jobTypes?: string[];
+  /**
+   * The newest synthetic inbox test the portal sent this worker (the Muse test task on the Workers page). Wake is proved
+   * by that test completing — the agent woke for it on its own, finished it, uploaded out/DONE and the portal acked it —
+   * not by a hook being installed, declared or confirmed. The portal holds this fact; the worker cannot.
+   */
+  wakeTest?: { status: string; wakeSec: number | null } | null;
   now?: Date;
 }): ReadinessBadge {
   const now = input.now ?? new Date();
+  const wakeTest = input.wakeTest ?? null;
   const report = parseReadiness(input.readiness);
   const empty: ReadinessBadge = {
     state: "provisioning",
@@ -117,6 +126,7 @@ export function readinessBadge(input: {
     withheld: [],
     browser: null,
     wake: null,
+    wakeTest,
   };
   if (!report) return empty;
 
@@ -136,8 +146,19 @@ export function readinessBadge(input: {
     );
   }
   if (report.render.proved.length === 0) reasons.push("no renderer passed its probe on this machine");
-  if (takesAgentTasks && report.wake.mechanism === "none") {
-    reasons.push("it takes agent tasks but has no wake this worker can see, so no job would start");
+  if (takesAgentTasks) {
+    if (report.wake.mechanism === "none") {
+      reasons.push("it takes agent tasks but has no wake this worker can see, so no job would start");
+    } else if (wakeTest?.status !== "succeeded") {
+      // Consent (--inbox-confirmed), a written hook and a declared native hook are all claims. The only proof the portal
+      // accepts is its own synthetic inbox test completing: the agent woke for it, finished it, uploaded out/DONE and
+      // the portal acked that. The portal sends the test — an agent cannot send itself one.
+      reasons.push(
+        wakeTest
+          ? `the inbox test the portal sent is ${wakeTest.status}: wake is proved only when it wakes, finishes and the portal acks it`
+          : "wake is not proved: no completed inbox test yet — send one with the Muse test on this page (a hook or --inbox-confirmed is not that proof)",
+      );
+    }
   }
   if (ageMs !== null && ageMs > READINESS_STALE_MS) {
     reasons.push(`its last report is ${Math.round(ageMs / 3_600_000)} h old: the machine has probably not started since`);
@@ -153,6 +174,7 @@ export function readinessBadge(input: {
     withheld: report.render.withheld,
     browser: report.render.browser,
     wake: report.wake.detail,
+    wakeTest,
   };
 }
 
@@ -160,7 +182,8 @@ export function readinessBadge(input: {
 export function readinessLine(badge: ReadinessBadge): string {
   if (badge.state === "provisioning") return "provisioning: no readiness report yet";
   if (badge.state === "ready") {
-    return `ready: proved ${badge.proved.join(", ") || "nothing"}${badge.wake ? `; ${badge.wake}` : ""}`;
+    const test = badge.wakeTest?.status === "succeeded" ? "; inbox test passed" : "";
+    return `ready: proved ${badge.proved.join(", ") || "nothing"}${badge.wake ? `; ${badge.wake}` : ""}${test}`;
   }
   return `degraded: ${badge.reasons[0] ?? "no reason given"}${badge.reasons.length > 1 ? ` (+${badge.reasons.length - 1} more)` : ""}`;
 }
