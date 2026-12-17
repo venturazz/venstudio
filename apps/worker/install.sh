@@ -777,6 +777,20 @@ if [ "$(id -u)" -eq 0 ] && [ "$STAY_ROOT" = 0 ]; then
     [ "$INBOX_CONFIRMED" = 1 ] && _args+=(--inbox-confirmed)
     [ "$SYSTEMD" = 1 ] && _args+=(--systemd)
     [ -n "$AGENT_WAKE" ] && _args+=(--agent-wake "$AGENT_WAKE" --inbox-confirmed)
+    # The code has to survive the account hand-off: the child runs as another user and reads it there, so a code given
+    # by file or on stdin is resolved once, here, and handed over in this temp dir — otherwise --code-file would be
+    # dropped with this process and the install would fail at enrollment in a way that looks like a bad code.
+    if [ -z "$CODE" ] && { [ -n "$CODE_FILE" ] || [ "$CODE_STDIN" = 1 ]; }; then
+      if ! resolve_code; then
+        echo "no enrollment code to hand over: the install cannot enroll as $AS_USER without one" >&2
+        exit 2
+      fi
+      # The owner's file is copied below; the original is not needed and does not stay behind.
+      if [ -n "$CODE_TEMP" ] && [ "$CODE_TEMP" != "$_tmp/code" ]; then
+        rm -f "$CODE_TEMP"
+      fi
+      CODE_TEMP=""
+    fi
     if [ -n "$CODE" ]; then
       # Over as a file, never as argv: the re-exec runs as another account, and any process on the machine can read an
       # argument list. The child deletes it once it has enrolled.

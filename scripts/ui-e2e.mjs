@@ -4,7 +4,7 @@
 // Needs: portal running at APP_URL against an EMPTY database, SETUP_TOKEN set on it, ffmpeg, Playwright Chromium.
 import { chromium } from "playwright";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { totp } from "../apps/portal/lib/crypto/totp.ts";
@@ -892,14 +892,20 @@ try {
     .update(await (await fetch(`${APP}/install/install.sh`)).text()).digest("hex");
   if (!message.includes(servedSha)) throw new Error("setup message sha256 doesn't match the served install.sh");
   const command = (await page.locator("pre").nth(1).textContent()).trim();
-  const code = /--code (VS-[A-Z0-9-]+)/.exec(command)?.[1];
-  if (!code) throw new Error(`no code in command: ${command}`);
+  // The page shows the code once, on its own — never inside the message or the command, because those get pasted into
+  // chat logs. It reaches the installer through a 0600 file the installer deletes, the same way a Muse agent gets it.
+  const code = (await page.getByTestId("enrollment-code").innerText()).trim();
+  if (!/^VS-[A-Z0-9-]+$/.test(code)) throw new Error(`the page does not show a pairing code: ${code}`);
+  if (command.includes(code)) throw new Error(`the install command must not carry the pairing code: ${command}`);
+  const codeFile = `${OUT}/pairing-code`;
+  writeFileSync(codeFile, `${code}\n`, { mode: 0o600 });
   runWorker([
     "-c",
     // --with-remotion: the production below uses explainer-flat-vector, a remotion-2d style, and an engine no worker
     // can run fails at planning. This also installs Remotion the way a Muse VM does, from the portal.
-    `cd ${OUT} && curl -fsSL ${APP}/install/install.sh -o install.sh && bash install.sh --portal ${APP} --code ${code} --name "CI Worker" --mode tick --home ${OUT}/worker --with-remotion`,
+    `cd ${OUT} && curl -fsSL ${APP}/install/install.sh -o install.sh && bash install.sh --portal ${APP} --code-file ${codeFile} --name "CI Worker" --mode tick --home ${OUT}/worker --with-remotion`,
   ]);
+  if (existsSync(codeFile)) throw new Error("the installer must delete the pairing code file once it has enrolled");
   await page.goto(`${APP}/workers`);
   await page.getByText("CI Worker").first().waitFor();
 

@@ -876,3 +876,19 @@ test("a pairing code is read without echoing it, and a file anyone can read is r
     assert.match(run("").stdout, /NOTHING/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("a code given as a file survives the account hand-off, and the owner's copy does not", async () => {
+  const box = sandbox({ noUser: true });
+  writeFileSync(path.join(box.root, "install.sh"), SCRIPT);
+  const codeFile = path.join(box.root, "pairing");
+  writeFileSync(codeFile, "VS-AAAA-BBBB-CCCC\n", { mode: 0o600 });
+  const r = await box.install(["--user", "vstest", "--mode", "tick", "--code-file", codeFile, "--name", "T1"]);
+  // The child runs as another account and enrolls there, so the code has to arrive with it — as a file in the temp dir
+  // it already owns, not as an argument.
+  const handed = /MARKER .*--code-file (\S+)/.exec(r.stdout)?.[1];
+  assert.ok(handed, `the re-exec gets --code-file, not the original path: ${r.stdout}`);
+  assert.equal(statSync(handed).mode & 0o777, 0o600, "only the service account may read it");
+  assert.equal(readFileSync(handed, "utf8").trim(), "VS-AAAA-BBBB-CCCC");
+  assert.equal(existsSync(codeFile), false, "the owner's copy goes once it has been handed over");
+  assert.doesNotMatch(r.stdout, /VS-AAAA/, "and it is nowhere in the transcript");
+});

@@ -16,7 +16,10 @@ export function EnrollForm({ channels }: { channels: Array<{ id: string; name: s
           It is not written into the message or the command below: a code in a prompt ends up in chat logs and shell
           history.
         </Alert>
-        <div className="rounded-lg border border-border bg-surface-2 p-3 text-center font-mono text-lg tracking-wider">
+        <div
+          data-testid="enrollment-code"
+          className="rounded-lg border border-border bg-surface-2 p-3 text-center font-mono text-lg tracking-wider"
+        >
           {state.code}
         </div>
         <div className="flex justify-center">
