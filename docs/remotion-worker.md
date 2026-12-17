@@ -51,28 +51,41 @@ sudo bash install.sh --portal https://<portal> --mode hold --with-remotion
 No `--code`: the enrollment is kept. Without `--with-remotion` the worker updates to 0.18.0 and renders stills and
 cross-fades only.
 
-### Pairing: the code goes to the installer, never into a transcript
+### Pairing: an approval, not a secret in a chat
 
-A worker joins a portal with a one-time code from Workers → Add a worker. It is good for one worker, once, for 15
-minutes, and it is a secret — so nothing on that page writes it into the copyable message or command, because those get
-pasted into chat, tickets and shell history.
+A worker joins a portal by device approval (0.42.0). The machine asks the portal for a pairing, keeps the secret —
+a 32-byte device code — to itself in `app/pair.json` (0600), and prints a link and a short code:
 
-Three ways to hand it over, best first:
-
-```bash
-install -m 600 /dev/null ~/.venstudio-code     # then open it, paste the code, save
-bash install.sh --portal https://<portal> --code-file ~/.venstudio-code --name "Muse 01" --mode hold --with-remotion
-# the installer deletes that file as soon as it has enrolled
-
-bash install.sh --portal https://<portal> --code-stdin --name "Muse 01"   # paste at the hidden prompt (a terminal)
-
-bash install.sh --portal https://<portal> --code VS-XXXX-XXXX-XXXX        # works, and says what it costs: history + ps
+```
+Approve this worker: https://<portal>/pair?c=WDJB-MJHT
+  or open https://<portal>/pair and enter WDJB-MJHT
+  waiting up to 15 min; nothing is enrolled until an owner approves it in the portal
 ```
 
-`--code-file` is the one to use when something else runs the install — a Muse agent, a provisioning script. It is the
-only form that survives the installer's own root hand-off without the code appearing in an argument list, and a file
-anyone can read is refused before it is opened. If an agent is doing the install, the owner writes the file; the agent
-is never told the code and the prompt says so.
+You tap the link (or type the code) while signed in, see what is asking and from which address, and approve. The token
+then arrives on the machine by itself. Neither the link nor the code is a secret: the link only opens the approval page
+— Telegram and WhatsApp fetch links for previews, so a link that paired on GET would be consumed by a preview bot — and
+the code does nothing without your session. That is why the three lines above are safe to paste into a chat, which is
+the only channel a Muse VM offers:
+
+```bash
+bash install.sh --portal https://<portal> --pair --name "Muse 01" --mode hold --with-remotion
+```
+
+For a machine whose terminal you are sitting at, an enrollment code is still there, and it never goes through a
+transcript either:
+
+```bash
+install -m 600 /dev/null ~/.venstudio-code     # open it, paste the code from the Workers page, save
+bash install.sh --portal https://<portal> --code-file ~/.venstudio-code --name "worker-2" --mode hold
+# the installer deletes that file as soon as it has enrolled
+
+bash install.sh --portal https://<portal> --code-stdin --name "worker-2"   # paste at the hidden prompt
+```
+
+`--code` (the code as an argument) still works, and says what it costs: shell history and `ps`. `--code-file` is the
+form that survives the installer's own root hand-off without the secret appearing in an argument list, and a file any
+account can read is refused before it is opened.
 
 ### The account and the system libraries
 

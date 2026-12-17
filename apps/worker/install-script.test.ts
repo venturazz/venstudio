@@ -892,3 +892,27 @@ test("a code given as a file survives the account hand-off, and the owner's copy
   assert.equal(existsSync(codeFile), false, "the owner's copy goes once it has been handed over");
   assert.doesNotMatch(r.stdout, /VS-AAAA/, "and it is nowhere in the transcript");
 });
+
+test("--pair crosses the account hand-off, and refuses to be two ways of enrolling at once", async () => {
+  const box = sandbox({ noUser: true });
+  writeFileSync(path.join(box.root, "install.sh"), SCRIPT);
+  // Device approval is the pairing for a machine whose owner cannot type a secret into it: the re-executed install (as
+  // the service account) has to ask the portal itself, so the flag must survive.
+  const r = await box.install(["--user", "vstest", "--mode", "tick", "--pair", "--name", "T1"]);
+  assert.match(r.stdout, /MARKER .*--pair/);
+  assert.doesNotMatch(r.stdout, /--code/, "pairing asks the portal; no code has to exist");
+
+  // Both at once is ambiguous, and an installer that guesses is how a code ends up in a transcript.
+  const both = spawnSync("bash", ["install.sh", "--home", box.home, "--pair", "--code", "VS-AAAA-BBBB-CCCC"], {
+    cwd: import.meta.dirname,
+    encoding: "utf8",
+  });
+  assert.equal(both.status, 2);
+  assert.match(both.stderr, /--pair and --code are two ways to enroll/);
+
+  // And the help says what it is for, because this is the flag a Muse agent has to choose.
+  const help = readFileSync(path.join(import.meta.dirname, "install.sh"), "utf8");
+  assert.match(help, /--pair\s+ask the portal for a device approval/);
+  assert.match(help, /pair --portal/);
+  assert.match(help, /owner approves it in the portal/);
+});

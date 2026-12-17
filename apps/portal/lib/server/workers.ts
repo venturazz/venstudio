@@ -1,4 +1,5 @@
 import "server-only";
+import type { TransactionSql } from "postgres";
 import { CAPABILITIES, type Capability } from "@venstudio/protocol";
 import { ENV_CAPABILITY_RE, SKILL_CAPABILITY_RE, PACK_CAPABILITY_RE, parseWorkerEnvironments, type WorkerEnvironment } from "../studio/style-registry.ts";
 import { db } from "./db.ts";
@@ -54,6 +55,27 @@ export async function createEnrollmentCode(input: {
   return { code, expiresAt };
 }
 
+export type SqlTx = TransactionSql<any>; // postgres.js types the handle differently per pool generic; the shape is one.
+
+/**
+ * Creates a worker and its token inside the caller's transaction. One place makes workers, so enrollment (a code the
+ * owner typed) and device approval (a decision the owner clicked) cannot drift apart in what they write.
+ */
+export async function createWorkerWithToken(
+  tx: SqlTx,
+  input: { name: string; host: "muse" | "vps" | "local"; capabilities: Capability[]; version: string; ip: string | null },
+): Promise<{ workerId: string; token: string }> {
+  const token = randomToken(32);
+  const name = input.name.trim().slice(0, 80) || "worker";
+  const [worker] = await tx<{ id: string }[]>`
+    INSERT INTO workers (name, host, token_hash, capabilities, version, last_seen_at, last_ip)
+    VALUES (${name}, ${input.host}, ${sha256Hex(token)}, ${input.capabilities}::text[], ${input.version.slice(0, 40)},
+            now(), ${input.ip})
+    RETURNING id
+  `;
+  return { workerId: worker.id, token };
+}
+
 /**
  * Exchange a one-time enrollment code for a worker token.
  * The code is consumed atomically, so it can't be used twice even with concurrent requests.
@@ -67,29 +89,29 @@ export async function enrollWorker(input: {
 }) {
   const sql = db();
   return sql.begin(async (tx) => {
-    const [code] = await tx`
+    const [code] = await tx<{ id: string; label: string; host: "muse" | "vps" | "local"; channel_id: string | null }[]>`
       UPDATE enrollment_codes SET used_at = now()
       WHERE code_hash = ${sha256Hex(normalizeCode(input.code))} AND used_at IS NULL AND expires_at > now()
       RETURNING id, label, host, channel_id
     `;
     if (!code) return null;
-    const token = randomToken(32);
     const name = (input.name.trim() || code.label).slice(0, 80);
-    const [worker] = await tx`
-      INSERT INTO workers (name, host, token_hash, capabilities, version, last_seen_at, last_ip)
-      VALUES (${name}, ${code.host}, ${sha256Hex(token)}, ${input.capabilities}::text[], ${input.version.slice(0, 40)},
-              now(), ${input.ip})
-      RETURNING id
-    `;
-    await tx`UPDATE enrollment_codes SET worker_id = ${worker.id} WHERE id = ${code.id}`;
+    const { workerId, token } = await createWorkerWithToken(tx, {
+      name,
+      host: code.host,
+      capabilities: input.capabilities,
+      version: input.version,
+      ip: input.ip,
+    });
+    await tx`UPDATE enrollment_codes SET worker_id = ${workerId} WHERE id = ${code.id}`;
     if (code.channel_id) {
-      await tx`UPDATE channels SET home_worker_id = ${worker.id}, updated_at = now() WHERE id = ${code.channel_id}`;
+      await tx`UPDATE channels SET home_worker_id = ${workerId}, updated_at = now() WHERE id = ${code.channel_id}`;
     }
     await tx`
       INSERT INTO audit_log (worker_id, action, target, ip)
-      VALUES (${worker.id}, 'worker.enrolled', ${name}, ${input.ip})
+      VALUES (${workerId}, 'worker.enrolled', ${name}, ${input.ip})
     `;
-    return { workerId: worker.id as string, token };
+    return { workerId, token };
   });
 }
 

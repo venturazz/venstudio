@@ -15,6 +15,10 @@
 #                  way when something else runs the install: the code is in no transcript, no shell history, no argv.
 #   --code-stdin   read the code from stdin, or from a hidden prompt when stdin is a terminal (only needed the first
 #                  time; see --code-file for scripted installs)
+#   --pair         ask the portal for a device approval instead: this machine prints a link and a short code, an owner
+#                  approves them in the portal with their own session, and the token arrives here on its own. Nothing
+#                  secret crosses this terminal — which is the only way to pair a Muse VM, where the owner has a chat
+#                  window and the agent has the terminal.
 #   --code CODE    one-time enrollment code on the command line. It lands in the shell history and in `ps`, so it is
 #                  kept for compatibility only
 #   --name NAME    worker name shown in the portal
@@ -87,6 +91,7 @@ CODE=""
 CODE_FILE=""
 CODE_STDIN=0
 CODE_TEMP=""
+PAIR=0
 NAME="$(hostname)"
 MODE=""
 PROFILE=""
@@ -128,6 +133,7 @@ while [ $# -gt 0 ]; do
     --code) CODE="$2"; shift 2 ;;
     --code-file) CODE_FILE="${2:-}"; shift 2 ;;
     --code-stdin) CODE_STDIN=1; shift ;;
+    --pair) PAIR=1; shift ;;
     --name) NAME="$2"; shift 2 ;;
     --profile) PROFILE="${2:-invalid}"; shift 2 ;;
     --inbox-confirmed) INBOX_CONFIRMED=1; shift ;;
@@ -136,6 +142,11 @@ while [ $# -gt 0 ]; do
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
+
+if [ "$PAIR" = 1 ] && { [ -n "$CODE" ] || [ -n "$CODE_FILE" ] || [ "$CODE_STDIN" = 1 ]; }; then
+  echo "--pair and --code are two ways to enroll; pick one. --pair is for a machine whose owner approves in the portal." >&2
+  exit 2
+fi
 
 # --- the enrollment code: a one-time secret that must not land in a transcript --------------------------------
 # A pairing code unlocks exactly one worker on this portal, once, for a few minutes. Passed as --code it also lands in
@@ -647,7 +658,7 @@ if [ "$CHECK_ONLY" = 1 ]; then
   if [ -f "$HOME_DIR/config.json" ]; then
     echo "  enrollment:     already enrolled (this run repairs it; no new code needed)"
   else
-    echo "  enrollment:     not enrolled (the install needs a code: --code-file <0600 file>, --code-stdin, or paste it at the prompt)"
+    echo "  enrollment:     not enrolled (either --pair, approved in the portal, or a code: --code-file <0600 file>, --code-stdin)"
   fi
   if [ -f "$INBOX_HOOK_FILE" ]; then
     echo "  inbox hook:     present ($INBOX_HOOK_FILE)"
@@ -775,6 +786,7 @@ if [ "$(id -u)" -eq 0 ] && [ "$STAY_ROOT" = 0 ]; then
     _args=(--portal "$PORTAL" --name "$NAME" --mode "$MODE" --home "$HOME_DIR")
     [ -n "$PROFILE" ] && _args+=(--profile "$PROFILE")
     [ "$INBOX_CONFIRMED" = 1 ] && _args+=(--inbox-confirmed)
+    [ "$PAIR" = 1 ] && _args+=(--pair)
     [ "$SYSTEMD" = 1 ] && _args+=(--systemd)
     [ -n "$AGENT_WAKE" ] && _args+=(--agent-wake "$AGENT_WAKE" --inbox-confirmed)
     # The code has to survive the account hand-off: the child runs as another user and reads it there, so a code given
@@ -1097,6 +1109,16 @@ chmod 700 "$HOME_DIR/run.sh"
 # --- enroll (first time only) ---------------------------------------------------------
 if [ -f "$HOME_DIR/config.json" ]; then
   say "already enrolled; kept existing config"
+elif [ "$PAIR" = 1 ]; then
+  # Device approval: nothing secret crosses this terminal. The worker asks the portal for a pairing and prints a link and
+  # a short code; the owner approves in the portal with their own signed-in session, and the token arrives here on its
+  # own. This is the only pairing that works on a machine whose agent has the terminal and the owner has a chat window.
+  say "pairing: this machine prints a code, and an owner approves it in the portal"
+  VENSTUDIO_HOME="$HOME_DIR" FFMPEG_PATH="$FFMPEG_BIN" NODE_USE_ENV_PROXY=1 \
+    "$NODE_BIN" --no-warnings "$HOME_DIR/app/venstudio-worker.ts" pair --portal "$PORTAL" --name "$NAME" --host muse || {
+    echo "pairing did not complete: the request expired, was denied, or the portal was unreachable. Run install.sh --pair again for a new code." >&2
+    exit 1
+  }
 elif [ -n "$CODE" ]; then
   say "enrollment code: given with --code (it is in this shell's history now; --code-file or --code-stdin next time)"
   if ! printf '%s\n' "$CODE" | VENSTUDIO_HOME="$HOME_DIR" FFMPEG_PATH="$FFMPEG_BIN" NODE_USE_ENV_PROXY=1 \
