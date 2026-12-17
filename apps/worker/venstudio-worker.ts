@@ -51,7 +51,7 @@ import type {
 } from "../../packages/protocol/src/index.ts";
 import type { TemplateProps } from "../render-remotion/src/props.ts";
 
-export const VERSION = "0.40.0";
+export const VERSION = "0.41.0";
 
 /**
  * The operator's VENSTUDIO_AGENT_TASKS as this process inherited it, before the Full Agent profile below can set it to
@@ -10637,29 +10637,75 @@ export async function wakeAgent(opts: {
   }
 }
 
-/** Task folders waiting in inbox/ by the hook's own rule: TASK.md present, no out/DONE, no out/FAILED.json. */
-export async function waitingInboxCount(home: string): Promise<number> {
+/** A folder the hook should ignore as finished: the agent wrote this instead of DONE, and it means "do not wake me". */
+export const AGENT_CANCELLED_FILE = "CANCELLED";
+
+/**
+ * How long a task folder may sit untouched before it is called stale rather than waiting. The facade's longest hold is
+ * four hours (a render), so anything older than six with no DONE, FAILED.json or CANCELLED is not a job the agent is
+ * about to pick up: it is a folder from a night nobody woke, and counting it as work makes the whole inbox look dead.
+ */
+export const STALE_INBOX_MS = 6 * 60 * 60_000;
+
+/** Live tasks and leftovers, by the hook's own rule: TASK.md present, no DONE, no FAILED.json, no CANCELLED. */
+export interface InboxScan {
+  /** A task the agent can still pick up and that the portal still expects. */
+  waiting: number;
+  /** The same shape, untouched for hours: an antique, not a job. */
+  stale: number;
+}
+
+export async function scanInbox(home: string, now = Date.now()): Promise<InboxScan> {
   let names: string[];
   try {
     names = await readdir(path.join(home, "inbox"));
   } catch {
-    return 0;
+    return { waiting: 0, stale: 0 };
   }
-  let n = 0;
+  let waiting = 0;
+  let stale = 0;
   for (const name of names) {
     const dir = path.join(home, "inbox", name);
-    if (!existsSync(path.join(dir, "TASK.md"))) continue;
+    const task = path.join(dir, "TASK.md");
+    if (!existsSync(task)) continue;
     if (existsSync(path.join(dir, "out", "DONE"))) continue;
     if (existsSync(path.join(dir, "out", AGENT_FAILED_FILE))) continue;
-    n += 1;
+    if (existsSync(path.join(dir, "out", AGENT_CANCELLED_FILE))) continue;
+    const mtime = await stat(task).then((s) => s.mtimeMs).catch(() => 0);
+    if (mtime > 0 && now - mtime > STALE_INBOX_MS) stale += 1;
+    else waiting += 1;
   }
-  return n;
+  return { waiting, stale };
 }
 
-/** What starts this worker: a systemd user unit, a crontab entry, or nothing this worker can see. Memoised per process. */
-async function detectScheduler(home: string): Promise<RuntimeReport["scheduler"]> {
-  if (existsSync(path.join(os.homedir(), ".config", "systemd", "user", "venstudio-worker.service"))) return "systemd";
-  const out = await new Promise<string>((resolve) => {
+/** Kept for callers that only need the live count: the leftovers are not work. */
+export async function waitingInboxCount(home: string, now = Date.now()): Promise<number> {
+  return (await scanInbox(home, now)).waiting;
+}
+
+/**
+ * The hook this fleet actually wakes by. `install.sh --inbox-hook` writes `agent-hooks/venstudio-inbox.sh`; a Muse
+ * agent's own scheduler runs it, and nothing else can start that agent — on these VMs there is no shell command that
+ * brings Muse up, which is why "no app/agent-wake file" is not the same fact as "nothing wakes this worker".
+ *
+ * `enabled` is what this process can prove without asking: the loop's poll marker is fresh (the hook is running now),
+ * or a systemd unit / crontab line names the file. `lastPoll` comes from the marker the hook touches on every run, so
+ * an owner whose agent schedules the hook from somewhere this worker cannot read still gets a truthful timestamp once
+ * the hook itself has run.
+ */
+export interface HookStatus {
+  present: boolean;
+  enabled: boolean;
+  lastPoll: string | null;
+}
+
+/** The hook touches this on every run (never on --dry-run): proof it ran, six bytes, no output, no agent turn. */
+export const HOOK_POLL_MARKER = path.join("logs", "hook-poll");
+export const INBOX_HOOK_PATH = path.join("agent-hooks", "venstudio-inbox.sh");
+const HOOK_FRESH_MS = 3 * 60_000;
+
+async function crontabText(): Promise<string> {
+  return new Promise<string>((resolve) => {
     try {
       const c = spawn("crontab", ["-l"], { stdio: ["ignore", "pipe", "ignore"] });
       let text = "";
@@ -10670,22 +10716,60 @@ async function detectScheduler(home: string): Promise<RuntimeReport["scheduler"]
       resolve("");
     }
   });
-  return out.includes(home) ? "cron" : "none";
+}
+
+let crontabMemo: Promise<string> | null = null;
+
+export async function hookStatus(home: string, now = Date.now()): Promise<HookStatus> {
+  const file = path.join(home, INBOX_HOOK_PATH);
+  if (!existsSync(file)) return { present: false, enabled: false, lastPoll: null };
+  const marker = await stat(path.join(home, HOOK_POLL_MARKER)).then((s) => s.mtimeMs).catch(() => 0);
+  const lastPoll = marker > 0 ? new Date(marker).toISOString() : null;
+  const running = marker > 0 && now - marker <= HOOK_FRESH_MS;
+  const unit =
+    existsSync(path.join(os.homedir(), ".config", "systemd", "user", "venstudio-inbox.service")) ||
+    existsSync(path.join(os.homedir(), ".config", "systemd", "user", "venstudio-inbox.timer"));
+  crontabMemo ??= crontabText();
+  const cron = (await crontabMemo).includes(file);
+  return { present: true, enabled: running || unit || cron, lastPoll };
+}
+
+/** What starts this worker: a systemd user unit, a crontab entry, or nothing this worker can see. Memoised per process. */
+async function detectScheduler(home: string): Promise<RuntimeReport["scheduler"]> {
+  if (existsSync(path.join(os.homedir(), ".config", "systemd", "user", "venstudio-worker.service"))) return "systemd";
+  crontabMemo ??= crontabText();
+  return (await crontabMemo).includes(home) ? "cron" : "none";
 }
 
 let schedulerMemo: Promise<RuntimeReport["scheduler"]> | null = null;
 
-/** The claim's `runtimeStatus`: what would start this worker, whether a wake command exists, and what it last did. */
+/**
+ * The claim's `runtimeStatus`: what would start this worker, what wakes its agent, and what the inbox really holds.
+ *
+ * `agentWake` alone was the wrong model and said so on every Muse VM: it asks whether a shell command is pinned in
+ * `app/agent-wake`, and these machines wake by their agent's own hook reading `inbox/`. A worker with a hook, a live
+ * agent and no shell command reported "no wake" — true about the file, false about the machine. `wakeMechanism` names
+ * which one this is, `hookEnabled` and `lastHookPoll` say what can be proved, and `staleInboxTasks` keeps last week's
+ * folders out of `waiting`.
+ */
 export async function runtimeReport(home: string, mode: WorkerMode): Promise<RuntimeReport> {
   schedulerMemo ??= detectScheduler(home);
   const wake = await readWakeState(home);
+  const command = (await agentWakeCommand(home)) !== null;
+  const hook = await hookStatus(home);
+  const inbox = await scanInbox(home);
   return {
     mode,
     scheduler: await schedulerMemo,
-    agentWake: (await agentWakeCommand(home)) !== null,
+    agentWake: command,
+    wakeMechanism: command ? "command" : hook.present ? "muse-hook" : "none",
+    hookId: hook.present ? "venstudio-inbox" : null,
+    hookEnabled: hook.enabled,
+    lastHookPoll: hook.lastPoll,
+    staleInboxTasks: inbox.stale,
     wakeLastAt: wake.lastAt,
     wakeLastError: wake.lastError,
-    waiting: await waitingInboxCount(home),
+    waiting: inbox.waiting,
   };
 }
 

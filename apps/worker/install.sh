@@ -189,6 +189,13 @@ INBOX="__VENSTUDIO_HOME__/inbox"
 DRY=0
 [ "${1:-}" = "--dry-run" ] && DRY=1
 
+# Every real run leaves a timestamp, so the worker can tell the portal "the hook ran at 07:41" without starting an agent
+# or printing anything: proof of life for the wake mechanism, six bytes and no token. --dry-run writes nothing.
+if [ "$DRY" != 1 ]; then
+  mkdir -p "__VENSTUDIO_HOME__/logs" 2>/dev/null || true
+  : > "__VENSTUDIO_HOME__/logs/hook-poll" 2>/dev/null || true
+fi
+
 # --loop: standby, for the systemd unit (venstudio-inbox.service). Poll every 60 s and start the agent only when a task
 # is actually waiting, so an empty inbox costs no agent turn. The command is the owner's, pinned in app/agent-wake
 # (install.sh --agent-wake), and it receives the standing rule below on stdin — the same words --inbox-hook-dry-run
@@ -222,13 +229,15 @@ if [ "${1:-}" = "--loop" ]; then
   done
 fi
 
-# A folder is worth waking for when TASK.md is present and the work is neither finished (out/DONE) nor given up
-# (out/FAILED.json). First waiting folder wins; the rest keep waiting for their next wake.
+# A folder is worth waking for when TASK.md is present and the work is neither finished (out/DONE), given up
+# (out/FAILED.json) nor retired (out/CANCELLED — venstudio-inbox-archive.sh writes it for folders from nights nobody
+# woke, so they stop counting as work). First waiting folder wins; the rest keep waiting for their next wake.
 task=""
 for d in "$INBOX"/*/; do
   [ -f "$d/TASK.md" ] || continue
   [ -e "$d/out/DONE" ] && continue
   [ -e "$d/out/FAILED.json" ] && continue
+  [ -e "$d/out/CANCELLED" ] && continue
   task="${d%/}"
   break
 done
@@ -356,6 +365,59 @@ WATCHDOGEOF
   sed -i "s|__VENSTUDIO_HOME__|$HOME_DIR|g" "$HOME_DIR/agent-hooks/venstudio-watchdog.sh"
   chmod 0755 "$HOME_DIR/agent-hooks/venstudio-watchdog.sh"
   printf '[venstudio] watchdog: written to %s (silent while the worker is healthy; --systemd runs it)\n' "$HOME_DIR/agent-hooks/venstudio-watchdog.sh"
+  # The archive: the hook skips finished, failed and retired folders, so a folder from a night nobody woke keeps being
+  # skipped while every count that reads inbox/ calls it work. This retires them — dry run first, then --write, writing
+  # out/CANCELLED and leaving the folder where it is, because deleting someone's task is not this script's business.
+  cat > "$HOME_DIR/agent-hooks/venstudio-inbox-archive.sh" <<'ARCHIVEEOF'
+#!/usr/bin/env bash
+# venstudio-inbox-archive: retires task folders nothing will ever finish, so they stop counting as waiting work.
+# Written by install.sh --inbox-hook. Usage: venstudio-inbox-archive.sh [--hours N] [--write]
+#   (no flags)   list the folders older than 6 hours with no out/DONE, out/FAILED.json or out/CANCELLED
+#   --write      retire them: write out/CANCELLED with the age and the reason; the folder stays where it is
+#   --hours N    use N hours instead of 6
+# The hook and the worker both skip a folder that has out/CANCELLED, so one run is enough. Nothing is deleted.
+set -uo pipefail
+HOME_DIR="__VENSTUDIO_HOME__"
+HOURS=6
+WRITE=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --hours) HOURS="${2:-}"; shift 2 ;;
+    --write) WRITE=1; shift ;;
+    -h|--help) sed -n '2,9p' "$0"; exit 0 ;;
+    *) echo "unknown flag: $1 (try --help)" >&2; exit 2 ;;
+  esac
+done
+case "$HOURS" in ''|*[!0-9]*) echo "--hours wants a number of hours" >&2; exit 2 ;; esac
+INBOX="$HOME_DIR/inbox"
+n=0
+for d in "$INBOX"/*/; do
+  [ -d "$d" ] || continue
+  [ -f "$d/TASK.md" ] || continue
+  [ -e "$d/out/DONE" ] && continue
+  [ -e "$d/out/FAILED.json" ] && continue
+  [ -e "$d/out/CANCELLED" ] && continue
+  age=$(( $(date +%s) - $(stat -c %Y "$d/TASK.md" 2>/dev/null || date +%s) ))
+  [ "$age" -lt $(( HOURS * 3600 )) ] && continue
+  n=$(( n + 1 ))
+  if [ "$WRITE" = 1 ]; then
+    mkdir -p "$d/out"
+    printf '{"cancelledAt": "%s", "reason": "stale: no out/DONE or out/FAILED.json after %s hours; retired by venstudio-inbox-archive.sh"}\n' \
+      "$(date -u +%FT%TZ)" "$(( age / 3600 ))" > "$d/out/CANCELLED"
+    echo "retired $(basename "$d") ($(( age / 3600 )) h old)"
+  else
+    echo "would retire $(basename "$d") ($(( age / 3600 )) h old)"
+  fi
+done
+if [ "$n" = 0 ]; then
+  echo "nothing stale: no TASK.md older than ${HOURS} h without DONE, FAILED.json or CANCELLED"
+elif [ "$WRITE" != 1 ]; then
+  echo "dry run: $n folder(s); re-run with --write to retire them"
+fi
+ARCHIVEEOF
+  sed -i "s|__VENSTUDIO_HOME__|$HOME_DIR|g" "$HOME_DIR/agent-hooks/venstudio-inbox-archive.sh"
+  chmod 0755 "$HOME_DIR/agent-hooks/venstudio-inbox-archive.sh"
+  printf '[venstudio] archive: written to %s (dry run by default; --write retires stale inbox folders)\n' "$HOME_DIR/agent-hooks/venstudio-inbox-archive.sh"
   # --inbox-hook on its own still stops here: it writes the hook and schedules nothing, which is the consent step.
   # --systemd is the flag that schedules, so it goes on to the install below with the hook in place, because the units
   # it writes point at this file.

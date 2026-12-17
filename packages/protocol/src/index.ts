@@ -158,7 +158,7 @@ export interface EnrollResponse {
 }
 
 /** Latest worker release. Workers older than this are shown as out of date in the portal. */
-export const WORKER_VERSION = "0.40.0";
+export const WORKER_VERSION = "0.41.0";
 
 export interface ClaimRequest {
   capabilities: Capability[];
@@ -203,9 +203,14 @@ export interface WebglStatusReport {
 }
 
 /**
- * What keeps this worker's agent awake (worker 0.40.0+). A worker can be online with every capability and still do
- * nothing, because nothing starts its agent when a job lands — five of ten workers in one batch did exactly that. This
- * report makes the difference visible in the portal instead of in `crontab -l` on each machine.
+ * What keeps this worker's agent awake (worker 0.40.0+, and `wakeMechanism` from 0.41.0). A worker can be online with
+ * every capability and still do nothing, because nothing starts its agent when a job lands — five of ten workers in one
+ * batch did exactly that. This report makes the difference visible in the portal instead of in `crontab -l` on each
+ * machine.
+ *
+ * `agentWake` alone was the wrong model: it asks whether a shell command is pinned in `app/agent-wake`, and the Muse
+ * fleet wakes by the agent's own hook reading `inbox/` — no command exists to pin, so those machines reported "no
+ * wake" while their agents were running. `wakeMechanism` names which wake a machine actually has.
  */
 export interface RuntimeReport {
   /** The mode this process runs in: hold (a timer starts it), tick, or daemon (always on). */
@@ -214,10 +219,20 @@ export interface RuntimeReport {
   scheduler: "systemd" | "cron" | "none";
   /** Whether `<home>/app/agent-wake` names a command (install.sh --agent-wake) that starts the agent on a job. */
   agentWake: boolean;
+  /** Which wake this machine has: its agent's own hook, a pinned command, or nothing it can see. */
+  wakeMechanism?: "muse-hook" | "command" | "none";
+  /** The hook's name when one is installed, e.g. "venstudio-inbox"; null when there is none. */
+  hookId?: string | null;
+  /** Something runs the hook: a fresh poll marker, a systemd unit, or a crontab line naming the file. */
+  hookEnabled?: boolean;
+  /** ISO time of the hook's last run, from the marker it touches on every run — null until it has run once. */
+  lastHookPoll?: string | null;
+  /** Folders with TASK.md and no DONE/FAILED.json/CANCELLED, untouched for hours: leftovers, not work. */
+  staleInboxTasks?: number;
   /** When that command last ran here, and why it last failed, or null. */
   wakeLastAt: string | null;
   wakeLastError: string | null;
-  /** Task folders waiting in inbox/ right now by the hook's rule: TASK.md, no out/DONE, no out/FAILED.json. */
+  /** Live task folders in inbox/ right now: TASK.md, no out/DONE, no out/FAILED.json, no out/CANCELLED. */
   waiting: number;
 }
 

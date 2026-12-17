@@ -62,7 +62,7 @@ test("provisionDue: a new worker version or packs index gets its own attempts", 
   // The same program and the same index: the bound still holds, so nothing is retried every hour.
   assert.equal(provisionDue(spent, now, "0.39.0:aaaa"), false);
   // A new worker version, or a new packs index: a fresh three attempts, with no one running the installer by hand.
-  assert.equal(provisionDue(spent, now, "0.40.0:aaaa"), true);
+  assert.equal(provisionDue(spent, now, "0.41.0:aaaa"), true);
   assert.equal(provisionDue(spent, now, "0.39.0:bbbb"), true);
   // A state file written before the stamp existed is never read as "already spent" for the program that is here now.
   assert.equal(provisionDue({ attempts: PROVISION_MAX_ATTEMPTS, lastAt: null, lastError: "x" }, now, "0.39.0:aaaa"), true);

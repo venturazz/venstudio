@@ -771,3 +771,57 @@ test("--agent-wake refuses to pin a wake the owner has not confirmed", () => {
     assert.equal(existsSync(path.join(home, "app", "agent-wake")), false, "a refusal writes no pin");
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
+
+test("the hook marks every run, and the archive retires the folders nothing will ever finish", () => {
+  const home = mkdtempSync(path.join(tmpdir(), "standby-archive-"));
+  try {
+    const wrote = spawnSync("bash", ["install.sh", "--home", home, "--inbox-hook"], { cwd: import.meta.dirname, encoding: "utf8" });
+    assert.equal(wrote.status, 0, wrote.stderr + wrote.stdout);
+
+    const hook = path.join(home, "agent-hooks", "venstudio-inbox.sh");
+    const text = readFileSync(hook, "utf8");
+    assert.match(text, /logs\/hook-poll/, "the worker proves the hook runs from this timestamp, not from a printed line");
+    assert.match(text, /out\/CANCELLED/, "a retired folder must stop waking the agent");
+
+    // A dry run is a preview: it must leave no poll mark, or the portal would believe a hook that never ran.
+    assert.equal(spawnSync("bash", [hook, "--dry-run"], { encoding: "utf8" }).status, 0);
+    assert.equal(existsSync(path.join(home, "logs", "hook-poll")), false);
+
+    // A real run marks itself.
+    assert.equal(spawnSync("bash", [hook], { encoding: "utf8" }).status, 0);
+    assert.equal(existsSync(path.join(home, "logs", "hook-poll")), true);
+
+    const archive = path.join(home, "agent-hooks", "venstudio-inbox-archive.sh");
+    assert.equal(statSync(archive).mode & 0o777, 0o755);
+    assert.equal(spawnSync("bash", ["-n", archive], { encoding: "utf8" }).status, 0);
+    assert.equal(spawnSync("bash", [archive, "--help"], { encoding: "utf8" }).status, 0);
+
+    // One antique, one live task, one already finished.
+    const mk = (name: string, age: string | null, extra: string | null = null) => {
+      const d = path.join(home, "inbox", name, "out");
+      mkdirSync(d, { recursive: true });
+      writeFileSync(path.join(home, "inbox", name, "TASK.md"), "task");
+      if (age) spawnSync("touch", ["-d", age, path.join(home, "inbox", name, "TASK.md")]);
+      if (extra) writeFileSync(path.join(d, extra), "{}");
+    };
+    mk("old-job", "8 hours ago");
+    mk("fresh-job", null);
+    mk("finished", "9 hours ago", "DONE");
+
+    const dry = spawnSync("bash", [archive], { encoding: "utf8" });
+    assert.match(dry.stdout, /would retire old-job/);
+    assert.doesNotMatch(dry.stdout, /fresh-job/, "a live task is not stale");
+    assert.doesNotMatch(dry.stdout, /finished/, "a folder with DONE is not stale");
+    assert.equal(existsSync(path.join(home, "inbox", "old-job", "out", "CANCELLED")), false, "a dry run writes nothing");
+
+    const acted = spawnSync("bash", [archive, "--write"], { encoding: "utf8" });
+    assert.match(acted.stdout, /retired old-job/);
+    const cancelled = JSON.parse(readFileSync(path.join(home, "inbox", "old-job", "out", "CANCELLED"), "utf8"));
+    assert.match(cancelled.reason, /stale: no out\/DONE or out\/FAILED\.json/);
+    assert.match(cancelled.cancelledAt, /^\d{4}-\d{2}-\d{2}T/, "the reason and the moment are recorded");
+    assert.match(spawnSync("bash", [archive], { encoding: "utf8" }).stdout, /nothing stale/, "one run is enough");
+
+    // And the hook now walks past it to the live task.
+    assert.match(spawnSync("bash", [hook], { encoding: "utf8" }).stdout, /fresh-job\/TASK\.md/);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
