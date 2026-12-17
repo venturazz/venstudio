@@ -6412,22 +6412,39 @@ export function webglUnavailableReason(dir: string): Promise<string | null> {
 }
 
 /**
+ * The WebGL2 packs the installed style index names for this worker version, whatever is installed here: the intent,
+ * not the outcome. `webglStatus` uses it so a machine that is named a pack it never installed says so, instead of
+ * reporting `needed: false` and leaving the gap unexplained. Pure.
+ */
+export function wantedWebglPacks(index: PacksIndex | null, version: string = VERSION): string[] {
+  if (!index) return [];
+  return index.packs
+    .filter((p) => p.engine === "html-capture" && WEBGL_PACKS.has(p.id) && compareVersions(p.minWorkerVersion, version) <= 0)
+    .map((p) => p.id);
+}
+
+/**
  * This machine's WebGL2 verdict for the packs that draw with it (worker 0.34.0+). `detectCapabilities` withholds those
  * packs from the same probe, so reporting this in the claim lets the portal explain a missing `pack:*` instead of only
- * counting it. `needed` is false when no installed pack draws with WebGL2 — then nothing is withheld and there is
- * nothing to explain. The probe is memoised per Remotion directory, so this costs one browser launch at most.
+ * counting it. `needed` is false when this machine neither has nor is named such a pack — then nothing is withheld and
+ * there is nothing to explain. A pack the index names but this machine never installed is reported in `missing`: that is
+ * a gap of its own, and the one that used to be invisible (no pack installed meant `needed: false`, so the portal had
+ * nothing to show and `provisionRenderer`, which watches exactly this gap, never ran). The probe is memoised per Remotion
+ * directory, so this costs one browser launch at most.
  */
 export async function webglStatus(home: string): Promise<WebglStatusReport> {
   const dir = remotionDir(home);
   const html = (await installedHtmlPacks(dir)).packs;
   const installed = html.filter((p) => WEBGL_PACKS.has(p.id)).map((p) => p.id);
-  if (installed.length === 0) return { needed: false, ready: true, reason: null, packs: [] };
+  const missing = wantedWebglPacks(await readInstalledPacks(home)).filter((id) => !installed.includes(id));
+  if (installed.length === 0 && missing.length === 0) return { needed: false, ready: true, reason: null, packs: [], missing: [] };
   const issue = await webglUnavailableReason(dir);
   return {
     needed: true,
     ready: issue === null,
     reason: issue === null ? null : issue.slice(0, 300),
     packs: installed,
+    missing,
   };
 }
 
@@ -10466,13 +10483,26 @@ interface ProvisionState {
   attempts: number;
   lastAt: string | null;
   lastError: string | null;
+  /**
+   * Which program and packs index spent those attempts: `<version>:<packs index sha>`, or null on a file written before
+   * this field existed. A different stamp means the gap was never really tried on what is here now — see `provisionDue`.
+   */
+  stamp?: string | null;
 }
 
 export const PROVISION_MAX_ATTEMPTS = 3;
 export const PROVISION_RETRY_MS = 6 * 60 * 60_000;
 
-/** Pure: may this worker try the installer now? No within six hours of the last attempt, and not after three. */
-export function provisionDue(state: ProvisionState, now: number): boolean {
+/**
+ * Pure: may this worker try the installer now? No within six hours of the last attempt, and not after three.
+ *
+ * The bound is about a gap the installer cannot close, not about the worker: when `stamp` differs from the state's, this
+ * is a new worker version or a new packs index, so it gets its own three attempts rather than inheriting a failure that
+ * was diagnosed against other code. Without that, a box that burned its three attempts on a since-fixed bug stays stuck
+ * forever — the log's advice is "run the installer once on this machine", which is exactly the manual step this removes.
+ */
+export function provisionDue(state: ProvisionState, now: number, stamp?: string): boolean {
+  if (stamp !== undefined && (state.stamp ?? null) !== stamp) return true;
   if (state.attempts >= PROVISION_MAX_ATTEMPTS) return false;
   const last = state.lastAt ? Date.parse(state.lastAt) : NaN;
   if (!Number.isFinite(last)) return true;
@@ -10486,9 +10516,10 @@ async function readProvisionState(home: string): Promise<ProvisionState> {
       attempts: Number.isFinite(raw.attempts) ? Number(raw.attempts) : 0,
       lastAt: typeof raw.lastAt === "string" ? raw.lastAt : null,
       lastError: typeof raw.lastError === "string" ? raw.lastError : null,
+      stamp: typeof raw.stamp === "string" ? raw.stamp : null,
     };
   } catch {
-    return { attempts: 0, lastAt: null, lastError: null };
+    return { attempts: 0, lastAt: null, lastError: null, stamp: null };
   }
 }
 
@@ -10577,12 +10608,17 @@ async function provisionRenderer(opts: {
   refresh: () => Promise<void>;
 }): Promise<void> {
   if (process.env.VENSTUDIO_NO_PROVISION === "1") return;
-  const state = await readProvisionState(opts.home);
-  if (!provisionDue(state, Date.now())) {
+  // Which program and packs index the attempts below belong to. A new version or a new index is a new gap to close, so
+  // the budget starts over rather than inheriting three failures that were diagnosed against other code.
+  const stamp = `${VERSION}:${(await installedPacksSha(opts.home)) ?? "-"}`;
+  const recorded = await readProvisionState(opts.home);
+  const state: ProvisionState = recorded.stamp === stamp ? recorded : { attempts: 0, lastAt: null, lastError: null, stamp };
+  if (!provisionDue(state, Date.now(), stamp)) {
     if (state.attempts >= PROVISION_MAX_ATTEMPTS) {
       log(
-        `${opts.gap}, and ${PROVISION_MAX_ATTEMPTS} installs from the portal have failed (${state.lastError ?? "no reason recorded"}); ` +
-          `this worker can only take the jobs that do not need it. Run the installer once on this machine to see why.`,
+        `${opts.gap}, and ${PROVISION_MAX_ATTEMPTS} installs from the portal have failed for ${stamp} (${state.lastError ?? "no reason recorded"}); ` +
+          `this worker can only take the jobs that do not need it. The next worker version or packs index gets a fresh try; ` +
+          `run the installer once on this machine to see why it keeps failing.`,
       );
     }
     return;

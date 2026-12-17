@@ -180,11 +180,13 @@ export interface ClaimRequest {
 
 /**
  * The WebGL2 verdict behind the `pack:*` capabilities that need a GPU-less Chromium to draw (worker 0.34.0+).
- * `needed` is false when no installed pack draws with WebGL2: then nothing is withheld and there is nothing to explain.
- * When `needed` and `!ready`, the portal can print `reason` and name the packs it costs.
+ * `needed` is false when this machine neither has nor is named a pack that draws with WebGL2: then nothing is withheld
+ * and there is nothing to explain. When `needed` and `!ready`, the portal can print `reason` and name the packs it
+ * costs; when `needed`, `ready` and `missing` is non-empty, the pack was never installed and the installer is the
+ * repair.
  */
 export interface WebglStatusReport {
-  /** Whether an installed pack draws with WebGL2, so the probe ran at all. */
+  /** Whether this machine wants a pack that draws with WebGL2 — one is installed, or the style index names one. */
   needed: boolean;
   /** Whether the probe passed. Always true when `!needed`. */
   ready: boolean;
@@ -192,6 +194,9 @@ export interface WebglStatusReport {
   reason: string | null;
   /** The WebGL2 packs actually installed here, whatever the verdict: what a failure costs. */
   packs: string[];
+  /** Style-index packs that draw with WebGL2 and are NOT installed here (worker 0.40.0+): what tells "withheld" apart
+   * from "never arrived". Absent from a worker older than that, which reads as "not reported". */
+  missing?: string[];
 }
 
 /**

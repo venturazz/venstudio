@@ -52,6 +52,9 @@ const schema = z.object({
       ready: z.boolean(),
       reason: z.string().max(300).nullable(),
       packs: z.array(z.string().max(80)).max(20),
+      // Worker 0.40.0+: the style-index WebGL2 packs this machine does not have, so "withheld" and "never arrived" can
+      // be told apart. Stripped from a worker that does not send it.
+      missing: z.array(z.string().max(80)).max(20).optional(),
     })
     .optional(),
 });
