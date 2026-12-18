@@ -2,19 +2,28 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { queueReasons, type JobForReasons, type WorkerForReasons } from "./queue-reasons.ts";
 
-test("a channel home missing agent-task does not block another qualified worker or suggest a same-version update", () => {
-  const ready = worker({id:"w2", name:"w2", jobTypes:["agent-task"]});
-  const task = job({type:"agent-task", capability:"echo", channelId:"ch", preferredWorkerId:"w1",priority:0});
-  // w1 runs in hold mode but has no Full Agent profile: the reason names that requirement, not all three.
-  const blocked = worker({agentStatus:{profile:null, override:null, enabled:false}});
-  const msg = queueReasons(task,[blocked,ready],opts).join(" ");
-  assert.match(msg,/inbox-confirmed/);
-  assert.match(msg,/compatible worker/);
-  assert.doesNotMatch(msg,/Update it|more minutes/);
-  const waiting = queueReasons(task,[worker({jobTypes:["agent-task"]}),ready],opts).join(" ");
-  assert.match(waiting,/more minutes/);
-  assert.doesNotMatch(waiting,/w2 is asking/);
-  assert.match(queueReasons({...task,channelId:null},[worker(),ready],opts).join(" "),/more minutes/);
+test("a channel's job is locked to its home worker until an owner releases it", () => {
+  const other = worker({ id: "w2", name: "w2", jobTypes: ["agent-task"] });
+  const home = worker({ id: "w1", name: "w1", agentStatus: { profile: null, override: null, enabled: false } });
+  const task = job({ type: "agent-task", capability: "echo", channelId: "ch", preferredWorkerId: "w1", priority: 0, workerLocked: true });
+
+  const msg = queueReasons(task, [home, other], opts).join(" ");
+  // The lock is stated as a lock, the home's own unmet requirement is still named, no other worker is offered, and no
+  // amount of waiting (or urgency) is promised to change it.
+  assert.match(msg, /Locked to w1: only that worker may claim this job\. Release it on the job page/);
+  assert.match(msg, /inbox-confirmed/);
+  assert.doesNotMatch(msg, /w2 is asking/);
+  assert.doesNotMatch(msg, /more minutes|Urgent jobs skip/);
+  assert.match(queueReasons({ ...task, priority: 10 }, [home, other], opts).join(" "), /Locked to w1/);
+
+  // Released by an owner: any compatible worker may take over, and the reason says who did it.
+  const released = queueReasons({ ...task, takeoverAt: now, takeoverBy: "ven@example.com" }, [home, other], opts).join(" ");
+  assert.match(released, /Lock released by ven@example\.com/);
+  assert.match(released, /w2 is asking for work/);
+  assert.doesNotMatch(released, /more minutes/);
+
+  // A job with no channel but a chosen worker is a preference, not a lock: it is still held for that worker first.
+  assert.match(queueReasons({ ...task, channelId: null, workerLocked: false }, [worker(), other], opts).join(" "), /more minutes/);
 });
 
 test("agent-task reasons name the one unmet requirement", () => {

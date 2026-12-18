@@ -9,7 +9,7 @@ import { Card, CardBody, CardHeader, PageHeader, cn, timeAgo } from "@/component
 import { ConfirmButton, SubmitButton } from "@/components/client.tsx";
 import { JobStatus } from "@/components/status.tsx";
 import { AutoRefresh } from "@/components/auto-refresh.tsx";
-import { cancelJobAction, retryJobAction } from "../actions.ts";
+import { cancelJobAction, releaseJobLockAction, retryJobAction } from "../actions.ts";
 import { promoteArtifactAction } from "../../assets/actions.ts";
 
 export const metadata = { title: "Job" };
@@ -36,6 +36,15 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
   if (!job) notFound();
   const active = job.status === "queued" || job.status === "running";
   const canEdit = hasRole(user.role, "editor");
+  // A lock belongs to the work: an inbox test is only proof on the worker it was sent to, a channel's job belongs to its
+  // home worker. Released means an owner said another compatible worker may take it over.
+  const locked = job.worker_locked === true;
+  const lockReleased = locked && job.takeover_at !== null && job.takeover_at !== undefined;
+  const lockLabel = !locked
+    ? "None"
+    : lockReleased
+      ? `Released by ${job.takeover_by ?? "an owner"}`
+      : `Locked to ${job.preferred_worker ?? "one worker"}`;
   const label = JOB_TYPES[job.type as keyof typeof JOB_TYPES]?.label ?? job.type;
   const waiting = job.status === "queued" ? await explainQueuedJob(id) : [];
 
@@ -52,6 +61,15 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
                 <form action={cancelJobAction.bind(null, id)}>
                   <ConfirmButton variant="danger" message="Cancel this job?">
                     Cancel
+                  </ConfirmButton>
+                </form>
+              )}
+              {canEdit && locked && !lockReleased && job.status === "queued" && (
+                <form action={releaseJobLockAction.bind(null, id)}>
+                  <ConfirmButton
+                    message={`Release the lock on this job? ${job.preferred_worker ?? "The worker it is locked to"} may still claim it; any other compatible worker may now take it over.`}
+                  >
+                    Release lock
                   </ConfirmButton>
                 </form>
               )}
@@ -166,6 +184,7 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
                 ["Needs", job.capability],
                 ["Channel", job.channel ?? "None"],
                 ["Home worker", job.preferred_worker ?? "Any"],
+                ["Claim lock", lockLabel],
                 ["Running on", job.worker ?? "—"],
                 ["Attempts", `${job.attempts} / ${job.max_attempts}`],
                 ["Started", job.started_at ? timeAgo(job.started_at) : "—"],

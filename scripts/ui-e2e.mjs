@@ -1007,6 +1007,30 @@ try {
   if (!/Waking takes minutes/.test((await museCard.getByTestId("muse-honest-note").textContent()) ?? "")) throw new Error("the Muse card lost its honest note");
   if (Number(dbValue("SELECT count(*) FROM jobs WHERE type = 'agent-task'")) !== 0) throw new Error("a disabled Muse test queued a job");
 
+  step("a channel's job is locked to its home worker, and an owner can release the lock");
+  // The home worker is the channel's agent, so a job that inherits it belongs to that worker. draining keeps the worker
+  // from claiming the job before the page is read, so the assertions see the lock rather than a claim.
+  dbExec(`UPDATE workers SET status = 'draining' WHERE name = 'CI Worker'`);
+  dbExec(`UPDATE channels SET home_worker_id = (SELECT id FROM workers WHERE name = 'CI Worker') WHERE name = 'Myth Stories'`);
+  await page.goto(`${APP}/jobs`);
+  await page.selectOption("#type", "echo");
+  await page.selectOption("#channelId", { label: "Myth Stories" });
+  await page.getByRole("button", { name: "Queue job" }).click();
+  await page.waitForURL(/\/jobs\/[0-9a-f-]{36}$/);
+  const lockedJobId = (page.url().split("/").pop() ?? "").trim();
+  await page.getByText("Locked to CI Worker").waitFor();
+  const lockText = (await page.getByText("Locked to CI Worker").first().textContent()) ?? "";
+  if (!/Locked to CI Worker/.test(lockText)) throw new Error(`the claim lock row does not name the worker: ${lockText}`);
+  if (dbValue(`SELECT worker_locked AND takeover_at IS NULL FROM jobs WHERE id = '${lockedJobId}'`) !== "t")
+    throw new Error("a job that inherited the channel's home worker is not locked to it");
+  page.once("dialog", (d) => d.accept());
+  await page.getByRole("button", { name: "Release lock" }).click();
+  await page.getByText(/Released by/).waitFor();
+  if (dbValue(`SELECT takeover_at IS NOT NULL AND takeover_by IS NOT NULL FROM jobs WHERE id = '${lockedJobId}'`) !== "t")
+    throw new Error("the release was not recorded on the job");
+  await shot("05c-job-lock-desktop");
+  dbExec(`UPDATE workers SET status = 'active' WHERE name = 'CI Worker'`);
+
   step("queue an echo job and a smoke test from the Jobs page");
   for (const [type, label] of [
     ["echo", "Echo (connectivity test)"],

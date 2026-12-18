@@ -506,12 +506,22 @@ test("capabilities: plain facts from the worker rows, quota unknown, nothing inv
     load: { running_tasks: 0 },
     accepts_facade_tasks: true,
     quota_state: "unknown",
+    // No readiness in these facts: the portal has no verdict to report, and null says so instead of guessing "ready".
+    readiness: null,
   });
   assert.equal(agents[1]!.status, "offline");
   assert.equal(agents[1]!.accepts_facade_tasks, false);
   assert.equal(agents[2]!.status, "busy");
   assert.equal(agents[2]!.load.running_tasks, 2);
   for (const a of agents) assert.equal(a.quota_state, "unknown");
+
+  // The portal's verdict travels with the plain facts: a caller can tell an agent that never woke from one that did.
+  const [graded] = shapeCapabilities(
+    [{ ...worker(), readiness: { state: "degraded", reason: "wake is not proved", wakeProved: false } }],
+    {},
+    NOW,
+  );
+  assert.deepEqual(graded!.readiness, { state: "degraded", reason: "wake is not proved", wake_proved: false });
 });
 
 test("task view: the public handle", () => {

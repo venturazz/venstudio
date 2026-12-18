@@ -96,6 +96,12 @@ function MuseTestResult({ view }: { view: MuseTestView }) {
           </li>
         ))}
       </ol>
+      {view.byTarget === false && (
+        <p className="font-medium text-danger" data-testid="muse-test-wrong-worker">
+          Answered by another worker: this test is no proof for the worker it was sent to. Send it again — the portal now
+          locks a test to its target.
+        </p>
+      )}
       {view.wakeSec !== null && (
         <p className="font-medium" data-testid="muse-wake">
           Wake latency: {durationText(view.wakeSec)}

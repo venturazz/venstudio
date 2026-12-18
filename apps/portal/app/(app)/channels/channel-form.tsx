@@ -31,7 +31,7 @@ export function ChannelForm({
 }: {
   action: (prev: FormState, fd: FormData) => Promise<FormState>;
   values?: Partial<ChannelValues>;
-  workers: Array<{ id: string; name: string }>;
+  workers: Array<{ id: string; name: string; state?: "ready" | "degraded" | "provisioning"; reason?: string }>;
   submitLabel: string;
 }) {
   const [state, formAction] = useActionState(action, undefined);
@@ -93,12 +93,23 @@ export function ChannelForm({
         <Field label="Videos per day" htmlFor="videosPerDay">
           <Input id="videosPerDay" name="videosPerDay" type="number" min={0} max={24} defaultValue={v.videosPerDay ?? 2} />
         </Field>
-        <Field label="Home worker" htmlFor="homeWorkerId" hint="This channel's jobs go to this worker first. You choose it.">
+        <Field
+          label="Home worker"
+          htmlFor="homeWorkerId"
+          hint="This channel's jobs go to this worker first and are locked to it; you release the lock on a job to hand it over. Only a ready agent is offered here."
+        >
           <Select id="homeWorkerId" name="homeWorkerId" defaultValue={v.homeWorkerId ?? ""}>
             <option value="">Any worker</option>
             {workers.map((w) => (
-              <option key={w.id} value={w.id}>
+              <option
+                key={w.id}
+                value={w.id}
+                // A worker that is not ready is still shown: hiding it would make an unlisted worker look gone. It is
+                // disabled with its reason, except when it is the current value (editing other fields must not force a change).
+                disabled={w.state !== "ready" && w.id !== v.homeWorkerId}
+              >
                 {w.name}
+                {w.state === "ready" ? "" : ` — ${w.state}${w.reason ? `: ${w.reason}` : ""}`}
               </option>
             ))}
           </Select>

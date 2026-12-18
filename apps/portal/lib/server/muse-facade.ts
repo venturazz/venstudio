@@ -13,6 +13,7 @@ import { mergePins, publishedVersionsOf } from "../studio/hermes-skills-gateway.
 import { resolveSuccessor } from "../studio/muse-retry.ts";
 import { artifactRole, withWorkspaceRestore } from "../studio/run-workspace.ts";
 import { taskWorkspaceOfLastFinished } from "./run-workspace.ts";
+import { listWorkerReadiness } from "./worker-ready.ts";
 import { MUSE_RESULT_MAX_BYTES } from "../studio/muse-task.ts";
 import { facadeTimeoutSec } from "../studio/muse-facade.ts";
 import {
@@ -801,6 +802,13 @@ async function museCapabilities(): Promise<ToolOutput> {
   `;
   const running: Record<string, number> = {};
   for (const c of counts) running[String(c.worker_id)] = Number(c.n);
+  // The same verdict the Workers page shows: the worker's report plus the inbox test that proves its wake. Without it a
+  // caller can see "online" for an agent that has never woken, which is the state that cost a batch of tasks.
+  const readiness = new Map((await listWorkerReadiness()).map((r) => [r.id, r]));
+  const facts = workers.map((w) => {
+    const r = readiness.get(w.id);
+    return { ...w, readiness: r ? { state: r.badge.state, reason: r.reason, wakeProved: r.wakeProved } : null };
+  });
   const reasons = museFacadeRefusals({ portalFlag: museFlagOn(), workers });
   return {
     value: {
@@ -808,7 +816,7 @@ async function museCapabilities(): Promise<ToolOutput> {
       reasons,
       task_types: [...FACADE_TASK_TYPES],
       max_wait_s: MAX_FACADE_WAIT_SECONDS,
-      agents: shapeCapabilities(workers, running),
+      agents: shapeCapabilities(facts, running),
     },
   };
 }

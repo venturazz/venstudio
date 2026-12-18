@@ -1421,6 +1421,11 @@ export function normalizeFacadeResult(raw: unknown, files: readonly UploadedFile
 export interface FacadeWorkerFacts extends MuseWorkerFacts {
   /** workers.capabilities, for example agent-task or env:node@22. */
   capabilities?: readonly string[];
+  /**
+   * The portal's own verdict on the worker: the worker's readiness report plus the inbox test that proves its wake
+   * (worker 0.43.0+ / portal 0.44.0+). Absent from callers that do not compute it, and from workers that never reported.
+   */
+  readiness?: { state: "provisioning" | "degraded" | "ready"; reason: string | null; wakeProved: boolean } | null;
 }
 
 export const museReasonFacadeWorker = `Update the Muse worker to ${MUSE_FACADE_WORKER_VERSION} or later (older workers cannot ask questions back or read a facade task)`;
@@ -1456,6 +1461,8 @@ export interface FacadeAgentView {
   load: { running_tasks: number };
   accepts_facade_tasks: boolean;
   quota_state: "unknown";
+  /** Whether the portal calls this worker ready, and the first reason it is not: same verdict as the Workers page. */
+  readiness: { state: "provisioning" | "degraded" | "ready"; reason: string | null; wake_proved: boolean } | null;
 }
 
 /**
@@ -1479,6 +1486,7 @@ export function shapeCapabilities(workers: readonly FacadeWorkerFacts[], running
       load: { running_tasks: running },
       accepts_facade_tasks: readyAgentWorker(w) && facadeVersion(w),
       quota_state: "unknown",
+      readiness: w.readiness ? { state: w.readiness.state, reason: w.readiness.reason, wake_proved: w.readiness.wakeProved } : null,
     };
   });
 }

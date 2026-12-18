@@ -9,6 +9,11 @@ export interface JobForReasons {
   status: string;
   priority: number;
   preferredWorkerId: string | null;
+  /** Locked to the preferred worker: only it may claim the job, unless an owner released the lock. */
+  workerLocked?: boolean;
+  /** When an owner released the lock so another worker may take over. */
+  takeoverAt?: Date | null;
+  takeoverBy?: string | null;
   createdAt: Date;
   runAfter: Date;
 }
@@ -50,14 +55,29 @@ export function queueReasons(job: JobForReasons, workers: WorkerForReasons[], op
 
   const home = live.find(w => w.id === job.preferredWorkerId && w.status === "active");
   const sourceOnly = job.capability === "muse-attach";
-  const bypass = !sourceOnly && job.channelId && job.type === "agent-task" && home?.lastClaimAt &&
+  const released = job.takeoverAt instanceof Date;
+  // Locked means only the preferred worker may claim it: an inbox test belongs to the worker it was sent to, a channel's
+  // job to its home worker. Nothing bypasses it until an owner releases it.
+  const lockedToHome = job.workerLocked === true && !released && job.preferredWorkerId !== null;
+  const bypass = !sourceOnly && !lockedToHome && job.channelId && job.type === "agent-task" && home?.lastClaimAt &&
     (!home.jobTypes.includes(job.type) || !home.capabilities.includes(job.capability));
-  const locked = home && !bypass && !sourceOnly && job.priority < opts.urgentPriority &&
-    opts.now.getTime() - job.createdAt.getTime() < opts.graceMinutes * 60_000;
+  const locked = lockedToHome
+    ? job.priority < opts.urgentPriority
+    : !released && home && !bypass && !sourceOnly && job.priority < opts.urgentPriority &&
+      opts.now.getTime() - job.createdAt.getTime() < opts.graceMinutes * 60_000;
+  if (lockedToHome) {
+    const whom = home ? home.name : "a worker that is no longer enrolled";
+    reasons.push(`Locked to ${whom}: only that worker may claim this job. Release it on the job page to let another compatible worker take over.`);
+  }
+  if (released) {
+    reasons.push(
+      `Lock released${job.takeoverBy ? ` by ${job.takeoverBy}` : ""}${job.preferredWorkerId && home ? `: any compatible worker may take this job from ${home.name}` : ": any compatible worker may claim this job now"}.`,
+    );
+  }
   if (bypass) reasons.push(`${home.name} cannot run this step. Any compatible worker may take it now; the channel home is unchanged.`);
   if (sourceOnly) reasons.push("Only the original worker can import an approved file, even for urgent jobs.");
   for (const w of live) {
-    if ((sourceOnly || locked) && w.id !== job.preferredWorkerId) continue;
+    if ((sourceOnly || lockedToHome) && w.id !== job.preferredWorkerId) continue;
     if (w.status === "draining") {
       reasons.push(`${w.name} is draining, so it takes no new jobs. Resume it on the Workers page.`);
       continue;
@@ -100,7 +120,7 @@ export function queueReasons(job: JobForReasons, workers: WorkerForReasons[], op
     }
   }
 
-  if (locked) {
+  if (locked && !lockedToHome) {
     const waited = (opts.now.getTime() - job.createdAt.getTime()) / 60_000;
     if (waited < opts.graceMinutes) {
       const left = Math.ceil(opts.graceMinutes - waited);
