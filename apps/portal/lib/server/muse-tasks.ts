@@ -49,7 +49,7 @@ export async function queueMuseTest(workerId: string, variant: MuseTestVariant, 
   const worker = workers.find((w) => w.id === workerId) ?? null;
   const reasons = museTestDisabledReasons({ portalFlag: museFlagOn(), worker: worker ?? { id: workerId, name: "", status: "unknown", jobTypes: [], version: null }, anyWorker: workers.length > 0 });
   if (reasons.length > 0) return { ok: false, error: reasons.join(". ") };
-  const jobId = await createJob({ type: "agent-task", payload: museTestPayload(variant), priority: URGENT_PRIORITY, preferredWorkerId: workerId, createdBy });
+  const jobId = await createJob({ type: "agent-task", payload: museTestPayload(variant), priority: URGENT_PRIORITY, preferredWorkerId: workerId, createdBy, locked: true });
   return { ok: true, jobId };
 }
 
@@ -73,6 +73,8 @@ export interface MuseTestView {
   variant: MuseTestVariant;
   status: string;
   workerId: string;
+  /** Whether the worker the test was sent to is the one that answered it. Null while no worker has claimed it. */
+  byTarget: boolean | null;
   steps: MuseStep[];
   lines: string[];
   wakeSec: number | null;
@@ -99,7 +101,7 @@ export async function latestMuseTests(): Promise<Map<string, MuseTestView>> {
 export async function museTestView(jobId: string): Promise<MuseTestView | null> {
   const sql = db();
   const [j] = await sql`
-    SELECT id, status, payload, result, error, created_at, started_at, finished_at, preferred_worker_id
+    SELECT id, status, payload, result, error, created_at, started_at, finished_at, preferred_worker_id, worker_id
     FROM jobs WHERE id = ${jobId} AND type = 'agent-task'
   `;
   if (!j) return null;
@@ -148,6 +150,7 @@ export async function museTestView(jobId: string): Promise<MuseTestView | null> 
     variant,
     status: String(j.status),
     workerId: String(j.preferred_worker_id ?? ""),
+    byTarget: j.worker_id === null || j.worker_id === undefined ? null : String(j.worker_id) === String(j.preferred_worker_id),
     steps,
     lines: museTimelineText(facts),
     wakeSec,

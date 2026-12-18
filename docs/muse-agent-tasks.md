@@ -459,6 +459,26 @@ the Workers page (the Muse test) — an agent cannot send itself one. A worker t
 variable overrides the profile: `muse-full` is only the fallback for a hold started without it. `run.sh profile` says so
 when it sees the variable, and changing the profile is not a substitute for reading what the schedule sets.
 
+### Who may claim a task (portal 0.44.0+)
+
+Two kinds of job belong to one worker, and only that worker claims them:
+
+- **the inbox test** (`payload.museTest`): a test another worker answers proves nothing about the worker being tested, so
+  it is locked to its target. When an older test was answered by a different worker, the card says so and it does not
+  count as proof;
+- **a channel's job**: the channel names a home worker, and its work is that agent's. The lock is not bypassed by
+  urgency, by the 75-minute home-worker grace window, or by a home worker that cannot run the step. The job page shows
+  `Claim lock: Locked to <name>` and offers **Release lock** (editor): after that any compatible worker may take it over,
+  the event and the audit say who released it, and the preferred worker still may claim it. A retry re-applies the lock.
+
+A job that names no channel keeps a **soft** preference: the chosen worker takes it first, and only a worker the portal
+calls *ready* may take it instead — the readiness verdict from the Workers page (report plus the inbox test that proves
+the wake), not a pulse. That is also why the channel's home-worker picker only offers ready agents, with the others
+listed and disabled next to the reason they are not.
+
+`muse_capabilities` now carries the same verdict per agent (`readiness: {state, reason, wake_proved}`), so a caller can
+tell an agent that has never woken from one that has.
+
 ### Repairing a Muse worker in the right order (worker 0.44.0)
 
 Verification before profile, and nothing disturbed on the way:

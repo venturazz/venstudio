@@ -26,7 +26,7 @@ export interface ReadinessBadge {
   /** What starts the agent, in the worker's words. */
   wake: string | null;
   /** The newest synthetic inbox test the portal sent this worker, and where it stands. Null = none sent. */
-  wakeTest: { status: string; wakeSec: number | null } | null;
+  wakeTest: { status: string; wakeSec: number | null; byTarget?: boolean | null } | null;
 }
 
 const STATE_VALUES = ["ready", "degraded"] as const;
@@ -110,8 +110,9 @@ export function readinessBadge(input: {
    * The newest synthetic inbox test the portal sent this worker (the Muse test task on the Workers page). Wake is proved
    * by that test completing — the agent woke for it on its own, finished it, uploaded out/DONE and the portal acked it —
    * not by a hook being installed, declared or confirmed. The portal holds this fact; the worker cannot.
+   * `byTarget: false` means another worker answered the test, which proves nothing about this one.
    */
-  wakeTest?: { status: string; wakeSec: number | null } | null;
+  wakeTest?: { status: string; wakeSec: number | null; byTarget?: boolean | null } | null;
   now?: Date;
 }): ReadinessBadge {
   const now = input.now ?? new Date();
@@ -147,16 +148,20 @@ export function readinessBadge(input: {
   }
   if (report.render.proved.length === 0) reasons.push("no renderer passed its probe on this machine");
   if (takesAgentTasks) {
+    const proved = wakeTest?.status === "succeeded" && wakeTest.byTarget !== false;
     if (report.wake.mechanism === "none") {
       reasons.push("it takes agent tasks but has no wake this worker can see, so no job would start");
-    } else if (wakeTest?.status !== "succeeded") {
+    } else if (!proved) {
       // Consent (--inbox-confirmed), a written hook and a declared native hook are all claims. The only proof the portal
       // accepts is its own synthetic inbox test completing: the agent woke for it, finished it, uploaded out/DONE and
-      // the portal acked that. The portal sends the test — an agent cannot send itself one.
+      // the portal acked that. The portal sends the test — an agent cannot send itself one — and the test is locked to
+      // the worker it was sent to: one answered by another worker proves nothing about this one.
       reasons.push(
-        wakeTest
-          ? `the inbox test the portal sent is ${wakeTest.status}: wake is proved only when it wakes, finishes and the portal acks it`
-          : "wake is not proved: no completed inbox test yet — send one with the Muse test on this page (a hook or --inbox-confirmed is not that proof)",
+        wakeTest && wakeTest.status === "succeeded" && wakeTest.byTarget === false
+          ? "the inbox test was answered by another worker, not this one: a test is proof only for the worker it was sent to"
+          : wakeTest
+            ? `the inbox test the portal sent is ${wakeTest.status}: wake is proved only when it wakes, finishes and the portal acks it`
+            : "wake is not proved: no completed inbox test yet — send one with the Muse test on this page (a hook or --inbox-confirmed is not that proof)",
       );
     }
   }

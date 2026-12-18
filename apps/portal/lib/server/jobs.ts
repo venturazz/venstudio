@@ -5,6 +5,7 @@ import { db } from "./db.ts";
 import { cloneFailureOutcome, clonePayload, clonesOnRetry, requeueWouldApply, supersededBy } from "../studio/muse-retry.ts";
 import { facadeCloneRefusal, isFacadePayload } from "../studio/muse-facade.ts";
 import { payloadForWorker } from "../studio/run-workspace.ts";
+import { workerIsReady } from "./worker-ready.ts";
 
 /** Lease length. A worker must heartbeat within this window or the job is requeued. */
 export const LEASE_SECONDS = 120;
@@ -87,19 +88,30 @@ export async function createJob(input: {
   createdBy: string | null;
   /** Overrides the type's capability, e.g. a render-video job for an engine that needs more than ffmpeg. */
   capability?: Capability;
-  /** The worker that should take it (default: the channel's home worker). With an urgent priority any worker may. */
+  /** The worker that should take it (default: the channel's home worker). Unless locked, urgent jobs any worker may. */
   preferredWorkerId?: string | null;
+  /** Lock the job to the preferred worker: no priority, grace window or incompatible home bypasses the lock. */
+  locked?: boolean;
 }) {
   const def = JOB_TYPES[input.type];
   const capability: Capability = input.capability ?? def.capability;
   const sql = db();
+  const payload = JSON.stringify(input.payload ?? {});
   const [job] = await sql`
-    INSERT INTO jobs (type, capability, payload, channel_id, preferred_worker_id, priority, created_by)
+    INSERT INTO jobs (type, capability, payload, channel_id, preferred_worker_id, priority, created_by, worker_locked)
     VALUES (
-      ${input.type}, ${capability}, ${JSON.stringify(input.payload ?? {})}::text::jsonb,
+      ${input.type}, ${capability}, ${payload}::text::jsonb,
       ${input.channelId ?? null},
       COALESCE(${input.preferredWorkerId ?? null}::uuid, (SELECT home_worker_id FROM channels WHERE id = ${input.channelId ?? null})),
-      ${input.priority ?? 0}, ${input.createdBy}
+      ${input.priority ?? 0}, ${input.createdBy},
+      -- A lock is a property of the work, not of the caller's intent: an inbox test belongs to the worker it was sent
+      -- to, and a channel's job belongs to the channel's home worker — but only when that home worker is what the job
+      -- inherited. An explicit pin (the machine that drew the approved stills) is a routing preference, not the
+      -- channel's agent, and keeps its urgent failover.
+      ${input.locked === true}::boolean
+        OR (${payload}::text::jsonb ? 'museTest')
+        OR (${input.channelId ?? null}::uuid IS NOT NULL AND ${input.preferredWorkerId ?? null}::uuid IS NULL
+            AND (SELECT home_worker_id FROM channels WHERE id = ${input.channelId ?? null}) IS NOT NULL)
     )
     RETURNING id
   `;
@@ -121,6 +133,7 @@ interface CloneSource {
   payload: Record<string, unknown>;
   channel_id: string | null;
   preferred_worker_id: string | null;
+  worker_locked: boolean;
   attempts: number;
   max_attempts: number;
   created_by: string | null;
@@ -134,6 +147,7 @@ function toCloneSource(r: Record<string, unknown>): CloneSource {
     payload: r.payload as Record<string, unknown>,
     channel_id: (r.channel_id as string | null) ?? null,
     preferred_worker_id: (r.preferred_worker_id as string | null) ?? null,
+    worker_locked: r.worker_locked === true,
     attempts: r.attempts as number,
     max_attempts: r.max_attempts as number,
     created_by: (r.created_by as string | null) ?? null,
@@ -151,9 +165,9 @@ async function supersedeWithClone(
   o: { closeOld: boolean; runAfterSec: number },
 ): Promise<string> {
   const [n] = await tx`
-    INSERT INTO jobs (type, capability, priority, payload, channel_id, preferred_worker_id, attempts, max_attempts, run_after, created_by, message)
+    INSERT INTO jobs (type, capability, priority, payload, channel_id, preferred_worker_id, worker_locked, attempts, max_attempts, run_after, created_by, message)
     VALUES ('agent-task', ${old.capability}, ${old.priority}, ${JSON.stringify(clonePayload(old.payload, old.id))}::text::jsonb,
-      ${old.channel_id}, ${old.preferred_worker_id}, ${o.closeOld ? old.attempts : 0}, ${old.max_attempts},
+      ${old.channel_id}, ${old.preferred_worker_id}, ${old.worker_locked}, ${o.closeOld ? old.attempts : 0}, ${old.max_attempts},
       now() + make_interval(secs => ${o.runAfterSec}), ${old.created_by}, 'Retry of an earlier attempt')
     RETURNING id
   `;
@@ -313,6 +327,9 @@ export async function claimJob(workerId: string, capabilities: Capability[], job
   const types = jobTypes.filter((t) => known.includes(t));
   await reapExpiredLeases();
   const sql = db();
+  // A worker that has not proved itself ready still claims the jobs addressed to it, and jobs addressed to nobody; it
+  // may not take over a job another worker was chosen for (the claim below allows that only for a ready worker).
+  const ready = await workerIsReady(workerId);
   const rows = await sql.begin(async (tx) => {
     return tx`
       WITH next AS (
@@ -324,19 +341,30 @@ export async function claimJob(workerId: string, capabilities: Capability[], job
           AND j.type = ANY(${types}::text[])
           AND (j.capability <> 'muse-attach' OR j.preferred_worker_id = ${workerId})
           AND (
-            j.preferred_worker_id IS NULL
-            OR j.preferred_worker_id = ${workerId}
-            -- Only a channel's production agent stages may bypass an incompatible home.
-            -- Unknown (never claimed) is not evidence of incompatibility. Never relax source-bound imports.
-            OR (j.channel_id IS NOT NULL AND j.type = 'agent-task' AND j.capability <> 'muse-attach'
-                AND EXISTS (SELECT 1 FROM workers h WHERE h.id = j.preferred_worker_id
-                  AND h.last_claim_at IS NOT NULL
-                  AND (NOT (j.type = ANY(h.job_types)) OR NOT (j.capability = ANY(h.capabilities)))))
-            OR j.priority >= ${URGENT_PRIORITY}
-            OR j.created_at < now() - make_interval(mins => ${HOME_WORKER_GRACE_MINUTES})
-            OR NOT EXISTS (SELECT 1 FROM workers w WHERE w.id = j.preferred_worker_id AND w.status = 'active'
-              AND w.last_seen_at IS NOT NULL
-              AND w.last_seen_at > now() - make_interval(mins => ${HOME_WORKER_AWAKE_MINUTES}))
+            -- Locked: an inbox test belongs to the worker it was sent to, a channel's job to its home worker. Nothing
+            -- bypasses the lock until an owner releases it (takeover_at), not urgency, not the grace window, not an
+            -- incompatible home.
+            (j.worker_locked OR j.payload ? 'museTest')
+              AND (j.preferred_worker_id IS NULL OR j.preferred_worker_id = ${workerId} OR j.takeover_at IS NOT NULL)
+            OR
+            -- Unlocked: the worker chosen for it first, then any ready worker, then the old emergency bypasses.
+            NOT (j.worker_locked OR j.payload ? 'museTest')
+              AND (
+                j.preferred_worker_id IS NULL
+                OR j.preferred_worker_id = ${workerId}
+                OR ${ready}::boolean
+                -- Only a channel's production agent stages may bypass an incompatible home.
+                -- Unknown (never claimed) is not evidence of incompatibility. Never relax source-bound imports.
+                OR (j.channel_id IS NOT NULL AND j.type = 'agent-task' AND j.capability <> 'muse-attach'
+                    AND EXISTS (SELECT 1 FROM workers h WHERE h.id = j.preferred_worker_id
+                      AND h.last_claim_at IS NOT NULL
+                      AND (NOT (j.type = ANY(h.job_types)) OR NOT (j.capability = ANY(h.capabilities)))))
+                OR j.priority >= ${URGENT_PRIORITY}
+                OR j.created_at < now() - make_interval(mins => ${HOME_WORKER_GRACE_MINUTES})
+                OR NOT EXISTS (SELECT 1 FROM workers w WHERE w.id = j.preferred_worker_id AND w.status = 'active'
+                  AND w.last_seen_at IS NOT NULL
+                  AND w.last_seen_at > now() - make_interval(mins => ${HOME_WORKER_AWAKE_MINUTES}))
+              )
           )
         ORDER BY (j.priority >= ${URGENT_PRIORITY}) DESC, (j.preferred_worker_id = ${workerId}) DESC NULLS LAST,
                  j.priority DESC, j.created_at
@@ -462,9 +490,26 @@ export async function retryJob(jobId: string) {
   }
   const [row] = await db()`
     UPDATE jobs SET status = 'queued', attempts = 0, error = NULL, cancel_requested = false,
-      run_after = now(), finished_at = NULL, progress = 0, message = 'Requeued'
+      run_after = now(), finished_at = NULL, progress = 0, message = 'Requeued',
+      -- A requeue respects the lock again: a release given for an earlier attempt does not carry over.
+      takeover_at = NULL, takeover_by = NULL
     WHERE id = ${jobId} AND status IN ('failed', 'cancelled')
     RETURNING id
   `;
   if (row) await addJobEvent(jobId, "info", "Requeued manually");
+}
+
+/**
+ * Releases a job's claim lock so another compatible worker may take it: the owner's takeover. Only a queued, locked job
+ * that has not been released yet. Returns when it was released, or null when there was nothing to release.
+ */
+export async function releaseJobLock(jobId: string, by: string): Promise<Date | null> {
+  const [row] = await db()`
+    UPDATE jobs SET takeover_at = now(), takeover_by = ${by}
+    WHERE id = ${jobId} AND status = 'queued' AND worker_locked AND takeover_at IS NULL
+    RETURNING takeover_at
+  `;
+  if (!row) return null;
+  await addJobEvent(jobId, "info", `Lock released by ${by}: any compatible worker may claim this job now`);
+  return new Date(row.takeover_at as string | Date);
 }

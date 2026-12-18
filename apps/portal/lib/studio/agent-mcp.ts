@@ -261,7 +261,7 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
     name: "muse_capabilities",
     tier: "read",
     description:
-      "The Muse agents (workers) the studio knows: status (online, busy, offline), version, capabilities, job types, environment probes, running tasks, and whether each accepts Muse tasks. Quota is reported as unknown. Read only.",
+      "The Muse agents (workers) the studio knows: status (online, busy, offline), version, capabilities, job types, environment probes, running tasks, the portal's readiness verdict (state, the first reason it is not ready, whether its wake is proved by a completed inbox test), and whether each accepts Muse tasks. Quota is reported as unknown. Read only.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
@@ -323,7 +323,7 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
           },
           additionalProperties: false,
         },
-        agent: { type: "string", maxLength: FACADE_LIMITS.agentName, description: 'Optional: "any" (default) or a worker name from muse_capabilities, a soft preference.' },
+        agent: { type: "string", maxLength: FACADE_LIMITS.agentName, description: 'Optional: "any" (default) or a worker name from muse_capabilities. A soft preference: that worker takes it first, and only a worker the portal calls ready may take it instead.' },
         capabilities: { type: "array", maxItems: FACADE_LIMITS.listItems, items: { type: "string", maxLength: 60 }, description: "Optional capabilities the worker must report." },
         priority: { type: "string", enum: ["low", "normal", "high"] },
         deadline_at: { type: "string", description: "Optional ISO date and time in the future." },

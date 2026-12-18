@@ -8,6 +8,7 @@ import { ConfirmButton } from "@/components/client.tsx";
 import { JobStatus } from "@/components/status.tsx";
 import { ChannelForm } from "../channel-form.tsx";
 import { deleteChannel, updateChannel } from "../actions.ts";
+import { listWorkerReadiness } from "@/lib/server/worker-ready.ts";
 
 export const metadata = { title: "Channel" };
 
@@ -18,7 +19,8 @@ export default async function ChannelPage({ params }: { params: Promise<{ id: st
   const sql = db();
   const [[c], workers, jobs] = await Promise.all([
     sql`SELECT * FROM channels WHERE id = ${id}`,
-    sql`SELECT id, name FROM workers WHERE status <> 'revoked' ORDER BY name`,
+    // Only a ready agent is offered as a home worker; the others are listed with the reason they are not.
+    listWorkerReadiness(),
     sql`SELECT id, type, status, created_at FROM jobs WHERE channel_id = ${id} ORDER BY created_at DESC LIMIT 10`,
   ]);
   if (!c) notFound();
@@ -34,7 +36,7 @@ export default async function ChannelPage({ params }: { params: Promise<{ id: st
             {canEdit ? (
               <ChannelForm
                 action={updateChannel.bind(null, id)}
-                workers={workers.map((w) => ({ id: w.id, name: w.name }))}
+                workers={workers.map((w) => ({ id: w.id, name: w.name, state: w.badge.state, reason: w.badge.reasons[0] ?? "" }))}
                 submitLabel="Save changes"
                 values={{
                   name: c.name,

@@ -7,7 +7,7 @@ import type { JobType } from "@venstudio/protocol";
 import { requireUser } from "@/lib/server/auth.ts";
 import { audit } from "@/lib/server/audit.ts";
 import { requestMeta } from "@/lib/server/request.ts";
-import { cancelJob, createJob, JOB_TYPES, retryJob, URGENT_PRIORITY } from "@/lib/server/jobs.ts";
+import { cancelJob, createJob, JOB_TYPES, releaseJobLock, retryJob, URGENT_PRIORITY } from "@/lib/server/jobs.ts";
 import { fail, str, type FormState } from "@/lib/form.ts";
 
 const schema = z.object({
@@ -52,5 +52,26 @@ export async function retryJobAction(id: string) {
   if (!z.uuid().safeParse(id).success) return;
   await retryJob(id);
   await audit({ userId: user.id, action: "job.retry", target: id, ip: (await requestMeta()).ip });
+  revalidatePath(`/jobs/${id}`);
+}
+
+/**
+ * Releases a job's claim lock so another compatible worker may take it over: the owner's way out of a job locked to a
+ * worker that is degraded, asleep or gone. The lock is not removed, it is superseded: the event and the audit record say
+ * who released it, and the preferred worker is unchanged.
+ */
+export async function releaseJobLockAction(id: string) {
+  const user = await requireUser("editor");
+  if (!z.uuid().safeParse(id).success) return;
+  const released = await releaseJobLock(id, user.email ?? user.id);
+  if (released) {
+    await audit({
+      userId: user.id,
+      action: "job.release_lock",
+      target: id,
+      detail: { at: released.toISOString() },
+      ip: (await requestMeta()).ip,
+    });
+  }
   revalidatePath(`/jobs/${id}`);
 }

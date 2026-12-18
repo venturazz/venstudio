@@ -124,3 +124,19 @@ test("the badge never invents detail the worker did not send", () => {
   assert.equal(badge.browser, "chrome");
   assert.equal(badge.withheld.length, 0);
 });
+test("a test answered by another worker proves nothing about this one", () => {
+  const badge = readinessBadge({
+    readiness: good,
+    jobTypes: ["agent-task"],
+    wakeTest: { status: "succeeded", wakeSec: 40, byTarget: false },
+  });
+  assert.equal(badge.state, "degraded", "another worker's success is not this worker's proof");
+  assert.match(badge.reasons.join("\n"), /answered by another worker, not this one/);
+
+  const unprefixed = readinessBadge({
+    readiness: good,
+    jobTypes: ["agent-task"],
+    wakeTest: { status: "succeeded", wakeSec: 40 },
+  });
+  assert.equal(unprefixed.state, "ready", "an older row with no claimant fact is judged on its status alone");
+});
