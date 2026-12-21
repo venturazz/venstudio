@@ -23,6 +23,8 @@ import { Alert, Badge, Card, CardBody, CardHeader, EmptyState, PageHeader, timeA
 import { ConfirmButton, CopyButton, SubmitButton } from "@/components/client.tsx";
 import { WorkerPresence } from "@/components/status.tsx";
 import { summarizeWorker } from "@/lib/studio/worker-summary.ts";
+import { listConnectorKeys } from "@/lib/server/muse-connector.ts";
+import { ConnectorSection } from "./connector-section.tsx";
 import { EnrollForm } from "./enroll-form.tsx";
 import { MuseTestCard } from "./muse-test.tsx";
 import {
@@ -109,6 +111,8 @@ export default async function WorkersPage() {
   ]);
   const isOwner = user.role === "owner";
   const APP_URL = portalUrl();
+  // Connector keys (hashes and display prefixes only) for the owner's "Muse connector" sections.
+  const connectorKeys = isOwner ? await listConnectorKeys(workers.map((x) => String(x.id))) : new Map();
   // What a worker is actually worth in the queue: one style = one pack capability, and the capability only exists once
   // that pack is installed and its probe passed. Portal engines (hermes) are not worker-rendered and are left out.
   const stylesForWorkers = (await vendoredStyles()).packs.filter((p) => !isPortalEngine(p.engine));
@@ -227,6 +231,20 @@ export default async function WorkersPage() {
                             ))}
                           </ul>
                         </details>
+                      )}
+                      {isOwner && w.status !== "revoked" && (
+                        <ConnectorSection
+                          workerId={String(w.id)}
+                          workerName={String(w.name)}
+                          portalUrl={APP_URL}
+                          keys={connectorKeys.get(String(w.id)) ?? []}
+                          check={{
+                            workerStatus: String(w.status),
+                            workerVersion: typeof w.version === "string" ? w.version : null,
+                            readinessState: readiness.state,
+                            readinessReason: readiness.reasons[0] ?? null,
+                          }}
+                        />
                       )}
                       {w.status !== "revoked" && w.host === "muse" && (
                         <details className="text-sm" data-testid={`profile-${w.id}`}>
