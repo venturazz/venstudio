@@ -20,6 +20,8 @@ import { storyboardGate, SCRIPT_LENGTH_TOLERANCE, type GateResult } from "./qc.t
 import type { Template } from "./templates.ts";
 import type { Idea, ResearchNote, ScriptOutput } from "./director.ts";
 import { prose, IDEA_ANGLE_MAX } from "./director.ts";
+import { doNotRepeatMarkdown, varietyIssue, type Footprint, type VarietyReport } from "./variety.ts";
+import { MAX_AUTO_REVISIONS } from "./autonomy.ts";
 
 export const PRODUCE_BRIEF_FILE = "BRIEF.md";
 export const PRODUCE_NOTES_FILE = "NOTES.md";
@@ -32,6 +34,16 @@ const MAX_TEXT = 4000;
 const MAX_SCRIPT = 20_000;
 const MAX_SOURCES = 30;
 const MAX_SKILLS_USED = 10;
+/** The creative protocol (validateProduce): how many of each the agent must hand in, and how long each text may be. */
+export const CONCEPTS_MIN = 3;
+export const CONCEPTS_MAX = 6;
+export const DEVIATIONS_MIN = 2;
+export const DEVIATIONS_MAX = 8;
+export const CRITIQUE_MIN = 2;
+export const CRITIQUE_MAX = 8;
+const LINE_MIN = 8;
+/** Two concepts whose angles share this much of their words are one idea in different words. */
+const CONCEPT_ANGLE_SAME = 0.7;
 const BEATS = ["hook", "setup", "body", "payoff", "cta", "outro"] as const;
 
 export interface ProduceFacts {
@@ -46,6 +58,8 @@ export interface ProduceFacts {
   durationSec: number;
   language: string;
   wordsPerMinute: number;
+  /** The channel's last produced videos in this style, newest first: the "do not repeat" list. Optional. */
+  recent?: readonly Footprint[];
 }
 
 const clip = (s: string, max: number) => (s.length > max ? `${s.slice(0, max)}…` : s);
@@ -75,6 +89,8 @@ export function produceBriefMarkdown(f: ProduceFacts): string {
   if (b && b.mustAvoid.length > 0) out.push("", "It must not:", ...b.mustAvoid.map((m) => `- ${m}`));
   out.push("", `Length: about ${f.durationSec} seconds (${f.format === "short" ? "a vertical short" : "a long video"}). Narration language: ${f.language}.`);
   if (f.pastTitles.length > 0) out.push("", "## Already made on this channel (do not repeat them)", "", ...f.pastTitles.slice(0, 40).map((t) => `- ${clip(t, 140)}`));
+  const again = doNotRepeatMarkdown(f.recent ?? []);
+  if (again) out.push("", again.trimEnd());
   return out.join("\n") + "\n";
 }
 
@@ -100,8 +116,20 @@ export function producePromptMarkdown(
     "",
     "- The idea, the angle, the structure, the order, the pacing, the number and length of scenes, what is on screen.",
     `- The look. The style of this run is ${design.name}: ${clip(design.brief, 600)} Its palette (${design.palette.join(", ")}) and type (${clip(design.typography, 200)}) are where it starts, not a cage.`,
-    "- The skills listed in TASK.md are a library of how others made videos. Read the ones that help, take what serves this video, and leave the rest. Copying a skill's example is not the job; making this brief work is.",
+    "- The skills listed in TASK.md are a library of how others made videos: a toolbox and a sample, never the answer. Read the ones that help, take what serves this video, and leave the rest. Copying a skill's example is not the job; making this brief work is.",
     "- Whether to research. If you state facts, list them in sources with the page you took them from, so the owner can check them.",
+    "",
+    "## How to work: options, not recipes",
+    "",
+    "A skill is a sample of what already exists. The first idea a skill suggests is the one every other video has, so do not stop at it.",
+    "",
+    `1. Before you build anything, write at least ${CONCEPTS_MIN} concepts that are genuinely different (a different angle, structure and look, not three wordings of one idea). For each: a title, the angle, why it fits the brief, and what you would borrow from which skill, one line each.`,
+    "2. Choose one and say why. Distinctiveness over compliance, within the hard checks below: prefer the concept the brief's channel has not done.",
+    `3. Make at least ${DEVIATIONS_MIN} deliberate deviations from the skills you read: a major choice (structure, pacing, palette, type, motion, how the story opens) that the skill would not make. Name the skill, say what you changed and why.`,
+    "4. Build it, then look: take stills with tools/stills, change something, measure again. Measuring one version is not iterating.",
+    `5. After looking at the stills, write at least ${CRITIQUE_MIN} concrete weaknesses you saw and the change you made for each.`,
+    "",
+    "The studio checks that these are present and different from each other, that deviations name a real skill, and that this video is not too close in colours, scene structure, words and skills to the channel's last videos (see Do not repeat in BRIEF.md when there are any). A video that is too similar is sent back.",
     "",
     "## What the studio checks (the video is refused if one fails)",
     "",
@@ -116,15 +144,19 @@ export function producePromptMarkdown(
     "",
     "```json",
     '{"idea":{"title":"...","angle":"...","why":"one or two sentences: why this is the video the brief asks for"},',
+    ' "concepts":[{"title":"...","angle":"...","reason":"why it fits the brief","borrows":[{"skill":"skill-id","what":"one line"}]}],',
+    ' "chosen":{"concept":"the title of the concept you chose","why":"why this one"},',
+    ' "deviations":[{"skill":"skill-id","what":"what you did differently","why":"why"}],',
+    ' "critique":[{"weakness":"what looked wrong in the stills","change":"what you changed"}],',
     ' "script":"the full narration",',
     ' "scenes":[{"beat":"hook","seconds":3.5,"caption":"..."}],',
     ' "note":"for the owner: the choices you made and what you changed after looking",',
     ' "sources":[{"claim":"...","url":"https://..."}],',
-    ' "skillsUsed":[{"id":"skill-id","how":"what you took from it"}]}',
+    ' "skillsUsed":[{"id":"skill-id","how":"what you took from it"}],',
+    ' "memory":"your notes for the next video of this channel and style (see NOTES.md)"}',
     "```",
     "",
-    ' "memory":"your notes for the next video of this channel and style (see NOTES.md)"}',
-    "",
+    `concepts: ${CONCEPTS_MIN} to ${CONCEPTS_MAX}, with different titles; borrows may be empty for a concept that takes nothing from a skill. deviations: at least ${DEVIATIONS_MIN}, each naming a skill from the library or from skillsUsed. critique: at least ${CRITIQUE_MIN}.`,
     "sources and skillsUsed may be empty lists.",
     "",
     "## Memory",
@@ -176,8 +208,20 @@ export function producePromptMarkdown(
   return lines.join("\n") + "\n";
 }
 
+export interface Concept {
+  title: string;
+  angle: string;
+  reason: string;
+  borrows: Array<{ skill: string; what: string }>;
+}
+
 export interface ProduceResult {
   idea: { title: string; angle: string; why: string };
+  /** Creative protocol. Results stored before it have empty lists (readProduce). */
+  concepts: Concept[];
+  chosen: { concept: string; why: string };
+  deviations: Array<{ skill: string; what: string; why: string }>;
+  critique: Array<{ weakness: string; change: string }>;
   script: string;
   design: HtmlDesign;
   note: string;
@@ -197,7 +241,7 @@ export function capText(text: string, max: number): string {
 }
 
 /** NOTES.md: the agent's own notes from earlier videos and the owner's notes on them. Pure. */
-export function produceNotesMarkdown(m: { notes: string; ownerNotes: string } | null): string {
+export function produceNotesMarkdown(m: { notes: string; ownerNotes: string } | null, recent: readonly Footprint[] = []): string {
   const notes = m?.notes.trim() ?? "";
   const owner = m?.ownerNotes.trim() ?? "";
   return [
@@ -211,6 +255,7 @@ export function produceNotesMarkdown(m: { notes: string; ownerNotes: string } | 
     "",
     owner || "(None yet.)",
     "",
+    ...(recent.length > 0 ? [doNotRepeatMarkdown(recent).trimEnd(), ""] : []),
   ].join("\n");
 }
 
@@ -235,8 +280,135 @@ function str(v: unknown, name: string, max: number, issues: string[], required =
   return v.trim().slice(0, max);
 }
 
+/** Text compared without case, accents' spacing or punctuation, so "The Bridge!" and "the bridge" are one. */
+export function normalText(s: string): string {
+  return s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+/** A skill id as the library lists it: no leading slash, no @version. */
+export function skillKey(id: string): string {
+  return id.trim().replace(/^\/+/, "").replace(/@.*$/, "").toLowerCase();
+}
+
+function words(s: string): Set<string> {
+  return new Set(normalText(s).split(" ").filter((w) => w.length > 2));
+}
+
+function wordOverlap(a: string, b: string): number {
+  const x = words(a);
+  const y = words(b);
+  if (x.size === 0 || y.size === 0) return 0;
+  let both = 0;
+  for (const w of x) if (y.has(w)) both += 1;
+  return both / (x.size + y.size - both);
+}
+
+/** A list field of result.json: its objects, and an issue when it is missing or too short. */
+function listOf(v: unknown, name: string, min: number, max: number, issues: string[]): unknown[] {
+  if (!Array.isArray(v)) {
+    issues.push(`${name} must be a list of at least ${min}`);
+    return [];
+  }
+  if (v.length < min) issues.push(`${name} has ${v.length}; at least ${min} are needed`);
+  if (v.length > max) issues.push(`${name} has ${v.length}; at most ${max} are allowed`);
+  return v.slice(0, max);
+}
+
+/** A line of the protocol: text of at least LINE_MIN characters (so "ok" does not count), cut at `max`. */
+function line(v: unknown, name: string, max: number, issues: string[]): string {
+  if (typeof v !== "string" || v.trim().length < LINE_MIN) {
+    issues.push(`${name} must be text of at least ${LINE_MIN} characters`);
+    return "";
+  }
+  if (v.length > max) issues.push(`${name} is longer than ${max} characters`);
+  return v.trim().slice(0, max);
+}
+
+/**
+ * The creative protocol of a produce answer: concepts, the chosen one, deviations from skills and critique after
+ * looking. Structural only: the studio checks they are there, different from each other and name real things; whether
+ * they are good is the owner's call. `library` is the skill ids the worker listed (undefined from an older worker). Pure.
+ */
+function validateProtocol(value: Record<string, unknown>, used: readonly string[], library: readonly string[] | undefined, issues: string[]): Pick<ProduceResult, "concepts" | "chosen" | "deviations" | "critique"> {
+  const concepts: Concept[] = [];
+  const seen = new Set<string>();
+  for (const [i, c] of listOf(value.concepts, "concepts", CONCEPTS_MIN, CONCEPTS_MAX, issues).entries()) {
+    const n = `concepts ${i + 1}`;
+    if (!isRecord(c)) {
+      issues.push(`${n} must be {title, angle, reason, borrows}`);
+      continue;
+    }
+    const title = str(c.title, `${n} title`, 140, issues);
+    const key = normalText(title);
+    if (key && seen.has(key)) issues.push(`${n} title "${title.slice(0, 60)}" is the same as another concept: concepts must be different`);
+    if (key) seen.add(key);
+    const angle = line(c.angle, `${n} angle`, 300, issues);
+    const reason = line(c.reason, `${n} reason`, 300, issues);
+    const borrows: Concept["borrows"] = [];
+    if (c.borrows !== undefined && !Array.isArray(c.borrows)) issues.push(`${n} borrows must be a list of {skill, what}`);
+    for (const [j, b] of (Array.isArray(c.borrows) ? c.borrows : []).slice(0, 4).entries()) {
+      if (!isRecord(b) || typeof b.skill !== "string" || !b.skill.trim() || typeof b.what !== "string" || !b.what.trim()) {
+        issues.push(`${n} borrows ${j + 1} must be {skill, what}`);
+        continue;
+      }
+      if (b.what.length > 160 || b.what.includes("\n")) issues.push(`${n} borrows ${j + 1} what must be one line of at most 160 characters`);
+      borrows.push({ skill: b.skill.trim().slice(0, 64), what: b.what.trim().replace(/\s+/g, " ").slice(0, 160) });
+    }
+    concepts.push({ title, angle, reason, borrows });
+  }
+  // The same idea in different words is one concept.
+  for (let i = 0; i < concepts.length; i++) {
+    for (let j = i + 1; j < concepts.length; j++) {
+      if (concepts[i].angle && wordOverlap(concepts[i].angle, concepts[j].angle) >= CONCEPT_ANGLE_SAME) issues.push(`concepts ${i + 1} and ${j + 1} have almost the same angle: concepts must be genuinely different`);
+    }
+  }
+  const ch = isRecord(value.chosen) ? value.chosen : null;
+  if (!ch) issues.push("chosen must be {concept, why}");
+  let chosenTitle = "";
+  if (ch) {
+    const ref = typeof ch.concept === "number" ? concepts[ch.concept - 1]?.title : typeof ch.concept === "string" ? concepts.find((c) => normalText(c.title) === normalText(ch.concept as string))?.title : undefined;
+    if (!ref) issues.push("chosen concept must be the title (or number) of one of the concepts");
+    chosenTitle = ref ?? "";
+  }
+  const chosen = { concept: chosenTitle, why: ch ? line(ch.why, "chosen why", 600, issues) : "" };
+  const known = new Set([...(library ?? []), ...used].map(skillKey).filter(Boolean));
+  const deviations: ProduceResult["deviations"] = [];
+  const dseen = new Set<string>();
+  for (const [i, d] of listOf(value.deviations, "deviations", DEVIATIONS_MIN, DEVIATIONS_MAX, issues).entries()) {
+    const n = `deviations ${i + 1}`;
+    if (!isRecord(d)) {
+      issues.push(`${n} must be {skill, what, why}`);
+      continue;
+    }
+    const skill = str(d.skill, `${n} skill`, 64, issues);
+    // With no skill known at all (no library came back and none was used) there is nothing to name: the check is off.
+    if (skill && known.size > 0 && !known.has(skillKey(skill))) issues.push(`${n} names skill "${skill.slice(0, 40)}", which is not in the library or in skillsUsed`);
+    const what = line(d.what, `${n} what`, 300, issues);
+    const why = line(d.why, `${n} why`, 300, issues);
+    const key = `${skillKey(skill)}|${normalText(what)}`;
+    if (what && dseen.has(key)) issues.push(`${n} repeats another deviation`);
+    dseen.add(key);
+    deviations.push({ skill, what, why });
+  }
+  const critique: ProduceResult["critique"] = [];
+  const cseen = new Set<string>();
+  for (const [i, c] of listOf(value.critique, "critique", CRITIQUE_MIN, CRITIQUE_MAX, issues).entries()) {
+    const n = `critique ${i + 1}`;
+    if (!isRecord(c)) {
+      issues.push(`${n} must be {weakness, change}`);
+      continue;
+    }
+    const weakness = line(c.weakness, `${n} weakness`, 300, issues);
+    const change = line(c.change, `${n} change`, 300, issues);
+    if (weakness && cseen.has(normalText(weakness))) issues.push(`${n} repeats another weakness`);
+    cseen.add(normalText(weakness));
+    critique.push({ weakness, change });
+  }
+  return { concepts, chosen, deviations, critique };
+}
+
 /** result.json of a produce task with the page files from out/, checked. The page goes through validateHtmlDesign. Pure. */
-export function validateProduce(value: unknown, page: ReadonlyArray<{ path: string; text: string }> | null | undefined, check: { vendored: readonly string[] }): Validated<ProduceResult> {
+export function validateProduce(value: unknown, page: ReadonlyArray<{ path: string; text: string }> | null | undefined, check: { vendored: readonly string[]; library?: readonly string[] }): Validated<ProduceResult> {
   const issues: string[] = [];
   if (!isRecord(value)) return { ok: false, issues: ["result.json must be an object with idea, script, scenes and note"] };
   const idea = isRecord(value.idea) ? value.idea : {};
@@ -260,13 +432,14 @@ export function validateProduce(value: unknown, page: ReadonlyArray<{ path: stri
   for (const k of (Array.isArray(value.skillsUsed) ? value.skillsUsed : []).slice(0, MAX_SKILLS_USED)) {
     if (isRecord(k) && typeof k.id === "string" && k.id.trim()) skillsUsed.push({ id: k.id.trim().slice(0, 64), how: typeof k.how === "string" ? k.how.trim().slice(0, 300) : "" });
   }
+  const protocol = validateProtocol(value, skillsUsed.map((k) => k.id), check.library, issues);
   // The page note in the review is the agent's note to the owner, cut to what the page record holds.
   const pageNote = note.slice(0, PAGE_LIMITS.note) || title;
   const checked = validateHtmlDesign(mergePageFiles({ note: pageNote, scenes: value.scenes }, page ?? null), { vendored: check.vendored });
   if (!checked.ok) issues.push(...checked.issues);
   if (issues.length > 0 || !checked.ok) return { ok: false, issues };
   const memory = typeof value.memory === "string" ? capText(value.memory, MEMORY_MAX_CHARS) : "";
-  return { ok: true, value: { idea: { title, angle, why }, script, design: checked.value, note: note.slice(0, MAX_TEXT), sources, skillsUsed, memory } };
+  return { ok: true, value: { idea: { title, angle, why }, ...protocol, script, design: checked.value, note: note.slice(0, MAX_TEXT), sources, skillsUsed, memory } };
 }
 
 /**
@@ -274,7 +447,21 @@ export function validateProduce(value: unknown, page: ReadonlyArray<{ path: stri
  * The narration lands in the word range; the scenes fit the renderer's shot limit and cover the narration. Which beats
  * the story has, how fast it opens, how many alternative hooks it tried: not checked, those are the producer's. Pure.
  */
-export function produceGate(r: ProduceResult, template: Template, o: { durationSec: number; wordsPerMinute: number; narrationSec: number }): GateResult {
+export function produceGate(
+  r: ProduceResult,
+  template: Template,
+  o: {
+    durationSec: number;
+    wordsPerMinute: number;
+    narrationSec: number;
+    /** Automatic revisions this stage has had so far. At MAX_AUTO_REVISIONS the creative issues become notes. */
+    autoRevisions?: number;
+    /** Comparison with the channel's last videos (variety.ts), or null when there was none or it could not be made. */
+    variety?: VarietyReport | null;
+    /** The `measure` of the job's result: what the worker found of the agent's measuring. Absent is fine. */
+    measure?: unknown;
+  },
+): GateResult {
   const issues: string[] = [];
   const count = r.script.split(/\s+/).filter(Boolean).length;
   const words = narrationWordRange(o.durationSec, o.wordsPerMinute);
@@ -283,7 +470,36 @@ export function produceGate(r: ProduceResult, template: Template, o: { durationS
   const shots = r.design.scenes.map((s) => ({ beatRole: s.beat, seconds: s.seconds }));
   const free: Template = { ...template, beats: [], family: "ambient" };
   issues.push(...storyboardGate(free, shots, o.narrationSec).issues);
-  return { gate: "G-script", passed: issues.length === 0, issues, executor: "muse" };
+  // Originality: asked for through the automatic revision, then only told to the owner. Never a reason to fail for good.
+  const creative: string[] = [];
+  const similar = o.variety ? varietyIssue(o.variety) : null;
+  if (similar) creative.push(similar);
+  const iterate = iterationIssue(o.measure);
+  if (iterate) creative.push(iterate);
+  const notes: string[] = [];
+  if (o.variety && o.variety.level === "warn") notes.push(o.variety.summary);
+  if ((o.autoRevisions ?? 0) >= MAX_AUTO_REVISIONS) notes.push(...creative.map((c) => `Not fixed after ${MAX_AUTO_REVISIONS} automatic revisions: ${c}`));
+  else issues.push(...creative);
+  return { gate: "G-script", passed: issues.length === 0, issues, ...(notes.length > 0 ? { notes } : {}), executor: "muse" };
+}
+
+export const NO_ITERATION_ISSUE = "No iteration: you measured one version; look, change something, measure again";
+
+/**
+ * The iteration gate. `measure` is what the worker put in the job result: the worker's check of the measuring log
+ * ({pageVersions, ...}, which exists only when the tools ran) or {tools: true} / {unavailable} when they were not used.
+ * One page version measured is no iteration. Nothing is asked when the tools were unavailable or there is no data. Pure.
+ */
+export function iterationIssue(measure: unknown): string | null {
+  if (!isRecord(measure) || "unavailable" in measure) return null;
+  if (typeof measure.pageVersions !== "number") return null;
+  return measure.pageVersions < 2 ? NO_ITERATION_ISSUE : null;
+}
+
+/** The skill ids a produce job's result lists as its library ("id@version"), or undefined for a worker that lists none. Pure. */
+export function libraryOfResult(result: unknown): string[] | undefined {
+  const lib = isRecord(result) && isRecord(result.produce) ? result.produce.library : undefined;
+  return Array.isArray(lib) ? lib.filter((x): x is string => typeof x === "string").map(skillKey) : undefined;
 }
 
 /** The idea row of a produce run: one idea (the producer chose it), so the run has a topic and a frozen brief. Pure. */
@@ -307,5 +523,14 @@ export function readProduce(output: unknown): ProduceResult | null {
   if (!isRecord(output) || !isRecord(output.produce)) return null;
   const p = output.produce;
   if (!isRecord(p.idea) || typeof p.script !== "string" || !isRecord(p.design)) return null;
-  return p as unknown as ProduceResult;
+  // Results stored before the creative protocol have none of its fields: read as empty, never as an error.
+  const list = (v: unknown) => (Array.isArray(v) ? v : []);
+  const ch = isRecord(p.chosen) ? p.chosen : {};
+  return {
+    ...(p as unknown as ProduceResult),
+    concepts: list(p.concepts) as Concept[],
+    chosen: { concept: typeof ch.concept === "string" ? ch.concept : "", why: typeof ch.why === "string" ? ch.why : "" },
+    deviations: list(p.deviations) as ProduceResult["deviations"],
+    critique: list(p.critique) as ProduceResult["critique"],
+  };
 }
