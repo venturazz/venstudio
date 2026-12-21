@@ -47,7 +47,7 @@ test("a machine with nothing says so, and still refuses an engine it does not ha
 test("the summary an owner reads ends with the reason it is degraded, not with a green light", async () => {
   const h = home();
   const text = readinessSummary(await readinessReport(h, "tick"));
-  assert.match(text, /^worker 0\.44\.0: degraded/m);
+  assert.match(text, /^worker 0\.45\.0: degraded/m);
   assert.match(text, /browser: none/);
   assert.match(text, /refusal: ok — refused with/);
   assert.match(text, /degraded: /);
