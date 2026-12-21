@@ -11,6 +11,10 @@ Both check the same key and call the same functions (`apps/portal/lib/studio/age
 `startRun` with Muse producing the video, so the readiness checks, quality gates, Muse memory and review modes apply as
 for a person who clicked New Video.
 
+> The Muse side has its own door: a Muse agent calls VenStudio through a per-worker key (`vsw_...`) at
+> `/api/connector/*`, see [muse-connector.md](muse-connector.md). That is separate from the agent keys (`vsk_...`)
+> described here, which are for outside agents such as Hermes.
+
 ## One still and cross-session results (worker 0.28.0+)
 
 These generate-tier operations create dedicated tasks, never a production run. They do not grant render or filesystem access to a thinking task. Use a stable request_id and poll muse_task_wait on the returned child task_id. As with other tasks, reusing the request with different arguments is a conflict. A new capture requires a new request, not a reply.

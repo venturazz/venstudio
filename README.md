@@ -112,6 +112,7 @@ Approve each update, or Off). Older workers need one manual update first: see `d
 ## Agent access
 
 - An outside agent (Hermes) can start and steer videos over MCP or REST with a per-agent key: [docs/agent-mcp.md](docs/agent-mcp.md).
+- A Muse agent can call VenStudio as native tools through Muse's custom connector, with one key per worker: [docs/muse-connector.md](docs/muse-connector.md). Multi-office production is a design only: [docs/plans/office-model.md](docs/plans/office-model.md).
 
 ## Owner recovery and YouTube keys
 
