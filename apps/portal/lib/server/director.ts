@@ -13,9 +13,9 @@ import { MUSE_POLL_SEC, museOverflowApplies, runsOnMuse, type MuseThinkStage, ty
 import { renderParamsForStyle } from "../studio/scene-plan.ts";
 import { applyReviewMode } from "../studio/review-mode.ts";
 import { addMuseOwnerNote, readMuseMemory, saveMuseNotes } from "./muse-memory.ts";
+import type { Footprint } from "../studio/variety.ts";
 import { loadVarietyHistory, produceJobFacts } from "./variety.ts";
-import { varietyReport, footprintOf } from "../studio/variety.ts";
-import { produceNotesMarkdown, produceBriefMarkdown, produceGate, produceIdea, producePromptMarkdown, produceResearch, produceScript, readProduce, validateProduce, type ProduceFacts, type ProduceResult } from "../studio/produce.ts";
+import { produceNotesMarkdown, produceBriefMarkdown, finishProduce, producePromptMarkdown, produceResearch, produceScript, readProduce, validateProduce, type ProduceFacts, type ProduceResult } from "../studio/produce.ts";
 import { hermesBusyNow, hermesGateFull } from "./hermes-gate.ts";
 import { isPortalEngine } from "../studio/render-engine.ts";
 import { getCapabilities } from "./capabilities.ts";
@@ -504,7 +504,9 @@ async function produceStage(run: RunInfo, st: StageRow, template: Template, ctx:
   if (!d.ok) return d;
   const pace = await paceForRun(run.config.language);
   const wpm = wordsPerMinuteFor(template, pace.learned ? pace.wpm : undefined);
-  const history = await loadVarietyHistory(run);
+  const existing = typeof st.output.museJobId === "string" ? st.output.museJobId : "";
+  // The channel's last videos are read where they are used (starting the job, finishing it), not on every wait-poll.
+  const history = existing ? [] : await loadVarietyHistory(run);
   const facts: ProduceFacts = {
     recent: history,
     niche: run.niche,
@@ -518,11 +520,11 @@ async function produceStage(run: RunInfo, st: StageRow, template: Template, ctx:
     wordsPerMinute: wpm,
   };
   const validate = (v: unknown, page?: ReadonlyArray<{ path: string; text: string }> | null, library?: string[]) => validateProduce(v, page, { vendored: d.brief.vendored, ...(library ? { library } : {}) });
-  const existing = typeof st.output.museJobId === "string" ? st.output.museJobId : "";
   let answer: ProduceResult;
   // The job that made this version (after any clone on retry): its workspace is the one the next revision restores.
   let madeBy = "";
   let jobMeasure: unknown;
+  let finishHistory: Footprint[] = [];
   if (existing) {
     const state = await pollMuseStage(existing, "idea");
     if (state.kind === "wait") return { ok: false, error: state.text, museWait: { jobId: state.jobId, until: new Date(Date.now() + state.pollSec * 1000), text: state.text } };
@@ -530,9 +532,11 @@ async function produceStage(run: RunInfo, st: StageRow, template: Template, ctx:
     const jobFacts = await produceJobFacts(state.jobId);
     jobMeasure = jobFacts.measure;
     const checked = validate(state.value, state.page, jobFacts.library);
+    // Only the page and the answer's basic shape stop the run; a weak creative protocol goes through the gate.
     if (!checked.ok) return { ok: false, error: `The video Muse produced was not usable: ${checked.issues.slice(0, 6).join("; ")}` };
     answer = checked.value;
     madeBy = state.jobId;
+    finishHistory = await loadVarietyHistory(run);
     // What it learned goes with the channel and style, whatever the owner decides about this video.
     await saveMuseNotes(run.channelId, template.styleId, run.id, answer.memory).catch((err) => console.error("muse memory save failed", run.id, err));
   } else {
@@ -561,11 +565,8 @@ async function produceStage(run: RunInfo, st: StageRow, template: Template, ctx:
     const text = "Waiting for a Muse worker to take the video";
     return { ok: false, error: text, museWait: { jobId, until: new Date(Date.now() + MUSE_POLL_SEC * 1000), text } };
   }
-  const narrationSec = estimateNarrationSec(answer.script, wpm);
-  const idea = produceIdea(answer);
-  const variety = varietyReport(footprintOf(answer), history);
   const autoRevisions = typeof st.output.autoRevisions === "number" ? st.output.autoRevisions : 0;
-  const gate = produceGate(answer, template, { durationSec: run.config.durationSec, wordsPerMinute: wpm, narrationSec, autoRevisions, variety, measure: jobMeasure });
+  const { idea, variety, gate } = finishProduce(answer, template, { durationSec: run.config.durationSec, wordsPerMinute: wpm, history: finishHistory, autoRevisions, measure: jobMeasure });
   return { ok: true, result: { ideas: [idea] }, gate, ...(gate.notes && gate.notes.length > 0 ? { notes: gate.notes } : {}), extra: { produce: answer, chosenIdea: idea, variety, ...(madeBy ? { [PRODUCE_JOB_KEY]: madeBy } : {}) } };
 }
 

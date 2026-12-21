@@ -4,7 +4,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CONCEPTS_MIN, CRITIQUE_MIN, DEVIATIONS_MIN, NO_ITERATION_ISSUE, iterationIssue, libraryOfResult, produceBriefMarkdown, produceGate, produceNotesMarkdown, producePromptMarkdown, readProduce, validateProduce, type ProduceFacts, type ProduceResult } from "./produce.ts";
+import { CONCEPTS_MIN, CRITIQUE_MIN, DEVIATIONS_MIN, NO_ITERATION_ISSUE, iterationIssue, libraryOfResult, finishProduce, produceBriefMarkdown, produceGate, produceNotesMarkdown, producePromptMarkdown, readProduce, validateProduce, type ProduceFacts, type ProduceResult } from "./produce.ts";
 import { MAX_AUTO_REVISIONS } from "./autonomy.ts";
 import { VARIETY_TOO_SIMILAR, footprintOf, varietyReport, type VarietyReport } from "./variety.ts";
 import { seedTemplates } from "./templates.ts";
@@ -84,7 +84,7 @@ const GOOD_ANSWER = () => ({
 const CHECK = { vendored: [] as string[], library: ["news-explainer", "story-time"] };
 const issuesOf = (v: unknown) => {
   const r = validateProduce(v, PAGE_FILES, CHECK);
-  return r.ok ? [] : r.issues;
+  return r.ok ? (r.value.protocolIssues ?? []) : r.issues;
 };
 
 test("a produce answer with a full creative protocol is accepted and the chosen concept resolves to its title", () => {
@@ -201,4 +201,51 @@ test("BRIEF.md and NOTES.md carry the do-not-repeat summary only when there is a
 test("the produce job's result lists the library as skill ids without versions", () => {
   assert.deepEqual(libraryOfResult({ produce: { library: ["News-Explainer@1.0.0", "story-time@2"] } }), ["news-explainer", "story-time"]);
   assert.equal(libraryOfResult({}), undefined);
+});
+
+test("a missing or botched protocol still validates; it goes to the gate as issues, then notes after the cap", () => {
+  const bare = GOOD_ANSWER() as Record<string, unknown>;
+  for (const k of ["concepts", "chosen", "deviations", "critique"]) delete bare[k];
+  const r = validateProduce(bare, PAGE_FILES, CHECK);
+  assert.ok(r.ok, JSON.stringify(r));
+  const a = (r as { value: ProduceResult }).value;
+  assert.ok((a.protocolIssues ?? []).length >= 4);
+  const first = produceGate(a, TEMPLATE_FULL, GATE_O);
+  assert.ok(!first.passed);
+  assert.ok(first.issues.some((i) => /^Creative protocol: concepts must be a list of at least 3/.test(i)));
+  const capped = produceGate(a, TEMPLATE_FULL, { ...GATE_O, autoRevisions: MAX_AUTO_REVISIONS });
+  assert.ok(!capped.issues.some((i) => /Creative protocol/.test(i)));
+  assert.ok(capped.notes?.every((n) => n.startsWith("Not fixed after")) && (capped.notes?.length ?? 0) >= 4);
+  const good = produceGate(answer(), TEMPLATE_FULL, GATE_O);
+  assert.ok(!good.issues.some((i) => /Creative protocol/.test(i)));
+});
+
+test("a page that is not valid still fails validation", () => {
+  const r = validateProduce({ ...GOOD_ANSWER(), script: "" }, PAGE_FILES, CHECK);
+  assert.ok(!r.ok);
+});
+
+test("concept angles in another language are compared by words, and short different angles pass", () => {
+  const a = GOOD_ANSWER();
+  a.concepts[0].angle = "Los cables son cuerdas de violín";
+  a.concepts[1].angle = "Un ingeniero escucha el puente";
+  a.concepts[2].angle = "Un tornillo canta en la tormenta";
+  assert.deepEqual(issuesOf(a), []);
+});
+
+test("finishProduce wires history, autoRevisions and the measure into the gate and the variety report", () => {
+  const prev = footprintOf(answer(), "R-3");
+  const o = { durationSec: 6, wordsPerMinute: 150, history: [prev], autoRevisions: 0, measure: { pageVersions: 1 } };
+  const first = finishProduce(answer(), TEMPLATE_FULL, o);
+  assert.equal(first.idea.title, "Why bridges hum");
+  assert.equal(first.variety.checked, 1);
+  assert.equal(first.variety.closest?.code, "R-3");
+  assert.ok(first.gate.issues.includes(NO_ITERATION_ISSUE));
+  assert.ok(first.gate.issues.some((i) => /Too similar/.test(i)));
+  const capped = finishProduce(answer(), TEMPLATE_FULL, { ...o, autoRevisions: MAX_AUTO_REVISIONS });
+  assert.ok(!capped.gate.issues.some((i) => /Too similar|No iteration/.test(i)));
+  assert.ok((capped.gate.notes ?? []).some((n) => /Not fixed after/.test(n)));
+  const none = finishProduce(answer(), TEMPLATE_FULL, { ...o, history: [], measure: undefined });
+  assert.equal(none.variety.checked, 0);
+  assert.ok(!none.gate.issues.some((i) => /Too similar|No iteration/.test(i)));
 });

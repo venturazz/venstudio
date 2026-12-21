@@ -20,7 +20,8 @@ import { storyboardGate, SCRIPT_LENGTH_TOLERANCE, type GateResult } from "./qc.t
 import type { Template } from "./templates.ts";
 import type { Idea, ResearchNote, ScriptOutput } from "./director.ts";
 import { prose, IDEA_ANGLE_MAX } from "./director.ts";
-import { doNotRepeatMarkdown, varietyIssue, type Footprint, type VarietyReport } from "./variety.ts";
+import { doNotRepeatMarkdown, footprintOf, varietyIssue, varietyReport, type Footprint, type VarietyReport } from "./variety.ts";
+import { estimateNarrationSec } from "./voice.ts";
 import { MAX_AUTO_REVISIONS } from "./autonomy.ts";
 
 export const PRODUCE_BRIEF_FILE = "BRIEF.md";
@@ -229,6 +230,11 @@ export interface ProduceResult {
   skillsUsed: Array<{ id: string; how: string }>;
   /** The agent's rewritten memory for this channel and style, at most MEMORY_MAX_CHARS. "" when it wrote none. */
   memory: string;
+  /**
+   * What is wrong with the creative protocol (too few concepts, a deviation naming no real skill, ...). Set only when
+   * something is: the answer is still usable, produceGate sends these back for revision and then turns them into notes.
+   */
+  protocolIssues?: string[];
 }
 
 /** Text cut to `max` characters at the last line break before it (or hard, when there is none). Pure. */
@@ -326,7 +332,7 @@ function line(v: unknown, name: string, max: number, issues: string[]): string {
 
 /**
  * The creative protocol of a produce answer: concepts, the chosen one, deviations from skills and critique after
- * looking. Structural only: the studio checks they are there, different from each other and name real things; whether
+ * looking. Problems are collected in `issues` (the caller decides whether they stop the run). Structural only: the studio checks they are there, different from each other and name real things; whether
  * they are good is the owner's call. `library` is the skill ids the worker listed (undefined from an older worker). Pure.
  */
 function validateProtocol(value: Record<string, unknown>, used: readonly string[], library: readonly string[] | undefined, issues: string[]): Pick<ProduceResult, "concepts" | "chosen" | "deviations" | "critique"> {
@@ -432,14 +438,15 @@ export function validateProduce(value: unknown, page: ReadonlyArray<{ path: stri
   for (const k of (Array.isArray(value.skillsUsed) ? value.skillsUsed : []).slice(0, MAX_SKILLS_USED)) {
     if (isRecord(k) && typeof k.id === "string" && k.id.trim()) skillsUsed.push({ id: k.id.trim().slice(0, 64), how: typeof k.how === "string" ? k.how.trim().slice(0, 300) : "" });
   }
-  const protocol = validateProtocol(value, skillsUsed.map((k) => k.id), check.library, issues);
+  const protocolIssues: string[] = [];
+  const protocol = validateProtocol(value, skillsUsed.map((k) => k.id), check.library, protocolIssues);
   // The page note in the review is the agent's note to the owner, cut to what the page record holds.
   const pageNote = note.slice(0, PAGE_LIMITS.note) || title;
   const checked = validateHtmlDesign(mergePageFiles({ note: pageNote, scenes: value.scenes }, page ?? null), { vendored: check.vendored });
   if (!checked.ok) issues.push(...checked.issues);
   if (issues.length > 0 || !checked.ok) return { ok: false, issues };
   const memory = typeof value.memory === "string" ? capText(value.memory, MEMORY_MAX_CHARS) : "";
-  return { ok: true, value: { idea: { title, angle, why }, ...protocol, script, design: checked.value, note: note.slice(0, MAX_TEXT), sources, skillsUsed, memory } };
+  return { ok: true, value: { idea: { title, angle, why }, ...protocol, script, design: checked.value, note: note.slice(0, MAX_TEXT), sources, skillsUsed, memory, ...(protocolIssues.length > 0 ? { protocolIssues } : {}) } };
 }
 
 /**
@@ -471,7 +478,7 @@ export function produceGate(
   const free: Template = { ...template, beats: [], family: "ambient" };
   issues.push(...storyboardGate(free, shots, o.narrationSec).issues);
   // Originality: asked for through the automatic revision, then only told to the owner. Never a reason to fail for good.
-  const creative: string[] = [];
+  const creative: string[] = (r.protocolIssues ?? []).map((p) => `Creative protocol: ${p}`);
   const similar = o.variety ? varietyIssue(o.variety) : null;
   if (similar) creative.push(similar);
   const iterate = iterationIssue(o.measure);
@@ -481,6 +488,21 @@ export function produceGate(
   if ((o.autoRevisions ?? 0) >= MAX_AUTO_REVISIONS) notes.push(...creative.map((c) => `Not fixed after ${MAX_AUTO_REVISIONS} automatic revisions: ${c}`));
   else issues.push(...creative);
   return { gate: "G-script", passed: issues.length === 0, issues, ...(notes.length > 0 ? { notes } : {}), executor: "muse" };
+}
+
+/**
+ * What the idea stage does with a validated produce answer: the variety comparison against `history`, the gate (with the
+ * stage's automatic revisions and the worker's measure) and the idea row. director.ts adds the job key and returns it. Pure.
+ */
+export function finishProduce(
+  answer: ProduceResult,
+  template: Template,
+  o: { durationSec: number; wordsPerMinute: number; history: readonly Footprint[]; autoRevisions: number; measure: unknown },
+): { idea: Idea; variety: VarietyReport; gate: GateResult } {
+  const narrationSec = estimateNarrationSec(answer.script, o.wordsPerMinute);
+  const variety = varietyReport(footprintOf(answer), o.history);
+  const gate = produceGate(answer, template, { durationSec: o.durationSec, wordsPerMinute: o.wordsPerMinute, narrationSec, autoRevisions: o.autoRevisions, variety, measure: o.measure });
+  return { idea: produceIdea(answer), variety, gate };
 }
 
 export const NO_ITERATION_ISSUE = "No iteration: you measured one version; look, change something, measure again";
