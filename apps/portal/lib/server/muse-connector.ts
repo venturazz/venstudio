@@ -186,14 +186,17 @@ export async function authenticateConnector(req: Request): Promise<{ ok: true; w
 // ---------------------------------------------------------------------------------------------------------------
 // This worker's jobs
 
-/** The jobs this worker is running now (jobs.worker_id and status running), with their codes. Never another worker's. */
+/**
+ * The agent-task jobs this worker is running now (jobs.worker_id and status running), with their codes. Never another
+ * worker's. Only agent-task, the one type the per-job bridge serves (shouldIssueBridge), so the connector reaches no more.
+ */
 async function runningJobs(workerId: string): Promise<Array<RunningJob & { locked: boolean; startedAt: string | null }>> {
   const rows = await db()`
     SELECT j.id, j.type, j.worker_locked, j.started_at, j.payload->>'stage' AS stage, mt.code AS task_code, pr.code AS run_code
     FROM jobs j
     LEFT JOIN muse_tasks mt ON mt.current_job_id = j.id
     LEFT JOIN pipeline_runs pr ON pr.id::text = j.payload->>'runId'
-    WHERE j.worker_id = ${workerId} AND j.status = 'running'
+    WHERE j.worker_id = ${workerId} AND j.status = 'running' AND j.type = 'agent-task'
     ORDER BY j.started_at DESC NULLS LAST
     LIMIT ${CONNECTOR_LIMITS.listMax}
   `;
@@ -210,7 +213,7 @@ async function runningJobs(workerId: string): Promise<Array<RunningJob & { locke
 
 /** The BridgeJob of a job this worker runs, so the shared tool layer can serve it. Null when it is not running here. */
 async function bridgeJobOf(workerId: string, jobId: string): Promise<BridgeJob | null> {
-  const [row] = await db()`SELECT id, worker_id, payload, cancel_requested FROM jobs WHERE id = ${jobId} AND worker_id = ${workerId} AND status = 'running'`;
+  const [row] = await db()`SELECT id, worker_id, payload, cancel_requested FROM jobs WHERE id = ${jobId} AND worker_id = ${workerId} AND status = 'running' AND type = 'agent-task'`;
   if (!row) return null;
   const payload = asRecord(row.payload);
   return { id: String(row.id), workerId, payload, runId: runScope(payload), cancelRequested: Boolean(row.cancel_requested) };
@@ -342,17 +345,39 @@ export async function runConnectorTool(w: ConnectorWorker, name: string, rawArgs
     }
   }
   // Every call is audited with the worker and the key id, never the key. Arguments are not copied (they may be long).
-  await audit({ workerId: w.workerId, action: `connector.call.${name}`, target: jobId, detail: { keyId: w.keyId, status: result.status } });
+  // The work is already done at this point, so a failing audit write must not turn it into a 500: log without secrets.
+  try {
+    await audit({ workerId: w.workerId, action: `connector.call.${name}`, target: jobId, detail: { keyId: w.keyId, status: result.status } });
+  } catch (err) {
+    console.error("connector audit failed", name, err instanceof Error ? err.message : String(err));
+  }
   return result;
 }
 
-/** Reads a request body under the size cap. Returns the text, or the HTTP answer to send. */
+/**
+ * Reads a request body under the size cap. Returns the text, or the HTTP answer to send. The stream is read chunk by
+ * chunk and stopped as soon as the cap is passed, so a chunked body without content-length is never buffered whole.
+ * The status of a refusal is the one decideBodySize decides.
+ */
 export async function readConnectorBody(req: Request): Promise<{ ok: true; text: string } | { ok: false; response: Response }> {
+  const tooBig = (d: { error: string; status: number }) => ({ ok: false as const, response: Response.json({ ok: false, error: d.error }, { status: d.status, headers: noStore }) });
   const declared = Number(req.headers.get("content-length") ?? "0");
   const early = decideBodySize(declared, 0);
-  if (!early.ok) return { ok: false, response: Response.json({ ok: false, error: early.error }, { status: 413, headers: noStore }) };
-  const text = await req.text();
-  const size = decideBodySize(declared, Buffer.byteLength(text, "utf8"));
-  if (!size.ok) return { ok: false, response: Response.json({ ok: false, error: size.error }, { status: 413, headers: noStore }) };
-  return { ok: true, text };
+  if (!early.ok) return tooBig(early);
+  if (!req.body) return { ok: true, text: "" };
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    const size = decideBodySize(declared, total);
+    if (!size.ok) {
+      await reader.cancel().catch(() => undefined);
+      return tooBig(size);
+    }
+    chunks.push(value);
+  }
+  return { ok: true, text: Buffer.concat(chunks).toString("utf8") };
 }

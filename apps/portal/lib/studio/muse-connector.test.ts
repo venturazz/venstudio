@@ -159,6 +159,8 @@ test("caps: calls per key and per worker, and body size", () => {
   assert.deepEqual(decideBodySize(10, 10), { ok: true });
   assert.equal(decideBodySize(CONNECTOR_LIMITS.bodyBytes + 1, 0).ok, false);
   assert.equal(decideBodySize(0, CONNECTOR_LIMITS.bodyBytes + 1).ok, false);
+  const big = decideBodySize(0, CONNECTOR_LIMITS.bodyBytes + 1);
+  assert.equal(big.ok === false && big.status, 413);
 });
 
 test("school data is caught anywhere in the arguments", () => {

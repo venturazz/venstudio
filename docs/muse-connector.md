@@ -61,7 +61,7 @@ The values the card shows, in case you set it up by hand:
 
 All tools take JSON arguments. The ones about a job take an optional `task`: a job id, an `MU-` code or a `VS-` code.
 It is optional when exactly one task runs on this worker; otherwise it is required and the error lists the candidates.
-A job of another worker, or one that is not running, is a plain 404.
+A job of another worker, or one that is not running, is a plain 404. Only `agent-task` jobs are served, the same as the per-job bridge; render and publish jobs of the worker are not visible to the connector.
 
 | Tool | What it does |
 | --- | --- |

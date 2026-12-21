@@ -15,3 +15,7 @@ CREATE TABLE worker_connector_keys (
 );
 
 CREATE INDEX worker_connector_keys_worker_idx ON worker_connector_keys(worker_id);
+
+-- The connector counts its recent calls from audit_log by worker and time (server/muse-connector.ts recentCalls), which
+-- the created_at index alone serves poorly on a busy portal.
+CREATE INDEX audit_log_worker_created_idx ON audit_log(worker_id, created_at DESC);

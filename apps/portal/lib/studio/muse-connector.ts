@@ -67,7 +67,7 @@ export function cleanKeyLabel(input: unknown): string {
 export const CONNECTOR_UNAUTHENTICATED_MESSAGE = "Authentication required. Send the connector key of this worker as a Bearer token. The owner makes it on the Workers page.";
 export const CONNECTOR_UNAUTHENTICATED_BODY = { ok: false, error: CONNECTOR_UNAUTHENTICATED_MESSAGE } as const;
 
-export type AccessDecision = { ok: true } | { ok: false; status: 401 | 403 | 404 | 409 | 429; error: string };
+export type AccessDecision = { ok: true } | { ok: false; status: 401 | 403 | 404 | 409 | 413 | 429; error: string };
 
 /** What the key row and its worker look like to the access rule. */
 export interface KeyFacts {
@@ -179,7 +179,7 @@ export function decideConnectorRate(c: { keyCallsLastMinute: number; workerCalls
 /** The decision for a body size, by the length it declares and the text actually read. */
 export function decideBodySize(declared: number, actualBytes: number): AccessDecision {
   return Math.max(declared || 0, actualBytes) > CONNECTOR_LIMITS.bodyBytes
-    ? { ok: false, status: 429, error: `Request body is larger than ${CONNECTOR_LIMITS.bodyBytes} bytes` }
+    ? { ok: false, status: 413, error: `Request body is larger than ${CONNECTOR_LIMITS.bodyBytes} bytes` }
     : { ok: true };
 }
 
