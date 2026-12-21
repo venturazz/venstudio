@@ -891,8 +891,9 @@ KEY_A=$(conn_key); KEY_B=$(conn_key)
 KEY_A_ID=$(conn_add "$WORKER" "$KEY_A")
 conn_add "$OTHER" "$KEY_B" >/dev/null
 [ "$(q "SELECT count(*) FROM worker_connector_keys WHERE key_hash = '$KEY_A'")" = "0" ] || fail "a connector key is stored in the clear"
-JOB_A=$(q "INSERT INTO jobs (type, capability, status, worker_id, started_at, lease_expires_at, payload) VALUES ('echo','echo','running','$WORKER', now(), now() + interval '1 hour', '{}') RETURNING id")
-JOB_B=$(q "INSERT INTO jobs (type, capability, status, worker_id, started_at, lease_expires_at, payload) VALUES ('echo','echo','running','$OTHER', now(), now() + interval '1 hour', '{}') RETURNING id")
+# The connector serves agent-task jobs only (runningJobs), so the fixtures are agent-task jobs that are running now.
+JOB_A=$(q "INSERT INTO jobs (type, capability, status, worker_id, started_at, lease_expires_at, payload) VALUES ('agent-task','echo','running','$WORKER', now(), now() + interval '1 hour', '{}') RETURNING id")
+JOB_B=$(q "INSERT INTO jobs (type, capability, status, worker_id, started_at, lease_expires_at, payload) VALUES ('agent-task','echo','running','$OTHER', now(), now() + interval '1 hour', '{}') RETURNING id")
 conn_code() { curl -s -o "$WORK/conn-body.json" -w '%{http_code}' "$@"; }
 mcp_call() { # key, tool, arguments-json
   conn_code -X POST "$APP_URL/api/connector/mcp" -H "authorization: Bearer $1" -H 'content-type: application/json' \
