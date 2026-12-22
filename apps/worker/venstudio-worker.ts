@@ -55,7 +55,7 @@ import type {
 } from "../../packages/protocol/src/index.ts";
 import type { TemplateProps } from "../render-remotion/src/props.ts";
 
-export const VERSION = "0.44.0";
+export const VERSION = "0.45.0";
 
 /**
  * The operator's VENSTUDIO_AGENT_TASKS as this process inherited it, before the Full Agent profile below can set it to
@@ -8358,6 +8358,20 @@ export function hermesAskSection(): string[] {
   ];
 }
 
+/**
+ * The "VenStudio connector" part of TASK.md (0.45.0+), only when the portal marked the payload `connector: true` (a
+ * connector key of this worker was used in the last 14 days). It adds no permission: the tools have the same rights and
+ * limits as tools/venstudio. Pure.
+ */
+export function connectorSection(): string[] {
+  return [
+    "## VenStudio connector",
+    "",
+    "If your Muse has the VenStudio connector, call these tools directly (same permissions and limits as tools/venstudio); you need no shell command for them.",
+    "",
+  ];
+}
+
 /** Whether an agent-task payload is a Muse facade task (0.23.0+): a task an outside agent asked for. Pure. */
 export function isFacadeTask(p: Record<string, unknown>): boolean {
   return p.stage === "facade";
@@ -8531,6 +8545,7 @@ export function agentTaskMarkdown(o: {
     ...(o.bridge ? studioBridgeSection() : []),
     ...(o.bridge && o.hermesSkills ? hermesSkillsSection() : []),
     ...(o.bridge && o.hermesAsk ? hermesAskSection() : []),
+    ...(p.connector === true ? connectorSection() : []),
     ...(facade ? facadeTaskSection(p, { bridge: o.bridge }) : []),
     "## What to do",
     "",

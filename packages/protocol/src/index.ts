@@ -186,7 +186,7 @@ export interface DevicePairTokenResponse {
 }
 
 /** Latest worker release. Workers older than this are shown as out of date in the portal. */
-export const WORKER_VERSION = "0.44.0";
+export const WORKER_VERSION = "0.45.0";
 
 /** One thing a worker proved about itself, and how (worker 0.43.0+). */
 export interface ReadinessEvidence {

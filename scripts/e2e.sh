@@ -883,6 +883,79 @@ grep -qF "command" <<<"$CAPS" || fail "the worker does not report the command re
 [ "$(q "SELECT count(*) FROM workers w, jsonb_array_elements(w.environments) e WHERE w.id = '$WORKER' AND e->>'id' || '@' || (e->>'version') = '$ENVKEY' AND e->>'status' = 'ready'")" = "1" ] \
   || fail "the worker's claim does not report $ENVKEY as ready: $(wq "environments::text")"
 
+echo "== Muse connector (worker 0.45.0): per-worker keys, MCP and REST twins, one 401 body, revoke, no reach into another worker's job"
+# $OTHER (made above) is a second, live worker. Each gets its own key; only the sha256 is stored, as the portal does.
+conn_key() { echo "vsw_$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')"; }
+conn_add() { q "INSERT INTO worker_connector_keys (worker_id, label, key_prefix, key_hash) VALUES ('$1', 'e2e', '${2:0:8}', encode(sha256('$2'::bytea),'hex')) RETURNING id"; }
+KEY_A=$(conn_key); KEY_B=$(conn_key)
+KEY_A_ID=$(conn_add "$WORKER" "$KEY_A")
+conn_add "$OTHER" "$KEY_B" >/dev/null
+[ "$(q "SELECT count(*) FROM worker_connector_keys WHERE key_hash = '$KEY_A'")" = "0" ] || fail "a connector key is stored in the clear"
+# The connector serves agent-task jobs only (runningJobs), so the fixtures are agent-task jobs that are running now.
+JOB_A=$(q "INSERT INTO jobs (type, capability, status, worker_id, started_at, lease_expires_at, payload) VALUES ('agent-task','echo','running','$WORKER', now(), now() + interval '1 hour', '{}') RETURNING id")
+JOB_B=$(q "INSERT INTO jobs (type, capability, status, worker_id, started_at, lease_expires_at, payload) VALUES ('agent-task','echo','running','$OTHER', now(), now() + interval '1 hour', '{}') RETURNING id")
+conn_code() { curl -s -o "$WORK/conn-body.json" -w '%{http_code}' "$@"; }
+mcp_call() { # key, tool, arguments-json
+  conn_code -X POST "$APP_URL/api/connector/mcp" -H "authorization: Bearer $1" -H 'content-type: application/json' \
+    -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$2\",\"arguments\":$3}}"
+}
+rest_call() { conn_code -X POST "$APP_URL/api/connector/tools/$2" -H "authorization: Bearer $1" -H 'content-type: application/json' -d "$3"; }
+# The test endpoint is the proof: it names the worker and the task it runs, and it counts as the key's first use.
+[ "$(q "SELECT last_used_at IS NULL FROM worker_connector_keys WHERE id = '$KEY_A_ID'")" = "t" ] || fail "a new key claims to be used"
+[ "$(conn_code "$APP_URL/api/connector/me" -H "authorization: Bearer $KEY_A")" = "200" ] || fail "GET /api/connector/me not 200: $(cat "$WORK/conn-body.json")"
+grep -qF "\"id\":\"$WORKER\"" "$WORK/conn-body.json" || fail "/api/connector/me does not name worker A"
+grep -qF "$JOB_A" "$WORK/conn-body.json" || fail "/api/connector/me does not list worker A's running task"
+grep -qF "$JOB_B" "$WORK/conn-body.json" && fail "/api/connector/me shows another worker's task"
+[ "$(q "SELECT last_used_at IS NOT NULL FROM worker_connector_keys WHERE id = '$KEY_A_ID'")" = "t" ] || fail "the first call did not mark the key used"
+# MCP: whoami and list_tasks, and the tool list has no claim or submit.
+[ "$(mcp_call "$KEY_A" whoami '{}')" = "200" ] || fail "MCP whoami not 200"
+grep -qF "$WORKER" "$WORK/conn-body.json" || fail "MCP whoami does not name the worker"
+[ "$(mcp_call "$KEY_A" list_tasks '{}')" = "200" ] || fail "MCP list_tasks not 200"
+grep -qF "$JOB_A" "$WORK/conn-body.json" || fail "MCP list_tasks misses worker A's task"
+[ "$(conn_code -X POST "$APP_URL/api/connector/mcp" -H "authorization: Bearer $KEY_A" -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}')" = "200" ] || fail "MCP tools/list not 200"
+grep -qF '"whoami"' "$WORK/conn-body.json" || fail "tools/list misses whoami"
+grep -qE 'claim_task|submit_result' "$WORK/conn-body.json" && fail "the connector offers a way to claim or finish a job"
+# REST twin: the same answers.
+[ "$(rest_call "$KEY_A" whoami '{}')" = "200" ] || fail "REST whoami not 200"
+[ "$(rest_call "$KEY_A" list_tasks '{}')" = "200" ] || fail "REST list_tasks not 200"
+grep -qF "$JOB_A" "$WORK/conn-body.json" || fail "REST list_tasks misses worker A's task"
+[ "$(rest_call "$KEY_A" claim_task '{}')" = "404" ] || fail "claim_task exists"
+[ "$(conn_code "$APP_URL/api/connector/openapi.json" -H "authorization: Bearer $KEY_A")" = "200" ] || fail "openapi.json not reachable with the key"
+grep -qF '/api/connector/tools/whoami' "$WORK/conn-body.json" || fail "openapi.json misses whoami"
+[ "$(conn_code "$APP_URL/api/connector/openapi.json")" = "401" ] || fail "openapi.json is open without a key"
+# Scope: with one running task the task parameter is optional; another worker's task is a plain 404.
+[ "$(rest_call "$KEY_A" get_task '{}')" = "200" ] || fail "get_task without task not 200 with one running task: $(cat "$WORK/conn-body.json")"
+grep -qF "$JOB_A" "$WORK/conn-body.json" || fail "get_task answered for another job"
+[ "$(rest_call "$KEY_A" get_task "{\"task\":\"$JOB_B\"}")" = "404" ] || fail "worker A reached worker B's task"
+[ "$(mcp_call "$KEY_A" get_run "{\"task\":\"$JOB_B\"}")" = "200" ] || fail "MCP tool errors are results, not HTTP errors"
+grep -q '"isError":true' "$WORK/conn-body.json" || fail "MCP get_run on worker B's task was not refused"
+[ "$(rest_call "$KEY_B" get_task "{\"task\":\"$JOB_A\"}")" = "404" ] || fail "worker B reached worker A's task"
+# The 401 body is one constant: no key, a malformed key, an unknown key all answer the same.
+conn_code "$APP_URL/api/connector/me" >/dev/null; cp "$WORK/conn-body.json" "$WORK/conn-401-missing.json"
+[ "$(conn_code "$APP_URL/api/connector/me" -H "authorization: Bearer vsw_notakey")" = "401" ] || fail "malformed key not 401"; cp "$WORK/conn-body.json" "$WORK/conn-401-bad.json"
+[ "$(conn_code "$APP_URL/api/connector/me" -H "authorization: Bearer $(conn_key)")" = "401" ] || fail "unknown key not 401"; cp "$WORK/conn-body.json" "$WORK/conn-401-unknown.json"
+[ "$(conn_code "$APP_URL/api/connector/mcp" -X POST -H "authorization: Bearer $(conn_key)" -d '{}')" = "401" ] || fail "MCP with an unknown key not 401"
+cmp -s "$WORK/conn-401-missing.json" "$WORK/conn-401-bad.json" || fail "401 body differs for a malformed key"
+cmp -s "$WORK/conn-401-missing.json" "$WORK/conn-401-unknown.json" || fail "401 body differs for an unknown key"
+# No redirects and a JSON 405 on the POST routes.
+[ "$(conn_code "$APP_URL/api/connector/mcp")" = "405" ] || fail "GET /api/connector/mcp not 405"
+grep -q '"error"' "$WORK/conn-body.json" || fail "the 405 is not JSON"
+# Audit: every call names the worker and the key id, never the key.
+[ "$(q "SELECT count(*) FROM audit_log WHERE worker_id = '$WORKER' AND action LIKE 'connector.call.%' AND detail->>'keyId' = '$KEY_A_ID'")" -ge 4 ] || fail "connector calls are not audited with the key id"
+[ "$(q "SELECT count(*) FROM audit_log WHERE detail::text LIKE '%$KEY_A%' OR target LIKE '%$KEY_A%'")" = "0" ] || fail "the audit log holds a connector key"
+# Revoke: the next call is the same 401.
+q "UPDATE worker_connector_keys SET revoked_at = now() WHERE id = '$KEY_A_ID'" >/dev/null
+[ "$(conn_code "$APP_URL/api/connector/me" -H "authorization: Bearer $KEY_A")" = "401" ] || fail "a revoked key still works"
+cmp -s "$WORK/conn-401-missing.json" "$WORK/conn-body.json" || fail "401 body differs for a revoked key"
+# A revoked worker's live key is refused (403), and the page's revoke path kills keys with it.
+[ "$(conn_code "$APP_URL/api/connector/me" -H "authorization: Bearer $KEY_B")" = "200" ] || fail "worker B's key stopped working"
+q "UPDATE workers SET status = 'revoked' WHERE id = '$OTHER'" >/dev/null
+[ "$(conn_code "$APP_URL/api/connector/me" -H "authorization: Bearer $KEY_B")" = "403" ] || fail "a revoked worker's key is not refused"
+q "UPDATE workers SET status = 'active' WHERE id = '$OTHER'" >/dev/null
+# Nothing here claimed or completed a job.
+[ "$(q "SELECT status FROM jobs WHERE id = '$JOB_A'")" = "running" ] || fail "the connector changed a job's status"
+q "DELETE FROM jobs WHERE id IN ('$JOB_A', '$JOB_B')" >/dev/null
+
 echo "== drained worker gets no new jobs; revoked worker is rejected"
 q "UPDATE workers SET status = 'draining' WHERE id = '$WORKER'" >/dev/null
 DRAIN_JOB=$(q "INSERT INTO jobs (type, capability) VALUES ('echo','echo') RETURNING id")

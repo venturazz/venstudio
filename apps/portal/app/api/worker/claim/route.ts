@@ -7,6 +7,7 @@ import { sanitizeCapabilities } from "@/lib/server/workers.ts";
 import { parseJson, withWorker } from "@/lib/server/worker-api.ts";
 import { nudgeRecovery } from "@/lib/server/director.ts";
 import { issueBridgeToken } from "@/lib/server/muse-bridge.ts";
+import { connectorRecentlyUsed } from "@/lib/server/muse-connector.ts";
 import { shouldIssueBridge } from "@/lib/studio/muse-bridge.ts";
 
 export const dynamic = "force-dynamic";
@@ -153,6 +154,9 @@ export async function POST(req: Request) {
           });
           if (token) job.bridgeToken = token;
         }
+        // A worker whose Muse connector key was used in the last 14 days is told so in TASK.md (worker 0.45.0+). Only the
+        // copy handed to the worker carries the flag; nothing is stored, and an older worker ignores the unknown field.
+        if (job.type === "agent-task" && (await connectorRecentlyUsed(worker.id).catch(() => false))) job.payload = { ...job.payload, connector: true };
         return Response.json({ job } satisfies ClaimResponse, { headers: { "cache-control": "no-store" } });
       }
       if (Date.now() + POLL_MS > until || req.signal.aborted) break;

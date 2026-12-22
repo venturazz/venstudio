@@ -281,6 +281,12 @@ at most once per ask (`hermes_asks.continued_at`), and never for a cancelled tas
 and the task stays `needs_input` for a manual reply. For a job that is not a facade task, an answer after the job
 ended only adds a job event; no pipeline is re-run.
 
+## The connector (worker 0.45.0)
+
+The same abilities are also offered as native Muse connector tools, reached with a per-worker key instead of a per-job
+token: see [muse-connector.md](muse-connector.md). The bridge is unchanged. The connector adds no way to claim or
+complete a job; those stay the worker's own polling and `out/result.json` plus `out/DONE`.
+
 ## What is next
 
 Not built here, in the order the spec chose:

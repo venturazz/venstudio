@@ -9,6 +9,7 @@ import { installFileSha256, portalUrl } from "@/lib/server/install-files.ts";
 import { requestMeta } from "@/lib/server/request.ts";
 import { createEnrollmentCode, ENROLLMENT_MINUTES } from "@/lib/server/workers.ts";
 import { queueMuseTest } from "@/lib/server/muse-tasks.ts";
+import { issueConnectorKey, revokeAllConnectorKeys, revokeConnectorKey } from "@/lib/server/muse-connector.ts";
 import { str } from "@/lib/form.ts";
 
 export type EnrollState =
@@ -142,6 +143,8 @@ export async function revokeWorker(id: string) {
   await sql`UPDATE workers SET status = 'revoked', token_hash = NULL, revoked_at = now() WHERE id = ${id}`;
   await sql`UPDATE channels SET home_worker_id = NULL WHERE home_worker_id = ${id}`;
   await sql`UPDATE jobs SET lease_expires_at = now() WHERE worker_id = ${id} AND status = 'running'`;
+  // Its Muse connector keys die with it (docs/muse-connector.md).
+  await revokeAllConnectorKeys(id, user.id);
   await audit({ userId: user.id, action: "worker.revoke", target: id, ip: (await requestMeta()).ip });
   revalidatePath("/workers");
 }
@@ -229,5 +232,25 @@ export async function sendMuseTestTask(workerId: string, variant: string) {
     detail,
     ip: (await requestMeta()).ip,
   });
+  revalidatePath("/workers");
+}
+
+// ---- Muse connector keys (owner only, docs/muse-connector.md) ----
+
+export type ConnectorKeyState = { error?: string; secret?: string; prefix?: string; label?: string } | undefined;
+
+/** Makes a key for one worker. The secret is in the returned state once and is not stored anywhere readable. */
+export async function createConnectorKey(workerId: string, _prev: ConnectorKeyState, fd: FormData): Promise<ConnectorKeyState> {
+  const user = await requireUser("owner");
+  if (!idSchema.safeParse(workerId).success) return { error: "Unknown worker" };
+  const r = await issueConnectorKey(workerId, str(fd, "label", 60), user.id);
+  revalidatePath("/workers");
+  return r.ok ? { secret: r.secret, prefix: r.prefix, label: str(fd, "label", 60) || "Muse connector" } : { error: r.error };
+}
+
+export async function revokeConnectorKeyAction(keyId: string) {
+  const user = await requireUser("owner");
+  if (!idSchema.safeParse(keyId).success) return;
+  await revokeConnectorKey(keyId, user.id);
   revalidatePath("/workers");
 }
