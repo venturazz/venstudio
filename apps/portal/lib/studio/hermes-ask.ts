@@ -280,6 +280,15 @@ export function busyOutcome(attempts: number, slow = false): "queued" | "failed"
   return attempts >= HERMES_ASK_LIMITS.maxAttempts ? "failed" : "queued";
 }
 
+/** The one 404 for a ticket that does not exist and for one another worker asked, so the two cannot be told apart. */
+export const TICKET_NOT_FOUND = "No such ticket for this worker. Use the ticket hermes_ask returned.";
+
+/** Whether a worker may read a ticket: only one it asked itself, in any mode (task or read_only). No job or capability enters. Pure. */
+export function decideTicketAccess(row: { workerId: string | null } | null | undefined, callerWorkerId: string): { ok: true } | { ok: false; status: 404; error: string } {
+  if (!row || !row.workerId || !callerWorkerId || row.workerId !== callerWorkerId) return { ok: false, status: 404, error: TICKET_NOT_FOUND };
+  return { ok: true };
+}
+
 export interface AskRow {
   ticket: string;
   status: HermesAskStatus;

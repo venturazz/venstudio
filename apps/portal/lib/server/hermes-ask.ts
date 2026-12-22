@@ -13,6 +13,7 @@ import {
   HERMES_ASK_LIMITS,
   HERMES_ASK_RETRIES,
   ASK_THREAD_LIMITS,
+  TICKET_NOT_FOUND,
   answerView,
   askEventLine,
   askFailureText,
@@ -22,6 +23,7 @@ import {
   decideAskAccess,
   earlierAsksForPrompt,
   decideAskRate,
+  decideTicketAccess,
   hermesAskMessages,
   parseAnswerArgs,
   parseAskArgs,
@@ -327,10 +329,11 @@ export async function hermesAnswerForWorker(workerId: string, args: unknown): Pr
   const parsed = parseAnswerArgs(args);
   if (!parsed.ok) return refuse(422, parsed.error);
   const [r] = await db()`
-    SELECT id, ticket, status, answer, error, attempts, busy_until, created_at, started_at, answered_at, mode
-    FROM hermes_asks WHERE ticket = ${parsed.value.ticket} AND worker_id = ${workerId}
+    SELECT id, ticket, status, answer, error, attempts, busy_until, created_at, started_at, answered_at, mode, worker_id
+    FROM hermes_asks WHERE ticket = ${parsed.value.ticket}
   `;
-  if (!r) return refuse(404, "No such ticket for this worker. Use the ticket hermes_ask returned.");
+  const access = decideTicketAccess(r ? { workerId: (r.worker_id as string | null) ?? null } : null, workerId);
+  if (!r || !access.ok) return refuse(404, TICKET_NOT_FOUND);
   const row = toAskRow(r);
   const now = new Date();
   if (shouldKick(row, now)) inBackground(String(r.id));

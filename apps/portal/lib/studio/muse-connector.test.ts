@@ -104,6 +104,13 @@ test("a missing capability is a 403 that names it; tools with none always pass",
   assert.deepEqual(decideToolCapability(connectorTool("whoami")!, []), { ok: true });
 });
 
+test("hermes_answer needs no capability, so another worker's ticket is a 404 and never a 403", () => {
+  assert.equal(connectorTool("hermes_answer")!.capability, null);
+  assert.deepEqual(decideToolCapability(connectorTool("hermes_answer")!, []), { ok: true });
+  // hermes_ask still needs it
+  assert.equal(decideToolCapability(connectorTool("hermes_ask")!, []).ok, false);
+});
+
 test("scope: one running job is the default, several need a choice, none is refused", () => {
   assert.deepEqual(decideScope(undefined, [job(J1)]), { ok: true, jobId: J1 });
   assert.deepEqual(decideScope("", [job(J1)]), { ok: true, jobId: J1 });
