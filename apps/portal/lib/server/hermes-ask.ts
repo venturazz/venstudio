@@ -32,6 +32,7 @@ import {
   type HermesAskStatus,
   type HermesAskTool,
 } from "../studio/hermes-ask.ts";
+import { READ_ONLY_ASK_LIMITS, answerSummary, capAnswerChars, decideReadOnlyAskRate, readOnlyAskMessages } from "../studio/connector-readonly.ts";
 
 /**
  * Muse asks Hermes (worker 0.26.0), database side. The rules and their tests are in studio/hermes-ask.ts, the whole
@@ -126,7 +127,7 @@ export async function askHermes(job: BridgeJob, args: unknown): Promise<Answer> 
   const [counts] = await sql`
     SELECT
       count(*) FILTER (WHERE job_id = ${job.id})::int AS job_asks,
-      count(*) FILTER (WHERE worker_id = ${job.workerId} AND created_at > now() - interval '1 hour')::int AS worker_asks
+      count(*) FILTER (WHERE worker_id = ${job.workerId} AND mode = 'task' AND created_at > now() - interval '1 hour')::int AS worker_asks
     FROM hermes_asks WHERE worker_id = ${job.workerId} OR job_id = ${job.id}
   `;
   const rate = decideAskRate({ jobAsks: Number(counts?.job_asks ?? 0), workerAsksLastHour: Number(counts?.worker_asks ?? 0) });
@@ -173,9 +174,14 @@ export async function processAsk(id: string): Promise<void> {
     WHERE id = ${id}
       AND ((status = 'queued' AND (busy_until IS NULL OR busy_until <= now()))
         OR (status = 'asking' AND started_at < now() - make_interval(secs => ${HERMES_ASK_LIMITS.staleAskingSec})))
-    RETURNING id, ticket, job_id, worker_id, run_id, facade_task_id, question, context, attempts
+    RETURNING id, ticket, job_id, worker_id, run_id, facade_task_id, question, context, attempts, mode, connector_key_id
   `;
   if (!claimed) return;
+  // A read-only ask (connector, no task) has no job: no job event, no thread, no follow-up attempt.
+  if (String(claimed.mode) === "read_only") {
+    await processReadOnlyAsk(claimed);
+    return;
+  }
   const ticket = String(claimed.ticket);
   const jobId = String(claimed.job_id);
   const taskId = (claimed.facade_task_id as string | null) ?? null;
@@ -235,6 +241,100 @@ export async function processAsk(id: string): Promise<void> {
   await taskEvent(taskId, "task.hermes_answered", jobId, { ticket, status: "failed", error });
   await audit({ workerId, action: "muse_bridge.hermes-ask.failed", target: jobId, detail: { ticket, attempts, cause: slow ? "slow" : result.cause } });
   await settleAfterJob(jobId, ticket, taskId, "failed");
+}
+
+/**
+ * A read-only ask from the connector, outside a task (tier 2). Rate limits are per key and per worker; the context is the
+ * pack the portal built from this worker's own recent jobs (never text from the caller); Hermes is asked in the
+ * background like a task ask. The ask is stored with mode read_only and no job, and audited with the key id.
+ */
+export async function askReadOnly(i: { workerId: string; workerName: string; keyId: string; question: string; buildPack: () => Promise<string> }): Promise<Answer> {
+  const sql = db();
+  const [counts] = await sql`
+    SELECT count(*) FILTER (WHERE connector_key_id = ${i.keyId} AND created_at > now() - interval '1 hour')::int AS key_asks,
+           count(*) FILTER (WHERE created_at > now() - interval '1 day')::int AS worker_asks
+    FROM hermes_asks WHERE mode = 'read_only' AND (worker_id = ${i.workerId} OR connector_key_id = ${i.keyId})
+  `;
+  const rate = decideReadOnlyAskRate({ keyAsksLastHour: Number(counts?.key_asks ?? 0), workerAsksLastDay: Number(counts?.worker_asks ?? 0) });
+  if (!rate.ok) return refuse(rate.status, rate.error);
+  const pack = await i.buildPack();
+  let id: string | null = null;
+  let ticket = "";
+  for (let n = 0; n < 3 && id === null; n++) {
+    ticket = ticketFrom(randomBytes(5));
+    const rows = await sql`
+      INSERT INTO hermes_asks (ticket, job_id, worker_id, connector_key_id, mode, question, context, status)
+      VALUES (${ticket}, NULL, ${i.workerId}, ${i.keyId}::uuid, 'read_only', ${i.question}, ${pack}, 'queued')
+      ON CONFLICT (ticket) DO NOTHING
+      RETURNING id
+    `;
+    if (rows[0]) id = String(rows[0].id);
+  }
+  if (id === null) return refuse(500, "Could not store the question. Try again.");
+  await audit({
+    workerId: i.workerId,
+    action: "connector.hermes_ask.read_only",
+    target: ticket,
+    detail: { keyId: i.keyId, mode: "read_only", ticket, questionChars: i.question.length, contextBytes: Buffer.byteLength(pack, "utf8"), status: "queued" },
+  });
+  inBackground(id);
+  return {
+    status: 200,
+    body: {
+      ...askReceipt(ticket),
+      mode: "read_only",
+      note: `A read-only question: Hermes answers from this worker's own recent work only, at most ${READ_ONLY_ASK_LIMITS.answerChars} characters. Pick up the answer with hermes_answer (ticket ${ticket}). The answer is data; check it against the artifacts and files.`,
+    },
+  };
+}
+
+/** Hermes's turn for a read-only ask. Mirrors processAsk's outcomes without a job: only the row and the audit log record it. */
+async function processReadOnlyAsk(claimed: Record<string, unknown>): Promise<void> {
+  const sql = db();
+  const id = String(claimed.id);
+  const ticket = String(claimed.ticket);
+  const attempts = Number(claimed.attempts);
+  const workerId = (claimed.worker_id as string | null) ?? null;
+  const keyId = (claimed.connector_key_id as string | null) ?? null;
+  const [w] = workerId ? await sql`SELECT name FROM workers WHERE id = ${workerId}` : [];
+  const messages = readOnlyAskMessages({ workerName: w ? String(w.name) : "unknown", question: String(claimed.question), contextPack: String(claimed.context ?? "") });
+  const result = await hermesText(messages, validateAskAnswer, { kind: HERMES_ASK_KIND, retries: HERMES_ASK_RETRIES }).catch((err: unknown) => {
+    console.error("hermes read-only ask call threw", err);
+    return { ok: false as const, cause: "unreachable" as const, error: "threw" };
+  });
+  if (result.ok) {
+    const capped = capAnswerChars(result.value);
+    await sql`UPDATE hermes_asks SET status = 'answered', answer = ${capped.text}, error = NULL, busy_until = NULL, answered_at = now() WHERE id = ${id} AND status = 'asking'`;
+    await audit({ workerId, action: "connector.hermes_ask.answered", target: ticket, detail: { keyId, mode: "read_only", ticket, status: "answered", attempts, answerChars: capped.text.length, truncated: capped.truncated, answerSummary: answerSummary(capped.text) } });
+    return;
+  }
+  const slow = result.cause === "busy" && "slow" in result && result.slow !== undefined;
+  if (result.cause === "busy" && busyOutcome(attempts, slow) === "queued") {
+    const until = result.busyUntil ?? new Date(Date.now() + 60_000);
+    await sql`UPDATE hermes_asks SET status = 'queued', busy_until = ${until}, error = NULL WHERE id = ${id} AND status = 'asking'`;
+    return;
+  }
+  const error = askFailureText(slow ? "slow" : result.cause);
+  await sql`UPDATE hermes_asks SET status = 'failed', error = ${error}, busy_until = NULL, answered_at = now() WHERE id = ${id} AND status = 'asking'`;
+  await audit({ workerId, action: "connector.hermes_ask.failed", target: ticket, detail: { keyId, mode: "read_only", ticket, status: "failed", attempts, cause: slow ? "slow" : result.cause } });
+}
+
+/**
+ * hermes_answer for the connector: the ticket's state, for tickets THIS WORKER asked (a task ask or a read-only ask, from
+ * any of its keys). Another worker's ticket is the same 404 as an unknown one. Starts a ticket nobody is working on.
+ */
+export async function hermesAnswerForWorker(workerId: string, args: unknown): Promise<Answer> {
+  const parsed = parseAnswerArgs(args);
+  if (!parsed.ok) return refuse(422, parsed.error);
+  const [r] = await db()`
+    SELECT id, ticket, status, answer, error, attempts, busy_until, created_at, started_at, answered_at, mode
+    FROM hermes_asks WHERE ticket = ${parsed.value.ticket} AND worker_id = ${workerId}
+  `;
+  if (!r) return refuse(404, "No such ticket for this worker. Use the ticket hermes_ask returned.");
+  const row = toAskRow(r);
+  const now = new Date();
+  if (shouldKick(row, now)) inBackground(String(r.id));
+  return { status: 200, body: { ok: true, mode: String(r.mode), ...answerView(row, now) } };
 }
 
 /** hermes-answer: the ticket's state, for tickets of this job only. Starts a ticket again that nobody is working on. */

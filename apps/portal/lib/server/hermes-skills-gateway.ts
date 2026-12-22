@@ -238,7 +238,10 @@ async function reportSkillIssue(job: BridgeJob, args: unknown): Promise<{ answer
 }
 
 /** The four skill tools of the bridge. Access, rate, call log, audit and pin events are handled here, once, for all of them. */
-export async function runHermesSkillTool(job: BridgeJob, tool: HermesSkillTool, args: unknown): Promise<GatewayAnswer> {
+export async function runHermesSkillTool(job: BridgeJob, tool: HermesSkillTool, args: unknown, opts: { detached?: boolean } = {}): Promise<GatewayAnswer> {
+  // detached: a read of the shared library from the connector with no task in scope (tier 1). The call is not recorded
+  // as a skill call of any job, adds no pin event and has no job to count against; the connector audits and rate limits it.
+  const detached = opts.detached === true;
   const sql = db();
   if (!job.workerId) return unauthorized();
   const [worker] = await sql`SELECT status, capabilities FROM workers WHERE id = ${job.workerId}`;
@@ -298,7 +301,7 @@ export async function runHermesSkillTool(job: BridgeJob, tool: HermesSkillTool, 
           const pin = pinOf({ id: String(pinned.id), version: String(pinned.version), sha256: String(pinned.sha256) }, pinned.source === "hermes-published" ? "hermes-published" : "library");
           Object.assign(logged, { skillId: pin.id, skillVersion: pin.version, sha256: pin.sha256, source: pin.source });
           const [seen] = await sql`SELECT 1 AS x FROM hermes_skill_calls WHERE job_id = ${job.id} AND tool = 'hermes-get-skill' AND skill_id = ${pin.id} AND skill_version = ${pin.version} AND sha256 IS NOT NULL LIMIT 1`;
-          if (!seen) await addJobEvent(job.id, "info", pinLine(pin));
+          if (!seen && !detached) await addJobEvent(job.id, "info", pinLine(pin));
         } else if (answer.status === 200) logged.source = "hermes-live";
       }
     } else {
@@ -310,6 +313,7 @@ export async function runHermesSkillTool(job: BridgeJob, tool: HermesSkillTool, 
       }
     }
   }
+  if (detached) return answer;
   await sql`
     INSERT INTO hermes_skill_calls (job_id, worker_id, tool, skill_id, skill_version, sha256, source, query)
     VALUES (${job.id}, ${job.workerId}, ${tool}, ${logged.skillId?.slice(0, 100) ?? null}, ${logged.skillVersion ?? null}, ${logged.sha256 ?? null}, ${logged.source ?? null}, ${logged.query?.slice(0, 200) ?? null})
