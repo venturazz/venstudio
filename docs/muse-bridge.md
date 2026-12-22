@@ -287,6 +287,11 @@ The same abilities are also offered as native Muse connector tools, reached with
 token: see [muse-connector.md](muse-connector.md). The bridge is unchanged. The connector adds no way to claim or
 complete a job; those stay the worker's own polling and `out/result.json` plus `out/DONE`.
 
+The bridge needs a running job: its token belongs to one job. The connector is wider on the read side: reading the
+worker's own runs and artifacts, and a read-only `hermes_ask`, work with no running task, while everything that writes
+still needs one ([What works outside a task](muse-connector.md#what-works-outside-a-task)). Read-only asks are stored in
+`hermes_asks` with `mode = 'read_only'` and no job (migration 0041; a read-only ask that Hermes does not answer within 60 s is closed as `timed_out`, migration 0042), so the per-job code above never sees them.
+
 ## What is next
 
 Not built here, in the order the spec chose:

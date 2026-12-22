@@ -39,3 +39,25 @@ test("connector routes are dynamic, answer JSON, and POST routes answer GET with
     assert.match(src, /Allow: "POST"/, r);
   }
 });
+
+test("a revoked key loses every tier: each connector route authenticates first, with the one fixed 401", () => {
+  // whoami and every tool go through the MCP or the REST door, and /me has its own route. All three check the key before
+  // anything else, so no tool (Tier 1 reads included) has a path that skips it. The 401 body is one constant for a
+  // missing, malformed, unknown and revoked key (muse-connector.test.ts).
+  for (const r of ["app/api/connector/mcp/route.ts", "app/api/connector/tools/[name]/route.ts", "app/api/connector/me/route.ts"]) {
+    const src = stripComments(read(r));
+    const auth = src.indexOf("authenticateConnector(request)");
+    assert.ok(auth > 0, r);
+    assert.match(src.slice(auth, auth + 120), /if \(!auth\.ok\) return auth\.response/, r);
+    for (const later of ["runConnectorTool(", "connectorMe(", "readConnectorBody("]) {
+      const at = src.indexOf(later, src.indexOf("export async function"));
+      assert.ok(at === -1 || at > auth, `${r}: ${later} before authentication`);
+    }
+  }
+  const server = stripComments(read("lib/server/muse-connector.ts"));
+  assert.match(server, /decideKeyAccess\(row \? \{ keyRevoked: row\.revoked_at !== null/);
+});
+
+test("hermes_ask routes allow a long call: maxDuration covers the 60 s wait", () => {
+  for (const r of ["app/api/connector/mcp/route.ts", "app/api/connector/tools/[name]/route.ts"]) assert.match(read(r), /export const maxDuration = (9\d|1\d\d)/, r);
+});

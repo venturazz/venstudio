@@ -17,7 +17,12 @@ import {
   decideBodySize,
   decideConnectorRate,
   decideKeyAccess,
+  decideOwnedScope,
   decideScope,
+  accessModel,
+  needsRunningTaskMessage,
+  toolDescription,
+  CONNECTOR_RECENT_JOBS,
   decideToolCapability,
   handleConnectorMcp,
   hashConnectorKey,
@@ -25,6 +30,7 @@ import {
   parseConnectorBody,
   splitTask,
   withTaskParam,
+  type OwnedJob,
   type RunningJob,
 } from "./muse-connector.ts";
 import { hashBridgeToken, newBridgeToken } from "./muse-bridge.ts";
@@ -96,6 +102,13 @@ test("a missing capability is a 403 that names it; tools with none always pass",
   }
   assert.deepEqual(decideToolCapability(skills, ["hermes-skills"]), { ok: true });
   assert.deepEqual(decideToolCapability(connectorTool("whoami")!, []), { ok: true });
+});
+
+test("hermes_answer needs no capability, so another worker's ticket is a 404 and never a 403", () => {
+  assert.equal(connectorTool("hermes_answer")!.capability, null);
+  assert.deepEqual(decideToolCapability(connectorTool("hermes_answer")!, []), { ok: true });
+  // hermes_ask still needs it
+  assert.equal(decideToolCapability(connectorTool("hermes_ask")!, []).ok, false);
 });
 
 test("scope: one running job is the default, several need a choice, none is refused", () => {
@@ -237,4 +250,130 @@ test("MCP: notifications, batches, unknown methods and bad bodies", async () => 
   assert.equal(invalid.error.code, -32600);
   assert.equal(parseConnectorBody("{").ok, false);
   assert.deepEqual(parseConnectorBody('{"a":1}'), { ok: true, payload: { a: 1 } });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Access tiers
+
+const own = (id: string, running: boolean, extra: Partial<OwnedJob> = {}): OwnedJob => ({ id, taskCode: null, runCode: null, type: "agent-task", stage: null, status: running ? "running" : "succeeded", running, ...extra });
+
+test("tiers: every tool is in exactly the tier the design says", () => {
+  const tier = (n: string) => connectorTool(n)!.access;
+  for (const n of ["whoami", "list_tasks"]) assert.equal(tier(n), "always", n);
+  for (const n of ["get_task", "get_run", "list_artifacts", "get_artifact", "get_workspace", "skills_search", "skills_get", "skills_versions", "hermes_answer"]) assert.equal(tier(n), "owned", n);
+  for (const n of ["report_progress", "report_blocker", "skills_report_issue", "hermes_ask"]) assert.equal(tier(n), "task", n);
+  // Every tool that changes something is tier 3; nothing that writes is readable without a task.
+  for (const t of CONNECTOR_TOOLS) if (t.write) assert.equal(t.access, "task", t.name);
+  // Only hermes_ask has the read-only fallback, and hermes_answer needs no task parameter (it reads this worker's tickets).
+  assert.deepEqual(CONNECTOR_TOOLS.filter((t) => t.readOnlyOutsideTask).map((t) => t.name), ["hermes_ask"]);
+  assert.equal(connectorTool("hermes_answer")!.takesTask, false);
+  assert.ok(!("task" in (withTaskParam(connectorTool("hermes_answer")!).properties as Record<string, unknown>)));
+  assert.ok("task" in (withTaskParam(connectorTool("skills_search")!).properties as Record<string, unknown>));
+});
+
+test("tiers: tools/list and openapi say the tier of each tool", () => {
+  const byName = new Map(connectorToolList().map((t) => [t.name, t.description]));
+  assert.match(byName.get("whoami")!, /^\[Tier 1, any time\]/);
+  assert.match(byName.get("get_run")!, /^\[Tier 1, read only/);
+  assert.match(byName.get("report_progress")!, /^\[Tier 3/);
+  assert.match(byName.get("hermes_ask")!, /Tier 2 read-only question without one/);
+  assert.equal(toolDescription(connectorTool("get_run")!), byName.get("get_run"));
+  const doc = connectorOpenApi("https://x.example") as { paths: Record<string, { post?: { description: string } }> };
+  assert.match(doc.paths["/api/connector/tools/report_blocker"]!.post!.description, /^\[Tier 3/);
+});
+
+test("tiers: whoami reports which tools work with and without a running task", () => {
+  const idle = accessModel(0) as { availableNow: string[]; needRunningTask: string[]; readOnlyAskOutsideTask: string[]; why: string };
+  assert.ok(idle.availableNow.includes("get_run") && idle.availableNow.includes("hermes_ask"));
+  assert.ok(!idle.availableNow.includes("report_progress"));
+  assert.deepEqual(idle.needRunningTask.sort(), ["report_blocker", "report_progress", "skills_report_issue"]);
+  assert.deepEqual(idle.readOnlyAskOutsideTask, ["hermes_ask"]);
+  assert.match(idle.why, /runs no task/);
+  const busy = accessModel(1) as { availableNow: string[] };
+  assert.equal(busy.availableNow.length, CONNECTOR_TOOLS.length);
+});
+
+test("owned scope: with nothing running the latest own job is the default", () => {
+  const jobs = [own(J1, false, { taskCode: "MU-0001" }), own(J2, false)];
+  assert.deepEqual(decideOwnedScope(undefined, jobs), { ok: true, jobId: J1, running: false, how: "latest" });
+  const none = decideOwnedScope("", []);
+  assert.equal(none.ok === false && none.status, 404);
+});
+
+test("owned scope: one running job is the default; several ask for a choice", () => {
+  assert.deepEqual(decideOwnedScope(undefined, [own(J1, true), own(J2, false)]), { ok: true, jobId: J1, running: true, how: "running" });
+  const many = decideOwnedScope(undefined, [own(J1, true), own(J2, true)]);
+  assert.equal(many.ok === false && many.status, 422);
+});
+
+test("owned scope: a finished job of this worker can be named by id, MU- code or VS- code", () => {
+  const jobs = [own(J1, false, { taskCode: "MU-0042" }), own(J2, false, { runCode: "VS-0007" })];
+  assert.deepEqual(decideOwnedScope(J2, jobs), { ok: true, jobId: J2, running: false, how: "named" });
+  assert.deepEqual(decideOwnedScope("mu-42", jobs), { ok: true, jobId: J1, running: false, how: "named" });
+  assert.deepEqual(decideOwnedScope("VS-7", jobs), { ok: true, jobId: J2, running: false, how: "named" });
+});
+
+test("owned scope: a running job wins over a finished one of the same run; two running are ambiguous", () => {
+  const J3 = "33333333-3333-4333-8333-333333333333";
+  assert.deepEqual(decideOwnedScope("VS-0007", [own(J1, false, { runCode: "VS-0007" }), own(J2, true, { runCode: "VS-0007" })]), { ok: true, jobId: J2, running: true, how: "named" });
+  assert.equal(decideOwnedScope("VS-0007", [own(J1, false, { runCode: "VS-0007" }), own(J3, false, { runCode: "VS-0007" })]).ok, true);
+  const amb = decideOwnedScope("VS-0007", [own(J1, true, { runCode: "VS-0007" }), own(J2, true, { runCode: "VS-0007" })]);
+  assert.equal(amb.ok === false && amb.status, 422);
+});
+
+test("owned scope: another worker's job, a run this worker never touched and unknown codes are the same 404", () => {
+  // The list holds only this worker's jobs, so J2 (another worker's) and VS-0099 (a run it never ran) are simply absent.
+  const jobs = [own(J1, false, { taskCode: "MU-0042", runCode: "VS-0001" })];
+  const other = decideOwnedScope(J2, jobs);
+  const run = decideOwnedScope("VS-0099", jobs);
+  const code = decideOwnedScope("MU-0099", jobs);
+  assert.deepEqual(other, run);
+  assert.deepEqual(other, code);
+  assert.equal(other.ok === false && other.status, 404);
+  // Even with a latest job available, naming something else never falls back to it.
+  assert.equal(decideOwnedScope(J2, jobs).ok, false);
+  const junk = decideOwnedScope("../etc/passwd", jobs);
+  assert.equal(junk.ok === false && junk.status, 422);
+  assert.equal(decideOwnedScope(42, jobs).ok, false);
+  assert.deepEqual(CONNECTOR_RECENT_JOBS, { days: 30, jobs: 50 });
+});
+
+test("tier 3: with no running task a write is still the 409, and the message names the tool", () => {
+  for (const n of ["report_progress", "report_blocker", "skills_report_issue"]) {
+    const d = decideScope(undefined, []);
+    assert.equal(d.ok === false && d.status, 409, n);
+    assert.match(needsRunningTaskMessage(n), new RegExp(`^${n} changes something`));
+  }
+  // An owned read of a finished job does not make it a running one: decideScope still refuses it.
+  assert.equal(decideScope(J1, []).ok, false);
+});
+
+test("a revoked key gets the one fixed 401 whatever the tool is, Tier 1 included", () => {
+  const revoked = decideKeyAccess({ keyRevoked: true, workerStatus: "active" });
+  assert.ok(!revoked.ok && revoked.status === 401);
+  // Authentication does not look at the tool: the decision has no tool input, so every tool of the registry gets it.
+  for (const t of CONNECTOR_TOOLS) assert.deepEqual(decideKeyAccess({ keyRevoked: true, workerStatus: "active" }), revoked, t.name);
+  assert.ok(CONNECTOR_TOOLS.some((t) => t.access === "owned") && CONNECTOR_TOOLS.some((t) => t.name === "whoami"));
+});
+
+test("hermes_ask description and OpenAPI list the failure codes, the limits and the 60 s wait", () => {
+  const d = toolDescription(connectorTool("hermes_ask")!);
+  for (const c of ["read_only_violation", "cross_worker_denied", "sensitive_denied", "rate_limited", "timeout", "length"]) assert.match(d, new RegExp(c), c);
+  assert.match(d, /20 per key per hour and 100 per day/);
+  assert.match(d, /2000 characters/);
+  assert.match(d, /60 seconds/);
+  const doc = JSON.stringify(connectorOpenApi("https://x.example"));
+  for (const c of ["cross_worker_denied", "rate_limited", "timeout"]) assert.match(doc, new RegExp(c), c);
+});
+
+test("whoami reports the read-only ask numbers", () => {
+  const m = accessModel(0) as { readOnlyAsk: Record<string, number> };
+  assert.deepEqual(m.readOnlyAsk, { questionChars: 2000, perKeyHour: 20, perKeyDay: 100, waitSec: 60, answerChars: 4000 });
+});
+
+test("MCP: a refusal is an isError result with the same code as the REST body", async () => {
+  const body = { ok: false, code: "cross_worker_denied", error: "no" };
+  const out = (await handleConnectorMcp({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "hermes_ask", arguments: { question: "x" } } }, async () => ({ status: 403, body }))).body as { result: { isError?: boolean; content: Array<{ text: string }> } };
+  assert.equal(out.result.isError, true);
+  assert.deepEqual(JSON.parse(out.result.content[0]!.text), body);
 });

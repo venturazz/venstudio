@@ -22,6 +22,8 @@ import {
   capUtf8,
   decideAskAccess,
   decideAskRate,
+  decideTicketAccess,
+  TICKET_NOT_FOUND,
   earlierAsksForPrompt,
   hermesAskMessages,
   isHermesAskTool,
@@ -234,4 +236,13 @@ test("earlier answers of the same task go with a new ask, oldest first, within t
   assert.ok(m[1]!.content.indexOf("END EARLIER") < m[1]!.content.indexOf("BEGIN QUESTION"));
   // Without earlier asks the prompt is exactly what it was.
   assert.deepEqual(hermesAskMessages({ question: "q", context: "", job: { id: "j" }, earlier: [] }), hermesAskMessages({ question: "q", context: "", job: { id: "j" } }));
+});
+
+test("decideTicketAccess: only the worker that asked reads the ticket, in any mode, with one 404 for the rest", () => {
+  assert.deepEqual(decideTicketAccess({ workerId: "A" }, "A"), { ok: true });
+  for (const row of [{ workerId: "A" }, { workerId: null }, null, undefined]) {
+    const d = decideTicketAccess(row, "B");
+    assert.deepEqual(d, { ok: false, status: 404, error: TICKET_NOT_FOUND });
+  }
+  assert.equal(decideTicketAccess({ workerId: "A" }, "").ok, false);
 });

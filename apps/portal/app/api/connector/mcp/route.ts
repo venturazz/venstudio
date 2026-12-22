@@ -7,6 +7,8 @@ import { handleConnectorMcp, parseConnectorBody } from "@/lib/studio/muse-connec
  * same 401 body for every case. It never redirects: Muse drops credentials on a redirect.
  */
 export const dynamic = "force-dynamic";
+/** hermes_ask outside a task waits up to 60 s for Hermes (connector-readonly.ts waitSec), so the route may run longer than the default. */
+export const maxDuration = 90;
 
 const headers = { "cache-control": "no-store" };
 

@@ -13,7 +13,8 @@ for a person who clicked New Video.
 
 > The Muse side has its own door: a Muse agent calls VenStudio through a per-worker key (`vsw_...`) at
 > `/api/connector/*`, see [muse-connector.md](muse-connector.md). That is separate from the agent keys (`vsk_...`)
-> described here, which are for outside agents such as Hermes.
+> described here, which are for outside agents such as Hermes. Outside a running task the connector allows reading the
+> worker's own data and read-only questions to Hermes; writes still need a running task.
 
 ## One still and cross-session results (worker 0.28.0+)
 

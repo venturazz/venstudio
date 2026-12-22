@@ -3,13 +3,22 @@ import { db } from "./db.ts";
 import { audit } from "./audit.ts";
 import { listWorkerReadiness } from "./worker-ready.ts";
 import { bridgeArtifactFile, runBridgeTool, type BridgeJob } from "./muse-bridge.ts";
+import { askReadOnly, hermesAnswerForWorker, refuseReadOnly } from "./hermes-ask.ts";
+import { runHermesSkillTool } from "./hermes-skills-gateway.ts";
+import { gatherContextPack } from "./connector-context.ts";
 import { latestRunWorkspace, taskWorkspaceOfLastFinished } from "./run-workspace.ts";
 import { openStored } from "./storage.ts";
 import { readinessLine } from "../studio/worker-readiness.ts";
 import { facadeTaskScope, runScope } from "../studio/muse-bridge.ts";
+import type { HermesSkillTool } from "../studio/hermes-skills-gateway.ts";
+import { classifyReadOnlyQuestion } from "../studio/connector-readonly.ts";
 import {
   CONNECTOR_LIMITS,
+  CONNECTOR_RECENT_JOBS,
   CONNECTOR_MAX_KEYS_PER_WORKER,
+  accessModel,
+  decideOwnedScope,
+  needsRunningTaskMessage,
   CONNECTOR_RECENT_DAYS,
   CONNECTOR_UNAUTHENTICATED_BODY,
   cleanKeyLabel,
@@ -27,6 +36,7 @@ import {
   splitTask,
   type Candidate,
   type ConnectorResult,
+  type OwnedJob,
   type RunningJob,
 } from "../studio/muse-connector.ts";
 
@@ -211,13 +221,48 @@ async function runningJobs(workerId: string): Promise<Array<RunningJob & { locke
   }));
 }
 
-/** The BridgeJob of a job this worker runs, so the shared tool layer can serve it. Null when it is not running here. */
-async function bridgeJobOf(workerId: string, jobId: string): Promise<BridgeJob | null> {
-  const [row] = await db()`SELECT id, worker_id, payload, cancel_requested FROM jobs WHERE id = ${jobId} AND worker_id = ${workerId} AND status = 'running' AND type = 'agent-task'`;
+/**
+ * This worker's agent-task jobs of the recent window (30 days, 50 jobs), running ones first and then newest first. Only
+ * jobs.worker_id = this worker; a queued job has no worker yet and is left out. This list is the only thing the owned
+ * reads (tier 1) can reach, so another worker's job is never in it.
+ */
+async function ownedJobs(workerId: string): Promise<Array<OwnedJob & { startedAt: string | null }>> {
+  const rows = await db()`
+    SELECT j.id, j.type, j.status, j.started_at, j.payload->>'stage' AS stage,
+           COALESCE(mt.code, j.payload->>'facadeTaskCode') AS task_code, pr.code AS run_code
+    FROM jobs j
+    LEFT JOIN muse_tasks mt ON mt.current_job_id = j.id
+    LEFT JOIN pipeline_runs pr ON pr.id::text = j.payload->>'runId'
+    WHERE j.worker_id = ${workerId} AND j.type = 'agent-task' AND j.status <> 'queued'
+      AND COALESCE(j.started_at, j.created_at) > now() - make_interval(days => ${CONNECTOR_RECENT_JOBS.days})
+    ORDER BY (j.status = 'running') DESC, COALESCE(j.started_at, j.created_at) DESC
+    LIMIT ${CONNECTOR_RECENT_JOBS.jobs}
+  `;
+  return rows.map((r) => ({
+    id: String(r.id),
+    type: String(r.type),
+    status: String(r.status),
+    running: String(r.status) === "running",
+    stage: typeof r.stage === "string" ? r.stage : null,
+    taskCode: typeof r.task_code === "string" && /^MU-\d+$/.test(r.task_code) ? r.task_code : null,
+    runCode: typeof r.run_code === "string" ? r.run_code : null,
+    startedAt: r.started_at ? new Date(r.started_at as string | Date).toISOString() : null,
+  }));
+}
+
+/**
+ * The BridgeJob of a job of this worker, so the shared tool layer can serve it. `running: true` (tier 3) needs the job to
+ * be running now; `false` (tier 1 reads) accepts any agent-task job of this worker. Null when it is not this worker's.
+ */
+async function bridgeJobOf(workerId: string, jobId: string, running: boolean): Promise<BridgeJob | null> {
+  const [row] = await db()`SELECT id, worker_id, payload, cancel_requested FROM jobs WHERE id = ${jobId} AND worker_id = ${workerId} AND type = 'agent-task' AND (${running} = false OR status = 'running')`;
   if (!row) return null;
   const payload = asRecord(row.payload);
   return { id: String(row.id), workerId, payload, runId: runScope(payload), cancelRequested: Boolean(row.cancel_requested) };
 }
+
+/** No job at all: what a skill read uses when no task is in scope, so nothing is recorded or pinned on any job. */
+const NO_JOB = "00000000-0000-0000-0000-000000000000";
 
 const candidateLine = (c: RunningJob | Candidate) => ({ jobId: "jobId" in c ? c.jobId : c.id, task: c.taskCode, run: c.runCode, stage: c.stage });
 
@@ -233,6 +278,7 @@ export async function connectorMe(w: ConnectorWorker): Promise<Record<string, un
     key: { id: w.keyId, label: w.keyLabel },
     readiness: readiness ? { state: readiness.badge.state, line: readinessLine(readiness.badge), reasons: readiness.badge.reasons.slice(0, 5) } : { state: "unknown", line: "no readiness known", reasons: [] },
     tasks: tasks.map((t) => ({ ...candidateLine(t), type: t.type, startedAt: t.startedAt, locked: t.locked })),
+    access: accessModel(tasks.length),
     serverTime: new Date().toISOString(),
   };
 }
@@ -317,37 +363,112 @@ export async function runConnectorTool(w: ConnectorWorker, name: string, rawArgs
   const issue = connectorSchoolIssue(rawArgs);
   if (issue) return refuse(422, issue);
   const rate = decideConnectorRate(await recentCalls(w));
-  if (!rate.ok) return refuse(rate.status, rate.error);
+  if (!rate.ok) return refuse(rate.status, rate.error, { code: "rate_limited" });
 
   const { task, rest } = splitTask(rawArgs);
   let result: ConnectorResult;
   let jobId: string | null = null;
+  const extra: Record<string, unknown> = {};
+  const withScope = (r: ConnectorResult, scope: Record<string, unknown>): ConnectorResult => (r.status === 200 ? { ...r, body: { ...r.body, scope } } : r);
+
   if (name === "whoami") {
     result = { status: 200, body: await connectorMe(w) };
   } else if (name === "list_tasks") {
-    const tasks = await runningJobs(w.workerId);
-    result = { status: 200, body: { ok: true, tasks: tasks.map((t) => ({ ...candidateLine(t), type: t.type, startedAt: t.startedAt })), note: tasks.length === 0 ? "No task is running on this worker. Tasks reach it only by its own polling." : undefined } };
-  } else {
-    const scope = decideScope(task, await runningJobs(w.workerId));
+    const jobs = await ownedJobs(w.workerId);
+    result = {
+      status: 200,
+      body: {
+        ok: true,
+        tasks: jobs.map((t) => ({ ...candidateLine(t), type: t.type, status: t.status, running: t.running, startedAt: t.startedAt })),
+        note: jobs.some((t) => t.running)
+          ? "Running tasks come first. The others are this worker's recent tasks (last 30 days); read tools take them as the task parameter."
+          : jobs.length === 0
+            ? "This worker has no task in the last 30 days. Tasks reach it only by its own polling."
+            : "No task is running on this worker. These are its recent tasks, newest first; read tools use the first one when you give no task parameter.",
+      },
+    };
+  } else if (name === "hermes_answer") {
+    result = await hermesAnswerForWorker(w.workerId, rest);
+    if (typeof rest.ticket === "string") extra.ticket = rest.ticket.slice(0, 20);
+  } else if (tool.access === "owned" && tool.bridge?.startsWith("hermes-")) {
+    // Skills (tier 1, shared library): readable with no task. A pin is recorded only when a running task is in scope.
+    const running = await runningJobs(w.workerId);
+    const named = typeof task === "string" ? task.trim() !== "" : task !== undefined && task !== null;
+    const scope = named ? decideScope(task, running) : running.length === 1 ? ({ ok: true, jobId: (running[0] as RunningJob).id } as const) : null;
+    if (scope && !scope.ok) {
+      result = refuse(scope.status, scope.error, scope.candidates ? { candidates: scope.candidates.map(candidateLine) } : {});
+    } else {
+      const job = scope ? await bridgeJobOf(w.workerId, scope.jobId, true) : null;
+      if (job) {
+        jobId = job.id;
+        result = await runBridgeTool(job, tool.bridge, rest);
+      } else {
+        extra.detached = true;
+        result = await runHermesSkillTool({ id: NO_JOB, workerId: w.workerId, payload: {}, runId: null, cancelRequested: false }, tool.bridge as HermesSkillTool, rest, { detached: true });
+      }
+    }
+  } else if (tool.access === "owned") {
+    // Tier 1 reads about this worker's own data: the running task, or its latest. Never another worker's.
+    const scope = decideOwnedScope(task, await ownedJobs(w.workerId));
     if (!scope.ok) {
       result = refuse(scope.status, scope.error, scope.candidates ? { candidates: scope.candidates.map(candidateLine) } : {});
     } else {
       jobId = scope.jobId;
-      const job = await bridgeJobOf(w.workerId, scope.jobId);
+      const job = await bridgeJobOf(w.workerId, scope.jobId, false);
+      if (!job) result = refuse(404, "No task of this worker matches that. Use list_tasks to see them.");
+      else {
+        const done = name === "get_task" ? await getTask(job) : name === "get_artifact" ? await getArtifact(job, rest) : name === "get_workspace" ? await getWorkspace(job, rest) : tool.bridge ? await runBridgeTool(job, tool.bridge, rest) : refuse(500, "Tool is not wired");
+        result = withScope(done, { jobId: scope.jobId, running: scope.running, selected: scope.how });
+      }
+    }
+  } else if (name === "hermes_ask" && (await runningJobs(w.workerId)).length === 0) {
+    // Tier 2: a read-only question with no running task. Built so that Hermes is given only this worker's own data.
+    extra.tier = 2;
+    extra.mode = "read_only";
+    const question = typeof rest.question === "string" ? rest.question : "";
+    extra.questionChars = question.length;
+    const context = rest.context;
+    if (typeof context === "string" ? context.trim() !== "" : context !== undefined && context !== null) {
+      result = await refuseReadOnly({ workerId: w.workerId, keyId: w.keyId, question, code: "context_not_allowed", error: "Outside a running task a question carries no context: the portal builds it from this worker's own recent work. Leave context out." });
+      extra.code = "context_not_allowed";
+    } else {
+      const jobs = await ownedJobs(w.workerId);
+      const others = (await db()`SELECT id, name FROM workers WHERE id <> ${w.workerId} LIMIT 500`).map((r) => ({ id: String(r.id), name: String(r.name) }));
+      const verdict = classifyReadOnlyQuestion(question, { own: { id: w.workerId, name: w.name }, others, ownJobIds: jobs.map((j) => j.id) });
+      const focus = verdict.ok ? decideOwnedScope(task, jobs) : null;
+      if (!verdict.ok) {
+        extra.code = verdict.code;
+        result = await refuseReadOnly({ workerId: w.workerId, keyId: w.keyId, question, code: verdict.code, error: verdict.error });
+      } else if (focus && !focus.ok && (typeof task === "string" ? task.trim() !== "" : task !== undefined && task !== null)) {
+        result = refuse(focus.status, focus.error, focus.candidates ? { candidates: focus.candidates.map(candidateLine) } : {});
+      } else {
+        const focusId = focus && focus.ok ? focus.jobId : jobs[0]?.id ?? null;
+        result = await askReadOnly({ workerId: w.workerId, workerName: w.name, keyId: w.keyId, question, buildPack: () => gatherContextPack({ workerId: w.workerId, name: w.name }, jobs.map((j) => j.id), focusId) });
+        if (typeof result.body.ticket === "string") extra.ticket = result.body.ticket;
+        if (typeof result.body.code === "string") extra.code = result.body.code;
+      }
+    }
+  } else {
+    // Tier 3 (and hermes_ask with a task running): needs a task running on this worker now.
+    const scope = decideScope(task, await runningJobs(w.workerId));
+    if (!scope.ok) {
+      result = refuse(scope.status, scope.status === 409 ? needsRunningTaskMessage(name) : scope.error, scope.candidates ? { candidates: scope.candidates.map(candidateLine) } : {});
+    } else {
+      jobId = scope.jobId;
+      const job = await bridgeJobOf(w.workerId, scope.jobId, true);
       if (!job) {
         // It stopped running between the list and now.
         result = refuse(409, "That task is no longer running on this worker.");
-      } else if (name === "get_task") result = await getTask(job);
-      else if (name === "get_artifact") result = await getArtifact(job, rest);
-      else if (name === "get_workspace") result = await getWorkspace(job, rest);
-      else if (tool.bridge) result = await runBridgeTool(job, tool.bridge, rest);
-      else result = refuse(500, "Tool is not wired");
+      } else if (tool.bridge) {
+        if (name === "hermes_ask") extra.mode = "task";
+        result = await runBridgeTool(job, tool.bridge, rest);
+      } else result = refuse(500, "Tool is not wired");
     }
   }
   // Every call is audited with the worker and the key id, never the key. Arguments are not copied (they may be long).
   // The work is already done at this point, so a failing audit write must not turn it into a 500: log without secrets.
   try {
-    await audit({ workerId: w.workerId, action: `connector.call.${name}`, target: jobId, detail: { keyId: w.keyId, status: result.status } });
+    await audit({ workerId: w.workerId, action: `connector.call.${name}`, target: jobId, detail: { keyId: w.keyId, tier: tool.access, status: result.status, ...extra } });
   } catch (err) {
     console.error("connector audit failed", name, err instanceof Error ? err.message : String(err));
   }

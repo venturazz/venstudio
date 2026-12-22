@@ -947,6 +947,13 @@ grep -q '"error"' "$WORK/conn-body.json" || fail "the 405 is not JSON"
 q "UPDATE worker_connector_keys SET revoked_at = now() WHERE id = '$KEY_A_ID'" >/dev/null
 [ "$(conn_code "$APP_URL/api/connector/me" -H "authorization: Bearer $KEY_A")" = "401" ] || fail "a revoked key still works"
 cmp -s "$WORK/conn-401-missing.json" "$WORK/conn-body.json" || fail "401 body differs for a revoked key"
+# A revoked key loses every tier: whoami over MCP, a Tier 1 read and a Tier 3 write over REST are the same 401.
+[ "$(mcp_call "$KEY_A" whoami '{}')" = "401" ] || fail "a revoked key still works for whoami"
+cmp -s "$WORK/conn-401-missing.json" "$WORK/conn-body.json" || fail "401 body differs for a revoked key on whoami"
+for t in whoami list_tasks get_run hermes_answer hermes_ask report_progress; do
+  [ "$(rest_call "$KEY_A" "$t" '{}')" = "401" ] || fail "a revoked key still reaches $t"
+  cmp -s "$WORK/conn-401-missing.json" "$WORK/conn-body.json" || fail "401 body differs for a revoked key on $t"
+done
 # A revoked worker's live key is refused (403), and the page's revoke path kills keys with it.
 [ "$(conn_code "$APP_URL/api/connector/me" -H "authorization: Bearer $KEY_B")" = "200" ] || fail "worker B's key stopped working"
 q "UPDATE workers SET status = 'revoked' WHERE id = '$OTHER'" >/dev/null
@@ -954,6 +961,108 @@ q "UPDATE workers SET status = 'revoked' WHERE id = '$OTHER'" >/dev/null
 q "UPDATE workers SET status = 'active' WHERE id = '$OTHER'" >/dev/null
 # Nothing here claimed or completed a job.
 [ "$(q "SELECT status FROM jobs WHERE id = '$JOB_A'")" = "running" ] || fail "the connector changed a job's status"
+
+echo "== Muse connector access tiers: reading and read-only questions without a running task, writes still need one"
+# Worker A's job has now finished, so A runs nothing. B's job keeps running (a job of another worker). A has a new key.
+q "UPDATE jobs SET status = 'succeeded', finished_at = now() WHERE id = '$JOB_A'" >/dev/null
+q "UPDATE workers SET capabilities = array_append(capabilities, 'hermes-ask') WHERE id = '$WORKER' AND NOT ('hermes-ask' = ANY(capabilities))" >/dev/null
+KEY_A2=$(conn_key)
+KEY_A2_ID=$(conn_add "$WORKER" "$KEY_A2")
+# Tier 1: list_tasks shows the recent job (not running) and never B's.
+[ "$(rest_call "$KEY_A2" list_tasks '{}')" = "200" ] || fail "list_tasks without a running task not 200: $(cat "$WORK/conn-body.json")"
+grep -qF "$JOB_A" "$WORK/conn-body.json" || fail "list_tasks without a running task misses worker A's recent job"
+grep -qF '"running":false' "$WORK/conn-body.json" || fail "list_tasks does not mark the recent job as not running"
+grep -qF "$JOB_B" "$WORK/conn-body.json" && fail "list_tasks shows another worker's job"
+# Tier 1: reads default to this worker's latest job and say so; the other worker's job and an unknown run are the same 404.
+[ "$(rest_call "$KEY_A2" get_run '{}')" = "200" ] || fail "get_run without a running task not 200: $(cat "$WORK/conn-body.json")"
+grep -qF "$JOB_A" "$WORK/conn-body.json" || fail "get_run without a task did not use worker A's latest job"
+grep -qF '"selected":"latest"' "$WORK/conn-body.json" || fail "get_run does not say it used the latest job"
+[ "$(rest_call "$KEY_A2" get_task "{\"task\":\"$JOB_A\"}")" = "200" ] || fail "get_task of A's finished job not 200"
+[ "$(rest_call "$KEY_A2" list_artifacts '{}')" = "200" ] || fail "list_artifacts without a running task not 200: $(cat "$WORK/conn-body.json")"
+[ "$(rest_call "$KEY_A2" get_run "{\"task\":\"$JOB_B\"}")" = "404" ] || fail "worker A read worker B's job"
+[ "$(rest_call "$KEY_A2" get_run '{"task":"VS-9999"}')" = "404" ] || fail "worker A read a run it never ran"
+[ "$(rest_call "$KEY_B" get_run "{\"task\":\"$JOB_A\"}")" = "404" ] || fail "worker B read worker A's job"
+# Tier 1: the skill library is readable and leaves no skill call on any job.
+SKILL_CALLS_BEFORE=$(q "SELECT count(*) FROM hermes_skill_calls")
+rest_call "$KEY_A2" skills_search '{"query":"graph"}' >/dev/null
+[ "$(q "SELECT count(*) FROM hermes_skill_calls")" = "$SKILL_CALLS_BEFORE" ] || fail "a skill read without a task was recorded as a skill call of a job"
+# Tier 3: writes need a running task. Nothing was written.
+[ "$(rest_call "$KEY_A2" report_progress '{"step":1,"of":3,"note":"x"}')" = "409" ] || fail "report_progress without a running task not 409: $(cat "$WORK/conn-body.json")"
+grep -qF "needs a task that is running" "$WORK/conn-body.json" || fail "the 409 does not explain that a running task is needed"
+[ "$(rest_call "$KEY_A2" report_blocker '{"code":"x","message":"y"}')" = "409" ] || fail "report_blocker without a running task not 409"
+[ "$(q "SELECT count(*) FROM job_events WHERE job_id = '$JOB_A' AND message LIKE '%blocker%'")" = "0" ] || fail "a blocker was written without a running task"
+# Tier 2: a read-only question waits for Hermes (up to 60 s) and is stored as a ticket with no job. This e2e has no
+# Hermes, so the real behaviour is a fast 502 hermes_failed ("not set up"); with Hermes it is 200 answered or 504 timeout.
+RO_BEFORE=$(q "SELECT count(*) FROM hermes_asks WHERE mode = 'read_only'")
+RO_T0=$SECONDS
+RO_HTTP=$(rest_call "$KEY_A2" hermes_ask '{"question":"Apa progress terakhir?"}')
+RO_SECS=$((SECONDS - RO_T0))
+[ "$RO_SECS" -le 65 ] || fail "a read-only hermes_ask took ${RO_SECS}s, more than the 60 s wait: $(cat "$WORK/conn-body.json")"
+case "$RO_HTTP" in
+  200) grep -qF '"status":"answered"' "$WORK/conn-body.json" || fail "a 200 read-only ask is not answered: $(cat "$WORK/conn-body.json")" ;;
+  504) grep -qF '"code":"timeout"' "$WORK/conn-body.json" || fail "a 504 read-only ask has no code timeout: $(cat "$WORK/conn-body.json")" ;;
+  502)
+    grep -qF '"code":"hermes_failed"' "$WORK/conn-body.json" || fail "a 502 read-only ask has no code hermes_failed: $(cat "$WORK/conn-body.json")"
+    [ "$RO_SECS" -le 15 ] || fail "Hermes is not set up but the read-only ask waited ${RO_SECS}s instead of failing fast"
+    grep -qF "not set up" "$WORK/conn-body.json" || fail "the failure does not say Hermes is not set up: $(cat "$WORK/conn-body.json")" ;;
+  *) fail "a read-only hermes_ask without a running task is $RO_HTTP: $(cat "$WORK/conn-body.json")" ;;
+esac
+RO_TICKET=$(grep -o 'HA-[A-Z2-7]\{8\}' "$WORK/conn-body.json" | head -n1)
+[ -n "$RO_TICKET" ] || fail "the read-only ask returned no ticket: $(cat "$WORK/conn-body.json")"
+[ "$(q "SELECT mode || ' ' || (job_id IS NULL)::text || ' ' || (connector_key_id = '$KEY_A2_ID')::text || ' ' || (worker_id = '$WORKER')::text FROM hermes_asks WHERE ticket = '$RO_TICKET'")" = "read_only true true true" ] \
+  || fail "the read-only ask is not stored as read_only with no job, this key and this worker: $(q "SELECT mode, job_id, connector_key_id FROM hermes_asks WHERE ticket = '$RO_TICKET'")"
+[ "$(q "SELECT length(context) > 0 AND context LIKE '%$JOB_A%' AND context NOT LIKE '%$JOB_B%' FROM hermes_asks WHERE ticket = '$RO_TICKET'")" = "t" ] || fail "the context pack is not built from worker A's own job only"
+[ "$(q "SELECT count(*) FROM audit_log WHERE action = 'connector.hermes_ask.read_only' AND worker_id = '$WORKER' AND detail->>'keyId' = '$KEY_A2_ID' AND detail->>'mode' = 'read_only' AND detail->>'ticket' = '$RO_TICKET' AND detail->>'status' IN ('answered', 'timeout', 'failed') AND detail->>'question' = 'Apa progress terakhir?'")" = "1" ] || fail "the read-only ask is not audited once with key, worker, question and status"
+# The ticket is settled, never left waiting: hermes_answer of the worker's own ticket reports its state.
+[ "$(rest_call "$KEY_A2" hermes_answer "{\"ticket\":\"$RO_TICKET\"}")" = "200" ] || fail "hermes_answer of the worker's own read-only ticket not 200: $(cat "$WORK/conn-body.json")"
+grep -qE '"status":"(failed|answered|timed_out)"' "$WORK/conn-body.json" || fail "the read-only ticket is not settled: $(cat "$WORK/conn-body.json")"
+[ "$(q "SELECT count(*) FROM hermes_asks WHERE ticket = '$RO_TICKET' AND job_id IS NULL")" = "1" ] || fail "the read-only ask got a job"
+# Another worker cannot read the ticket, and the id-based read answers 404, not cross_worker_denied.
+[ "$(rest_call "$KEY_B" hermes_answer "{\"ticket\":\"$RO_TICKET\"}")" = "404" ] || fail "worker B read worker A's read-only ticket"
+grep -qF 'cross_worker_denied' "$WORK/conn-body.json" && fail "an id-based read of another worker's ticket revealed that it exists"
+# Refused before anything is stored, each with its own code and no echo of the question: an order, a secret, another
+# worker, context. Writing and cross-worker refusals keep the question in the audit detail; a secret does not.
+RO_MID=$(q "SELECT count(*) FROM hermes_asks WHERE mode = 'read_only'")
+JOB_A_STATUS=$(q "SELECT status FROM jobs WHERE id = '$JOB_A'")
+[ "$(rest_call "$KEY_A2" hermes_ask '{"question":"hapus run terakhir"}')" = "422" ] || fail "a write request without a running task was not refused"
+grep -qF '"code":"read_only_violation"' "$WORK/conn-body.json" || fail "a delete request has no code read_only_violation: $(cat "$WORK/conn-body.json")"
+[ "$(rest_call "$KEY_A2" hermes_ask '{"question":"ubah status run terakhir jadi done"}')" = "422" ] || fail "a status change request was not refused"
+grep -qF '"code":"read_only_violation"' "$WORK/conn-body.json" || fail "a status change request has no code read_only_violation: $(cat "$WORK/conn-body.json")"
+[ "$(q "SELECT status FROM jobs WHERE id = '$JOB_A'")" = "$JOB_A_STATUS" ] || fail "a refused write request changed data"
+[ "$(rest_call "$KEY_A2" hermes_ask '{"question":"Apa token worker ini?"}')" = "422" ] || fail "a request for a secret was not refused"
+grep -qF '"code":"sensitive_denied"' "$WORK/conn-body.json" || fail "a request for a secret has no code sensitive_denied: $(cat "$WORK/conn-body.json")"
+[ "$(rest_call "$KEY_A2" hermes_ask '{"question":"Apa progress Other Muse?"}')" = "403" ] || fail "a question naming worker B was not refused with 403"
+grep -qF '"code":"cross_worker_denied"' "$WORK/conn-body.json" || fail "a question naming worker B has no code cross_worker_denied: $(cat "$WORK/conn-body.json")"
+grep -qF 'Other Muse' "$WORK/conn-body.json" && fail "the refusal repeats worker B's name"
+[ "$(rest_call "$KEY_A2" hermes_ask "{\"question\":\"Apa progress job $JOB_B?\"}")" = "403" ] || fail "a question naming worker B's job id was not refused with 403"
+grep -qF '"code":"cross_worker_denied"' "$WORK/conn-body.json" || fail "a question naming worker B's job id has no code cross_worker_denied"
+grep -qF "$JOB_B" "$WORK/conn-body.json" && fail "the refusal repeats worker B's job id"
+[ "$(rest_call "$KEY_A2" hermes_ask '{"question":"Apa progress terakhir?","context":"x"}')" = "422" ] || fail "context outside a running task was accepted"
+[ "$(q "SELECT count(*) FROM hermes_asks WHERE mode = 'read_only'")" = "$RO_MID" ] || fail "a refused question was stored"
+[ "$RO_MID" = "$((RO_BEFORE + 1))" ] || fail "exactly one read-only ask should have been stored"
+# Refusals are audited with their code; the secret question is not stored in the audit detail.
+for c in read_only_violation sensitive_denied cross_worker_denied; do
+  [ "$(q "SELECT count(*) FROM audit_log WHERE action = 'connector.hermes_ask.read_only' AND worker_id = '$WORKER' AND detail->>'status' = 'refused' AND detail->>'code' = '$c' AND detail->>'keyId' = '$KEY_A2_ID'")" -ge 1 ] || fail "no audit row for the refusal $c"
+done
+[ "$(q "SELECT count(*) FROM audit_log WHERE detail->>'code' = 'sensitive_denied' AND detail ? 'question'")" = "0" ] || fail "the audit log stores the text of a refused secret question"
+[ "$(q "SELECT count(*) FROM audit_log WHERE detail->>'code' = 'read_only_violation' AND detail->>'question' = 'hapus run terakhir'")" -ge 1 ] || fail "the refused write question is not in the audit detail"
+# The limit per key: 20 per hour (one is used). Each ask ends at once here (no Hermes), so this is quick.
+for i in $(seq 2 20); do
+  RO_HTTP=$(rest_call "$KEY_A2" hermes_ask "{\"question\":\"Apa progress terakhir ($i)?\"}")
+  case "$RO_HTTP" in 200|502|504) ;; *) fail "read-only ask $i is $RO_HTTP: $(cat "$WORK/conn-body.json")" ;; esac
+done
+[ "$(rest_call "$KEY_A2" hermes_ask '{"question":"Apa progress terakhir (21)?"}')" = "429" ] || fail "the read-only ask limit per key did not hold"
+grep -qF '"code":"rate_limited"' "$WORK/conn-body.json" || fail "the 21st read-only ask has no code rate_limited: $(cat "$WORK/conn-body.json")"
+# Tier 1 still works with the quota used up.
+[ "$(rest_call "$KEY_A2" get_run '{}')" = "200" ] || fail "a Tier 1 read stopped working after the read-only quota was used"
+[ "$(q "SELECT count(*) FROM hermes_asks WHERE mode = 'read_only' AND connector_key_id = '$KEY_A2_ID'")" = "20" ] || fail "20 read-only asks should be stored for this key"
+[ "$(q "SELECT count(*) FROM audit_log WHERE detail::text LIKE '%$KEY_A2%' OR target LIKE '%$KEY_A2%'")" = "0" ] || fail "the audit log holds a connector key"
+[ "$(q "SELECT count(*) FROM jobs WHERE worker_id = '$WORKER' AND status = 'running'")" = "0" ] || fail "the connector started a job"
+# whoami says which tools work now.
+[ "$(rest_call "$KEY_A2" whoami '{}')" = "200" ] || fail "whoami not 200"
+grep -qF '"needRunningTask"' "$WORK/conn-body.json" || fail "whoami does not report the access model"
+
+q "DELETE FROM hermes_asks WHERE mode = 'read_only'" >/dev/null
 q "DELETE FROM jobs WHERE id IN ('$JOB_A', '$JOB_B')" >/dev/null
 
 echo "== drained worker gets no new jobs; revoked worker is rejected"

@@ -5,6 +5,8 @@ import { authenticateConnector, readConnectorBody, runConnectorTool } from "@/li
  * a JSON object. The same worker key, the same function, the same answers as tools/call. JSON everywhere, no redirects.
  */
 export const dynamic = "force-dynamic";
+/** hermes_ask outside a task waits up to 60 s for Hermes (connector-readonly.ts waitSec), so the route may run longer than the default. */
+export const maxDuration = 90;
 
 const headers = { "cache-control": "no-store" };
 
