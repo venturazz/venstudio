@@ -4,6 +4,7 @@ import { z } from "zod";
 import { requireUser, hasRole } from "@/lib/server/auth.ts";
 import { reapStuckStages } from "@/lib/server/director.ts";
 import { getRun, type RunDetail } from "@/lib/server/runs.ts";
+import { ProducePanel } from "@/components/produce-panel.tsx";
 import { AutoRefresh } from "@/components/auto-refresh.tsx";
 import { SubmitButton } from "@/components/client.tsx";
 import { Alert, Badge, Card, CardBody, CardHeader, LinkButton, PageHeader, timeAgo } from "@/components/ui.tsx";
@@ -169,6 +170,15 @@ export default async function RunPage({ params }: { params: Promise<{ id: string
           ))}
         </dl>
       </details>
+      {(() => {
+        // Muse's own account of the video, from the newest idea attempt that carries one.
+        const idea = [...stages].reverse().find((s) => s.stage === "idea" && "produce" in s.output);
+        return idea ? (
+          <div className="mb-4">
+            <ProducePanel output={idea.output} />
+          </div>
+        ) : null;
+      })()}
       {run.state === "waiting-human" && !open && (
         <div className="mb-4">
           <Alert tone="warn">This run is waiting for you, but no open item was found. Open Review to check.</Alert>

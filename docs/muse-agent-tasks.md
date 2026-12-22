@@ -599,3 +599,24 @@ Nyx, this is how VenStudio inbox tasks work. Please keep it as a standing rule.
 8. While you work, keep out/PROGRESS.json current: {"step": 2, "of": 4, "note": "short text"}. It is optional and never uploaded.
 9. If you cannot make the deliverable, write out/FAILED.json with {"reason": "what went wrong"} (no DONE needed). The studio shows your reason at once. Do not leave a task without either DONE or FAILED.json: the job does not wait forever (40 minutes, or four hours on a render task or a still capture).
 ```
+
+## Creative protocol and variety gate (produce tasks)
+
+A skill is a toolbox and a sample, never the answer. Prose rules alone did not stop Muse from following the first idea a skill suggests, so the studio checks four things it can measure. Everything below is portal side; no worker change.
+
+**The protocol in result.json.** A produce answer must carry:
+
+- `concepts`: 3 to 6 genuinely different concepts. Each has a title, an angle, a reason and `borrows` (a list of `{skill, what}`, one line each, may be empty). Titles must differ after normalising case and punctuation, and two angles that share 70 percent of their words count as one concept.
+- `chosen`: `{concept, why}`, where `concept` is the title (or the 1-based number) of one of the concepts.
+- `deviations`: at least 2, each `{skill, what, why}`. The skill must be in the worker's library (the produce job result lists it) or in `skillsUsed`. If neither lists any skill, the name is not checked.
+- `critique`: at least 2, each `{weakness, change}`, written after looking at the stills.
+
+These are structural checks (`validateProduce` in `lib/studio/produce.ts`). Whether the ideas are good is the owner's call. A missing or malformed protocol never stops the run: `validateProduce` keeps what it could read and lists the problems in `protocolIssues`, and `produceGate` turns each into a "Creative protocol: ..." issue for the automatic revision. After `MAX_AUTO_REVISIONS` they become notes. The rest of the answer (idea, script, page) is still validated hard. This also covers a job that was running before the protocol existed. Results stored before the protocol still read: the fields come back empty.
+
+**Variety gate.** `lib/studio/variety.ts` compares the new video with the channel's last 5 produced videos of the same style: colour palette (hex colours of the page, bucketed, greys ignored), scene structure (count, length pattern, beat order), 3-word n-gram overlap of narration and captions, and the set of skills used. Weights are 0.25, 0.30, 0.25 and 0.20. From 0.40 the owner gets a note; from 0.55 (`VARIETY_TOO_SIMILAR`) `produceGate` adds an issue that names the earlier run code and the parts to change, and the normal automatic revision sends the task back. After `MAX_AUTO_REVISIONS` the issue becomes a note for the owner, never a failure. If the history cannot be read, the comparison is skipped and the run goes on. The history is read when the job starts and when it finishes, not on each wait-poll.
+
+**Do not repeat.** The same last videos (title, colours, structure, skills) are written into BRIEF.md and NOTES.md, so Muse sees what to avoid before it starts.
+
+**Iteration gate.** If the worker's measure result shows one page version (`pageVersions` below 2), the gate adds "No iteration: you measured one version; look, change something, measure again". It is never raised when the measuring tools were unavailable or the job has no measure data.
+
+**Owner view.** The run page shows "How Muse decided": concepts, the chosen one, deviations, critique and the variety numbers, as plain text.
