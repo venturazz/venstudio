@@ -6,7 +6,7 @@
  * A worker key is not a general door to Hermes. Three things hold a read-only ask in check, in this order of strength:
  *   1. the context pack: Hermes receives ONLY facts about this worker's own recent jobs, built by the portal. It is
  *      given nothing else, so it cannot read another worker's data however the question is worded;
- *   2. the limits and the audit: a few asks per key per hour and per worker per day, a short question, a capped answer,
+ *   2. the limits and the audit: a few asks per key per hour and per day, a short question, a capped answer,
  *      every ask stored and audited with the worker and the key id;
  *   3. the classifier below, a best-effort filter in front of Hermes. It refuses questions that ask to act, to write, to
  *      run something, to reveal a secret or to look at another worker. Words can be rephrased, so this is a courtesy
@@ -16,33 +16,97 @@ import { capUtf8 } from "./hermes-ask.ts";
 import type { ChatMessage } from "./director.ts";
 
 export const READ_ONLY_ASK_LIMITS = {
-  /** Read-only asks per key in one hour, and per worker (all its keys) in one day. */
-  perKeyHour: 10,
-  perWorkerDay: 30,
-  questionChars: 1000,
-  /** The answer is stored and returned up to this many characters. */
+  /** Read-only asks per key in one hour and in one day. Starting values: change them when real use shows what is needed. */
+  perKeyHour: 20,
+  perKeyDay: 100,
+  questionChars: 2000,
+  /** The answer is stored and returned up to this many characters, the truncation marker included. */
   answerChars: 4000,
+  /** How long hermes_ask waits for Hermes. Past it the call returns the timeout error and the ticket is closed. */
+  waitSec: 60,
+  /** How often the stored ticket is looked at while waiting. */
+  pollMs: 500,
   /** The context pack the portal builds from this worker's own data. */
   contextPackBytes: 8 * 1024,
 } as const;
 
-export type ReadOnlyDecision = { ok: true } | { ok: false; status: 422 | 429; kind: string; error: string };
+/**
+ * The machine-readable reason of a refusal or failure of a read-only ask, in the `code` field next to `error`. The
+ * message says the category only and never repeats the question or names the data that was refused.
+ *   read_only_violation  the question asks to write, run or act (422)
+ *   cross_worker_denied  the question is about another worker (403)
+ *   sensitive_denied     the question asks for a secret, token, cookie or configuration (422)
+ *   rate_limited         the key used its asks of the hour or the day (429)
+ *   length               the question is too long (422)
+ *   timeout              Hermes did not answer within the wait (504); the ticket is closed as timed_out
+ *   hermes_failed        Hermes could not be used or failed (502)
+ */
+export const READ_ONLY_CODES = ["read_only_violation", "cross_worker_denied", "sensitive_denied", "rate_limited", "length", "timeout", "hermes_failed", "empty", "context_not_allowed"] as const;
+/** One line for tool descriptions: every code of a hermes_ask failure and its HTTP status. */
+export const READ_ONLY_CODES_HELP =
+  "read_only_violation (422, asks to write or run), cross_worker_denied (403, about another worker), sensitive_denied (422, secrets or configuration), rate_limited (429), length (422), timeout (504, no answer in 60 s), hermes_failed (502)";
+export type ReadOnlyCode = (typeof READ_ONLY_CODES)[number];
+export const READ_ONLY_CODE_STATUS: Readonly<Record<ReadOnlyCode, number>> = {
+  read_only_violation: 422,
+  cross_worker_denied: 403,
+  sensitive_denied: 422,
+  rate_limited: 429,
+  length: 422,
+  timeout: 504,
+  hermes_failed: 502,
+  empty: 422,
+  context_not_allowed: 422,
+};
 
-/** `keyAsksLastHour` and `workerAsksLastDay` count the read-only asks before this one. */
-export function decideReadOnlyAskRate(c: { keyAsksLastHour: number; workerAsksLastDay: number }): ReadOnlyDecision {
+export type ReadOnlyDecision = { ok: true } | { ok: false; status: 429; kind: "rate"; code: "rate_limited"; error: string };
+
+/** `keyAsksLastHour` and `keyAsksLastDay` count the read-only asks of this key before this one. */
+export function decideReadOnlyAskRate(c: { keyAsksLastHour: number; keyAsksLastDay: number }): ReadOnlyDecision {
   if (c.keyAsksLastHour >= READ_ONLY_ASK_LIMITS.perKeyHour) {
-    return { ok: false, status: 429, kind: "rate", error: `This key asked ${READ_ONLY_ASK_LIMITS.perKeyHour} read-only questions in the last hour. Wait, or ask inside a running task.` };
+    return { ok: false, status: 429, kind: "rate", code: "rate_limited", error: `This key asked ${READ_ONLY_ASK_LIMITS.perKeyHour} read-only questions in the last hour. Wait, or ask inside a running task.` };
   }
-  if (c.workerAsksLastDay >= READ_ONLY_ASK_LIMITS.perWorkerDay) {
-    return { ok: false, status: 429, kind: "rate", error: `This worker asked ${READ_ONLY_ASK_LIMITS.perWorkerDay} read-only questions in the last day. Try tomorrow, or ask inside a running task.` };
+  if (c.keyAsksLastDay >= READ_ONLY_ASK_LIMITS.perKeyDay) {
+    return { ok: false, status: 429, kind: "rate", code: "rate_limited", error: `This key asked ${READ_ONLY_ASK_LIMITS.perKeyDay} read-only questions in the last day. Try tomorrow, or ask inside a running task.` };
   }
   return { ok: true };
 }
 
+/** Added to an answer that was cut. The whole answer, marker included, stays within answerChars. */
+export const TRUNCATION_MARKER = `\n[truncated: the answer was longer than ${READ_ONLY_ASK_LIMITS.answerChars} characters]`;
+
 export function capAnswerChars(answer: string): { text: string; truncated: boolean } {
   const text = answer.trim();
   if (text.length <= READ_ONLY_ASK_LIMITS.answerChars) return { text, truncated: false };
-  return { text: `${text.slice(0, READ_ONLY_ASK_LIMITS.answerChars - 1)}…`, truncated: true };
+  return { text: `${text.slice(0, READ_ONLY_ASK_LIMITS.answerChars - TRUNCATION_MARKER.length)}${TRUNCATION_MARKER}`, truncated: true };
+}
+
+/** Whether a stored answer was cut by capAnswerChars (the marker is its last line). */
+export const answerWasTruncated = (answer: string | null): boolean => answer !== null && answer.endsWith(TRUNCATION_MARKER);
+
+/** The body of a refusal or failure: `ok:false`, the code and a message. Never carries the question. */
+export function readOnlyFailureBody(code: ReadOnlyCode, error: string): { status: number; body: { ok: false; code: ReadOnlyCode; error: string } } {
+  return { status: READ_ONLY_CODE_STATUS[code], body: { ok: false, code, error } };
+}
+
+export const READ_ONLY_TIMEOUT_MESSAGE = `Hermes did not answer within ${READ_ONLY_ASK_LIMITS.waitSec} seconds. The question was closed and will not be answered later. Ask again, or ask in a shorter way.`;
+
+/**
+ * What the wait for a read-only ask does at one look at its ticket. `answered` and `failed` end it; otherwise it keeps
+ * waiting until the budget is spent, then the answer is the timeout and the ticket is closed as timed_out. Pure.
+ */
+export function decideReadOnlyWait(row: { status: string }, elapsedMs: number, budgetMs: number = READ_ONLY_ASK_LIMITS.waitSec * 1000): "answered" | "failed" | "timeout" | "wait" {
+  if (row.status === "answered") return "answered";
+  if (row.status === "failed" || row.status === "timed_out") return row.status === "failed" ? "failed" : "timeout";
+  return elapsedMs >= budgetMs ? "timeout" : "wait";
+}
+
+/**
+ * The audit detail of a refused read-only ask: key, mode, status, the code and the question length. The question text is
+ * kept for the owner to see what was asked, except for sensitive_denied, where it may hold the very secret it asks for. Pure.
+ */
+export function refusalAuditDetail(i: { keyId: string; code: ReadOnlyCode; question: string }): Record<string, unknown> {
+  const base = { keyId: i.keyId, mode: "read_only", status: "refused", code: i.code, questionChars: i.question.length };
+  return i.code === "sensitive_denied" ? base : { ...base, question: i.question.slice(0, READ_ONLY_ASK_LIMITS.questionChars) };
 }
 
 /** The first 200 characters of an answer on one line, for the audit detail. */
@@ -88,9 +152,14 @@ export interface ClassifyContext {
   ownJobIds?: readonly string[];
 }
 
-export type Classified = { ok: true } | { ok: false; status: 422; kind: "action" | "secret" | "other-worker" | "length" | "empty"; error: string };
+type Kind = "action" | "secret" | "other-worker" | "length" | "empty";
+export type Classified = { ok: true } | { ok: false; status: 403 | 422; kind: Kind; code: ReadOnlyCode; error: string };
 
-const refusal = (kind: "action" | "secret" | "other-worker" | "length" | "empty", error: string): Classified => ({ ok: false, status: 422, kind, error });
+const KIND_CODE: Readonly<Record<Kind, ReadOnlyCode>> = { action: "read_only_violation", secret: "sensitive_denied", "other-worker": "cross_worker_denied", length: "length", empty: "empty" };
+const refusal = (kind: Kind, error: string): Classified => {
+  const code = KIND_CODE[kind];
+  return { ok: false, status: READ_ONLY_CODE_STATUS[code] as 403 | 422, kind, code, error };
+};
 
 /** The clauses of a question: split on punctuation, newlines and connectors, so "Apa progress? Lalu hapus run" is seen. */
 function clauses(q: string): string[] {

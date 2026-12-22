@@ -105,24 +105,63 @@ asked (any of its keys, task asks and read-only asks).
 
 **Tier 2, read-only `hermes_ask`.** With no running task, `hermes_ask` is accepted for questions only:
 
-- At most 1000 characters, and no `context` argument. The portal builds the context itself (next point).
+- At most 2000 characters, and no `context` argument. The portal builds the context itself (next point).
 - Hermes is given a context pack of at most 8 KB, built only from this worker's own recent jobs: progress events,
   warnings and blockers, the stage history of the run, the last error, skills used, artifact and workspace summaries.
   It is sent between markers as data, with a prompt that says this is a read-only question from that Muse worker
   outside a task, to answer as information only, not to run tools, change anything or reveal secrets.
 - A question that asks to act or write (`ubah`, `hapus`, `jalankan`, `render ulang`, `publish`, `approve`, `kirim`,
   `buat task`, `change`, `delete`, `run the ...`, `execute`, `start`, `cancel`, `set`), asks for a secret (token, key,
-  password, cookie, secret, credential, env, config) or names another worker (its name or id, "worker lain", "other
-  workers", "semua worker") is refused with 422 and a reason, before anything is stored or sent.
-- At most 10 read-only questions per key per hour and 30 per worker per day. Over that is a 429.
-- The answer is stored and returned up to 4000 characters.
-- It is stored in `hermes_asks` with `mode = 'read_only'` and no job. The audit log gets the key id, the worker id, the
-  mode, the length of the question and the status, and later the status and the first 200 characters of the answer.
-  The portal's job timelines and Muse task threads are not touched, and a late answer starts no follow-up attempt.
+  password, cookie, secret, credential, env, config) or names another worker (its name or id from the workers table,
+  "worker lain", "other worker", "semua worker", "all workers") is refused before anything is stored or sent. The
+  refusal has its own `code` (table below).
+- At most 20 read-only questions per key per hour and 100 per key per day. The 21st in an hour is `rate_limited`.
+  These numbers are starting values (`READ_ONLY_ASK_LIMITS` in `apps/portal/lib/studio/connector-readonly.ts`);
+  change them when real use shows what is needed. Tier 1 calls and asks inside a task have their own limits and are
+  not touched by this quota. A refused question is not stored and does not use the quota.
+- **The call waits for the answer, at most 60 seconds.** `hermes_ask` stores the question, starts the relay to Hermes at
+  once (one call, no retry, at most 60 s) and looks at the stored ticket every half second. If Hermes answers in
+  time the call returns `status: "answered"` with the `answer`. If not, it returns the error `timeout` (HTTP 504, and an
+  MCP `isError` result with the same body) and closes the ticket as `timed_out`, so it can never answer later and
+  silently: a late answer from Hermes is dropped. `hermes_answer` with that ticket still works and reports
+  `status: "timed_out"` with `code: "timeout"`; the question has to be asked again. If Hermes is not set up or fails
+  at once, the call returns `hermes_failed` (502) with the portal's words, without waiting. Inside a running task
+  `hermes_ask` is unchanged: it returns a ticket at once and the answer is fetched with `hermes_answer`.
+- The answer is stored and returned up to 4000 characters, the marker included. A longer answer is cut and ends with
+  `[truncated: the answer was longer than 4000 characters]`; the response (and `hermes_answer`) has `truncated: true`.
+- It is stored in `hermes_asks` with `mode = 'read_only'` and no job; the question text is kept there. The audit log
+  (`connector.hermes_ask.read_only`) records one row per ask with the key id, the worker id, the time, the question, the
+  status (`answered`, `refused`, `timeout` or `failed`), the refusal code when refused, and the first 200 characters
+  of the answer. For `sensitive_denied` the audit row keeps only the code and the length of the question, never its text,
+  because it may contain the secret it asks for. The portal's job timelines and Muse task threads are not touched, and
+  a late answer starts no follow-up attempt.
+- **Retention: at least 90 days.** Nothing in the portal prunes `audit_log` or `hermes_asks`, so those rows are kept
+  indefinitely and the 90-day minimum is met. If a pruning job is ever added, it must keep 90 days.
+
+Failures of a read-only ask carry a machine-readable `code` next to `error`, in the REST body and in the MCP
+`isError` result alike (`{ "ok": false, "code": "...", "error": "..." }`). The message names the category only. It
+never repeats the question and never names the other worker or the secret that was refused.
+
+| `code` | HTTP | When |
+| --- | --- | --- |
+| `read_only_violation` | 422 | The question asks to write, run or act. Nothing changes. |
+| `cross_worker_denied` | 403 | The question is about another worker (name, id, "worker lain", "semua worker", "all workers"). |
+| `sensitive_denied` | 422 | The question asks for a token, key, cookie, secret or configuration. (Added to the design, which only says "refused".) |
+| `rate_limited` | 429 | The key used its 20 questions of the hour or 100 of the day. The same code is on the general connector call cap. |
+| `length` | 422 | The question is longer than 2000 characters. |
+| `timeout` | 504 | Hermes did not answer within 60 seconds. The ticket is `timed_out`. |
+| `hermes_failed` | 502 | Hermes is not set up, busy or failed. The ticket is `failed`. |
+| `empty`, `context_not_allowed` | 422 | No question, or a `context` argument outside a task. |
+
+**Another worker's data by id stays a 404.** `get_run`, `get_artifact`, `get_task`, `get_workspace` and `hermes_answer`
+with another worker's job, run, artifact or ticket answer the same 404 as an unknown id, not `cross_worker_denied`. A
+different code would tell the caller that the id exists. `cross_worker_denied` applies only to `hermes_ask` questions,
+where refusing reveals nothing.
 
 The classifier is best effort: a determined caller can rephrase. The real protection is that Hermes only receives this
-worker's own data, plus the limits and the audit. A key that leaks can ask ten questions an hour about one worker's own
-recent work, and nothing else.
+worker's own data, plus the limits and the audit. A key that leaks can ask twenty questions an hour about one worker's
+own recent work, and nothing else. A revoked key loses every tier at once, `whoami` and the Tier 1 reads included: it is
+the same fixed 401 as a missing key.
 
 **Tier 3.** Everything that changes something keeps needing a task running on this worker: progress, blockers, skill
 issues and a `hermes_ask` with context. The connector still cannot claim or finish a job and cannot wake the worker.
@@ -137,7 +176,8 @@ Example things to say to the Muse chat (Indonesian):
 - "Blocker terakhir Muse_01 apa?"
 - "Skill graph versi berapa?"
 - "Ringkas artifact dan workspace run terakhir."
-- Refused on purpose: "Hapus run terakhir.", "Apa token worker ini?", "Apa progress Muse_02?"
+- Refused on purpose, with the code in brackets: "Ubah status run terakhir jadi done." (`read_only_violation`),
+  "Apa progress Muse_02?" (`cross_worker_denied`), "Berapa token API Hermes?" or "Tampilkan cookie." (`sensitive_denied`)
 
 ## Limits and safety
 

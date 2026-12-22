@@ -347,3 +347,33 @@ test("tier 3: with no running task a write is still the 409, and the message nam
   // An owned read of a finished job does not make it a running one: decideScope still refuses it.
   assert.equal(decideScope(J1, []).ok, false);
 });
+
+test("a revoked key gets the one fixed 401 whatever the tool is, Tier 1 included", () => {
+  const revoked = decideKeyAccess({ keyRevoked: true, workerStatus: "active" });
+  assert.ok(!revoked.ok && revoked.status === 401);
+  // Authentication does not look at the tool: the decision has no tool input, so every tool of the registry gets it.
+  for (const t of CONNECTOR_TOOLS) assert.deepEqual(decideKeyAccess({ keyRevoked: true, workerStatus: "active" }), revoked, t.name);
+  assert.ok(CONNECTOR_TOOLS.some((t) => t.access === "owned") && CONNECTOR_TOOLS.some((t) => t.name === "whoami"));
+});
+
+test("hermes_ask description and OpenAPI list the failure codes, the limits and the 60 s wait", () => {
+  const d = toolDescription(connectorTool("hermes_ask")!);
+  for (const c of ["read_only_violation", "cross_worker_denied", "sensitive_denied", "rate_limited", "timeout", "length"]) assert.match(d, new RegExp(c), c);
+  assert.match(d, /20 per key per hour and 100 per day/);
+  assert.match(d, /2000 characters/);
+  assert.match(d, /60 seconds/);
+  const doc = JSON.stringify(connectorOpenApi("https://x.example"));
+  for (const c of ["cross_worker_denied", "rate_limited", "timeout"]) assert.match(doc, new RegExp(c), c);
+});
+
+test("whoami reports the read-only ask numbers", () => {
+  const m = accessModel(0) as { readOnlyAsk: Record<string, number> };
+  assert.deepEqual(m.readOnlyAsk, { questionChars: 2000, perKeyHour: 20, perKeyDay: 100, waitSec: 60, answerChars: 4000 });
+});
+
+test("MCP: a refusal is an isError result with the same code as the REST body", async () => {
+  const body = { ok: false, code: "cross_worker_denied", error: "no" };
+  const out = (await handleConnectorMcp({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "hermes_ask", arguments: { question: "x" } } }, async () => ({ status: 403, body }))).body as { result: { isError?: boolean; content: Array<{ text: string }> } };
+  assert.equal(out.result.isError, true);
+  assert.deepEqual(JSON.parse(out.result.content[0]!.text), body);
+});

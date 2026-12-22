@@ -3,7 +3,7 @@ import { db } from "./db.ts";
 import { audit } from "./audit.ts";
 import { listWorkerReadiness } from "./worker-ready.ts";
 import { bridgeArtifactFile, runBridgeTool, type BridgeJob } from "./muse-bridge.ts";
-import { askReadOnly, hermesAnswerForWorker } from "./hermes-ask.ts";
+import { askReadOnly, hermesAnswerForWorker, refuseReadOnly } from "./hermes-ask.ts";
 import { runHermesSkillTool } from "./hermes-skills-gateway.ts";
 import { gatherContextPack } from "./connector-context.ts";
 import { latestRunWorkspace, taskWorkspaceOfLastFinished } from "./run-workspace.ts";
@@ -363,7 +363,7 @@ export async function runConnectorTool(w: ConnectorWorker, name: string, rawArgs
   const issue = connectorSchoolIssue(rawArgs);
   if (issue) return refuse(422, issue);
   const rate = decideConnectorRate(await recentCalls(w));
-  if (!rate.ok) return refuse(rate.status, rate.error);
+  if (!rate.ok) return refuse(rate.status, rate.error, { code: "rate_limited" });
 
   const { task, rest } = splitTask(rawArgs);
   let result: ConnectorResult;
@@ -429,21 +429,23 @@ export async function runConnectorTool(w: ConnectorWorker, name: string, rawArgs
     extra.questionChars = question.length;
     const context = rest.context;
     if (typeof context === "string" ? context.trim() !== "" : context !== undefined && context !== null) {
-      result = refuse(422, "Outside a running task a question carries no context: the portal builds it from this worker's own recent work. Leave context out.", { refused: "context" });
+      result = await refuseReadOnly({ workerId: w.workerId, keyId: w.keyId, question, code: "context_not_allowed", error: "Outside a running task a question carries no context: the portal builds it from this worker's own recent work. Leave context out." });
+      extra.code = "context_not_allowed";
     } else {
       const jobs = await ownedJobs(w.workerId);
       const others = (await db()`SELECT id, name FROM workers WHERE id <> ${w.workerId} LIMIT 500`).map((r) => ({ id: String(r.id), name: String(r.name) }));
       const verdict = classifyReadOnlyQuestion(question, { own: { id: w.workerId, name: w.name }, others, ownJobIds: jobs.map((j) => j.id) });
       const focus = verdict.ok ? decideOwnedScope(task, jobs) : null;
       if (!verdict.ok) {
-        extra.refused = verdict.kind;
-        result = refuse(verdict.status, verdict.error, { refused: verdict.kind });
+        extra.code = verdict.code;
+        result = await refuseReadOnly({ workerId: w.workerId, keyId: w.keyId, question, code: verdict.code, error: verdict.error });
       } else if (focus && !focus.ok && (typeof task === "string" ? task.trim() !== "" : task !== undefined && task !== null)) {
         result = refuse(focus.status, focus.error, focus.candidates ? { candidates: focus.candidates.map(candidateLine) } : {});
       } else {
         const focusId = focus && focus.ok ? focus.jobId : jobs[0]?.id ?? null;
         result = await askReadOnly({ workerId: w.workerId, workerName: w.name, keyId: w.keyId, question, buildPack: () => gatherContextPack({ workerId: w.workerId, name: w.name }, jobs.map((j) => j.id), focusId) });
         if (typeof result.body.ticket === "string") extra.ticket = result.body.ticket;
+        if (typeof result.body.code === "string") extra.code = result.body.code;
       }
     }
   } else {

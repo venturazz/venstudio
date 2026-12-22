@@ -68,7 +68,8 @@ export const HERMES_ASK_KIND: HermesAskKind = "idea";
 /** hermesText's retries for an ask: one more try after a server error or an empty reply. */
 export const HERMES_ASK_RETRIES = 1;
 
-export const HERMES_ASK_STATUSES = ["queued", "asking", "answered", "failed"] as const;
+/** timed_out: a read-only ask whose wait (60 s) ran out. It is closed for good: a late answer from Hermes is dropped. */
+export const HERMES_ASK_STATUSES = ["queued", "asking", "answered", "failed", "timed_out"] as const;
 export type HermesAskStatus = (typeof HERMES_ASK_STATUSES)[number];
 
 export const ANSWER_UNTRUSTED_NOTE =
@@ -333,6 +334,7 @@ export function answerView(row: AskRow, now: Date = new Date()): Record<string, 
     status: row.status,
     ...(row.status === "answered" && row.answer !== null ? { answer: row.answer, untrusted: ANSWER_UNTRUSTED_NOTE } : {}),
     ...(row.status === "failed" ? { error: row.error ?? askFailureText("unreachable") } : {}),
+    ...(row.status === "timed_out" ? { code: "timeout", error: row.error ?? "Hermes did not answer within 60 seconds. The question was closed and will not be answered later." } : {}),
     ...(waiting ? { waiting_reason: waiting } : {}),
     asked_at: iso(row.createdAt),
     answered_at: iso(row.answeredAt),
